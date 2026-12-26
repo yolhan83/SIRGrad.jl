@@ -18,7 +18,7 @@
       <label>Metric<select name="metric">
         <option value="time">Median time</option><option value="min">Minimum time</option>
         <option value="bytes">Allocated memory</option><option value="allocs">Allocations</option>
-        <option value="primal">Time / primal</option><option value="relative">Time / IRDiff</option>
+        <option value="primal">Time / primal</option><option value="relative">Time / SIRGrad</option>
       </select></label>
       <label>Precision<select name="type"><option value="">Both</option>
         <option>Float64</option><option>Float32</option></select></label>
