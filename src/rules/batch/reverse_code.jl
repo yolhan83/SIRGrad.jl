@@ -111,10 +111,10 @@ end
 end
 
 @inline function forward_rule(
-        ::Val{B}, ::typeof(zero_shadow!), xs::Tuple{_ScratchArray}, dxs::Tuple) where {B}
+        ::Val{B}, ::typeof(zero_shadow!), xs::Tuple{Any}, dxs::Tuple) where {B}
     y = zero_shadow!(xs[1])
-    dxs[1] === nothing || ntuple(b -> zero_shadow!(_lane(dxs[1], b)), Val(B))
-    return (y, dxs[1])
+    dxs[1] === nothing && return (y, nothing)
+    return (y, TangentBatch(ntuple(b -> zero_shadow!(_lane(dxs[1], b)), Val(B))))
 end
 
 @inline function forward_rule(

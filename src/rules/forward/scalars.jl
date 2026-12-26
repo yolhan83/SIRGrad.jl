@@ -109,8 +109,9 @@ end
     return y, dxs[1] === nothing ? nothing : _BCShadow(to_component(xs[1], dxs[1]))
 end
 
-@inline function forward_rule(::typeof(zero_shadow!), xs::Tuple{_ScratchArray}, dxs::Tuple)
-    return (zero_shadow!(xs[1]), dxs[1] === nothing ? nothing : zero_shadow!(dxs[1]))
+@inline function forward_rule(::typeof(zero_shadow!), xs::Tuple{Any}, dxs::Tuple)
+    y = zero_shadow!(xs[1])
+    return (y, dxs[1] === nothing ? nothing : zero_shadow!(dxs[1]))
 end
 @inline forward_rule(::typeof(abs), xs::Tuple{Real}, dxs::Tuple) = (
     abs(xs[1]), sign(xs[1]) * dxs[1])
