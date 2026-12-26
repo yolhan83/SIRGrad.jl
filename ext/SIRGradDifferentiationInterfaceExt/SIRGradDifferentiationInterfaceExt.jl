@@ -1,11 +1,11 @@
-module IRDiffDifferentiationInterfaceExt
+module SIRGradDifferentiationInterfaceExt
 
 using PrecompileTools: @compile_workload, @setup_workload
-using IRDiff
+using SIRGrad
 import ADTypes
 import DifferentiationInterface as DI
 
-# What this extension uses of IRDiff, beside its exported functions, is listed in `src/extension_interface.jl`
+# What this extension uses of SIRGrad, beside its exported functions, is listed in `src/extension_interface.jl`
 include("contexts.jl")
 include("pullback_one_argument.jl")
 include("pullback_two_arguments.jl")
@@ -17,4 +17,4 @@ include("second_order.jl")
 include("static.jl")
 include("precompile.jl")
 
-end # module IRDiffDifferentiationInterfaceExt
+end # module SIRGradDifferentiationInterfaceExt

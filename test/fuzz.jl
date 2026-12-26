@@ -3,7 +3,7 @@
 #     julia --project=test test/fuzz.jl 1 100            # seeds 1 to 100, first and second derivatives
 #     SO=0 REV=1 julia --project=test test/fuzz.jl 1 100 # first derivatives only, with `Revolve` too
 #     SLICES=1 julia --project=test test/fuzz.jl 1 100   # include slice/view/mul!/copyto! programs (default 1)
-using IRDiff, ForwardDiff, LinearAlgebra, Random
+using SIRGrad, ForwardDiff, LinearAlgebra, Random
 import DifferentiationInterface as DI
 const V = [:a, :b, :c]
 # scalar expression over the variables; bounded so that values stay moderate
@@ -119,8 +119,8 @@ function prog_slices(seed)
 end
 
 nb = 0;
-R = AutoIRDiff();
-F = AutoIRDiffForward();
+R = AutoSIRGrad();
+F = AutoSIRGradForward();
 SO = get(ENV, "SO", "1") == "1";
 SLICES = get(ENV, "SLICES", "1") == "1";
 t0 = time()
@@ -146,7 +146,7 @@ for s in parse(Int, ARGS[1]):parse(Int, ARGS[2])
         chk("fwd", g, () -> DI.gradient(f, F, x))
         if haskey(ENV, "REV")
             chk("rvl", g,
-                () -> DI.gradient(f, AutoIRDiff(checkpointing = IRDiff.Revolve(2)), x))
+                () -> DI.gradient(f, AutoSIRGrad(checkpointing = SIRGrad.Revolve(2)), x))
         end
         if SO
             chk("for", h, () -> DI.hessian(f, DI.SecondOrder(F, R), x))

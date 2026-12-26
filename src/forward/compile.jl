@@ -12,7 +12,7 @@ function _single_call_sci(f::FuncRef, tt::TypeRef, R::TypeRef)
     return StructuredIRCode(Any[_raw_types(types)...], Any[], entry, 1)
 end
 
-function _capture_forward(tt::TypeRef, config::IRDiffConfig, world::UInt)
+function _capture_forward(tt::TypeRef, config::SIRGradConfig, world::UInt)
     F = TypeRef(_params(tt.type)[1])
     f = F.type isa DataType && isdefined(F.type, :instance) ? FuncRef(F.type.instance) :
         (F.type isa DataType && F.type <: Type && !(_params(F.type)[1] isa TypeVar) ?
@@ -31,7 +31,7 @@ function _capture_forward(tt::TypeRef, config::IRDiffConfig, world::UInt)
                 nothing
             end
             mi_rule !== nothing &&
-                _track_code_instance!(mi_rule, IRDiffInterpreter(config; world = world))
+                _track_code_instance!(mi_rule, SIRGradInterpreter(config; world = world))
         end
         R = TypeRef(infer_return_type(f, argt.type, world))
         return _single_call_sci(f, tt, R), nothing, R, config
@@ -57,7 +57,7 @@ Capture the structured IR of the call signature `tt = Tuple{typeof(f), argtypes.
 respect to the arguments selected by `mask` and compile the result.
 """
 function compile_forward_plan(
-        @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask), config::IRDiffConfig;
+        @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask), config::SIRGradConfig;
         world::UInt = get_world_counter(), in_progress::_InProgress = _InProgress(), emissions::_EmissionCounts = nothing)
     n = length(_params(tt))
     length(mask) == n ||
@@ -82,7 +82,7 @@ end
 # `key` identifies the plan among those being compiled
 function _compile_forward_plan(
         key::_Key, tt::TypeRef, @nospecialize(mask::_Mask), sci::StructuredIRCode,
-        mi::Union{Nothing,MethodInstance}, R::TypeRef, config::IRDiffConfig, world::UInt,
+        mi::Union{Nothing,MethodInstance}, R::TypeRef, config::SIRGradConfig, world::UInt,
         in_progress::_InProgress, emissions::_EmissionCounts = nothing,
         index::_AnalysisIndex = _analysis_index(sci))
     _check_index(index, sci)
@@ -185,7 +185,7 @@ end
 Cached [`compile_forward_plan`](@ref).
 """
 function get_or_compile_forward_plan(
-        @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask), config::IRDiffConfig;
+        @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask), config::SIRGradConfig;
         world::UInt = get_world_counter(), in_progress::_InProgress = _InProgress())
     key = _Key((_fwd_cache_key(TypeRef(tt), world), mask, config))
     notes = _RULE_NOTES[]
@@ -199,7 +199,7 @@ function get_or_compile_forward_plan(
 end
 function _compile_and_store_forward_plan(
         key::_Key, @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask),
-        config::IRDiffConfig, world::UInt, in_progress::_InProgress)::ForwardADPlan
+        config::SIRGradConfig, world::UInt, in_progress::_InProgress)::ForwardADPlan
     cis = Core.CodeInstance[]
     plan = @_collect_cis cis compile_forward_plan(
         tt, mask, config; world = world, in_progress = in_progress)
@@ -212,7 +212,7 @@ end
 # the function that writes and the one that reads may be different
 function _checked_forward_plan(
         @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask),
-        config::IRDiffConfig; world::UInt = get_world_counter())
+        config::SIRGradConfig; world::UInt = get_world_counter())
     modules = _user_modules()
     push!(modules, _module_of_function(TypeRef(_params(tt)[1])))
     plan = try

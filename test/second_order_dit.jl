@@ -1,9 +1,9 @@
 # Official DifferentiationInterfaceTest second-order scenarios (CPU and GPU).
 module SecondOrderDITTests
-using IRDiff, JLArrays, Test
+using SIRGrad, JLArrays, Test
 import DifferentiationInterface as DI
 using DifferentiationInterface: SecondOrder
-const F, R = AutoIRDiffForward(), AutoIRDiff()
+const F, R = AutoSIRGradForward(), AutoSIRGrad()
 
 import DifferentiationInterfaceTest as DIT
 @testset "DifferentiationInterfaceTest, second order" begin

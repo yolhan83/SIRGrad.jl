@@ -153,7 +153,7 @@ function _method_module(tt::TypeRef, default::Module)::Module
     return m === nothing ? default : (m.method::Method).module
 end
 # Whether a function of the broadcast modifies memory, such as a counter
-function _modifies_state(B::TypeRef, config::IRDiffConfig)::Bool
+function _modifies_state(B::TypeRef, config::SIRGradConfig)::Bool
     work = TypeList((B.type,))
     while !isempty(work)
         ps = _params(pop!(work).type)
@@ -175,15 +175,15 @@ function _modifies_state(B::TypeRef, config::IRDiffConfig)::Bool
 end
 # A function with a derivative of its own is differentiated by a loop over all the elements. When it also counts its calls,
 # the loop must make the same ones as Julia.
-function _refuse_own_loop(B::TypeRef, A::TypeRef, config::IRDiffConfig)
+function _refuse_own_loop(B::TypeRef, A::TypeRef, config::SIRGradConfig)
     _modifies_state(B, config) && _throw_counted_calls("this broadcast", A, config)
     return nothing
 end
-function _throw_counted_calls(what::String, A::TypeRef, config::IRDiffConfig)
+function _throw_counted_calls(what::String, A::TypeRef, config::SIRGradConfig)
     mode = config.forward ? "forward" : "reverse"
     name = A.type isa DataType ? "a `$(nameof(A.type::DataType))`" :
            "a matrix with a structure"
-    throw(ArgumentError("IRDiff $mode mode cannot differentiate $what over $name: its function modifies memory, such as \
+    throw(ArgumentError("SIRGrad $mode mode cannot differentiate $what over $name: its function modifies memory, such as \
         a counter, and the number of times that Julia calls it depends on the type of the array. Use an `Array`, or a \
         function that modifies nothing."))
 end
@@ -382,7 +382,7 @@ function _static_tuple_elements(block::Block, a::Operand)
 end
 
 function rewrite_calls!(
-        sci::StructuredIRCode, arg_types::TypeList, config::IRDiffConfig)
+        sci::StructuredIRCode, arg_types::TypeList, config::SIRGradConfig)
     numbers, verify = TypeRef(config.numbers.type), config.verify_ir
     # Reverse over forward reuses the already differentiated structured body.
     differentiated = !isempty(arg_types) && _is_derivative_code(arg_types[1])
@@ -574,7 +574,7 @@ struct _CallSite
     args::Vector{Operand}
     types::TypeList             # of the arguments
     numbers::TypeRef            # type of the dual numbers, `Union{}` without them
-    config::IRDiffConfig
+    config::SIRGradConfig
     arg_types::TypeList         # of the function being rewritten
     ssa_types::TypeMap
 end
@@ -586,7 +586,7 @@ function _inferred_type(c::_CallSite, f::FuncRef, argtypes::TypeRef)::TypeRef
     world = get_world_counter()
     mi = resolve_method_instance(
         Tuple{Core.Typeof(f.f),_params(argtypes.type)...}, world)
-    return TypeRef(widen_type(_infer_ir(IRDiffInterpreter(c.config; world), mi)[2].type))
+    return TypeRef(widen_type(_infer_ir(SIRGradInterpreter(c.config; world), mi)[2].type))
 end
 # A broadcast over a matrix with a structure, by a closure that keeps in boxes numbers without derivative, such as a counter.
 # Julia does not infer the type of its elements, `E` is the one found with the types of the boxes.
@@ -1091,7 +1091,7 @@ function _rewritten_call(c::_CallSite)::Union{Nothing,Expr,Operand}
 end
 
 function _rewrite_calls!(
-        block::Block, arg_types::TypeList, ssa_types::TypeMap, numbers::TypeRef, config::IRDiffConfig)
+        block::Block, arg_types::TypeList, ssa_types::TypeMap, numbers::TypeRef, config::SIRGradConfig)
     for inst in collect(instructions(block))
         stmt = _statement(inst)
         if stmt isa ControlFlowOp

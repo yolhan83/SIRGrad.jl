@@ -16,13 +16,13 @@ How a value takes part in the differentiation:
 @doc "See [`ActivityKind`](@ref)." ACT_MIXED
 
 @doc """
-    IRDiffStructurizationError
+    SIRGradStructurizationError
 
 Thrown when the control flow of a function cannot be rebuilt from its code, for instance because of `try`/`catch`.
-""" IRDiffStructurizationError
+""" SIRGradStructurizationError
 
 @doc """
-    prepare_gradient(f, x, contexts...; backend=AutoIRDiff()) -> ADPrep
+    prepare_gradient(f, x, contexts...; backend=AutoSIRGrad()) -> ADPrep
 
 Compile the gradient of `f(x, contexts...)` with respect to `x` and allocate its memory. The result can be given to
 [`value_and_gradient`](@ref) and the like for any argument of the same type. It must not be used by several tasks at
@@ -33,7 +33,7 @@ once. Wrap a context in `Const` when it has no derivative.
     buffers are built again: at every call, or when the size grows for a vector of numbers.
 """ prepare_gradient
 @doc """
-    prepare_pullback(f, x, contexts...; backend=AutoIRDiff()) -> ADPrep
+    prepare_pullback(f, x, contexts...; backend=AutoSIRGrad()) -> ADPrep
 
 Same as [`prepare_gradient`](@ref), for [`value_and_pullback`](@ref).
 """ prepare_pullback

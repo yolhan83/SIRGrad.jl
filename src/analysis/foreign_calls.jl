@@ -222,7 +222,7 @@ end
 
 # What the calls of the code modify, for the forward mode, which only needs it for such an array
 function _written_through_bits(sci::StructuredIRCode, arg_types::TypeList,
-        ssa_types::TypeMap, config::IRDiffConfig, world::UInt)::Dict{Int,Vector{Operand}}
+        ssa_types::TypeMap, config::SIRGradConfig, world::UInt)::Dict{Int,Vector{Operand}}
     any(id -> _views_bits(TypeRef(ssa_types[id])), keys(ssa_types)) ||
         return Dict{Int,Vector{Operand}}()
     return collect_call_effects(sci, arg_types, config, world, ssa_types).mutated_args
@@ -343,7 +343,7 @@ function _check_lost_derivatives(sci::StructuredIRCode, analysis::AnalysisResult
         closed_args)
     isempty(lost) && return nothing
     # The first one of the code: the others may be its consequences
-    throw(ArgumentError("IRDiff reverse mode cannot differentiate $(lost[minimum(keys(lost))]). Define an \
+    throw(ArgumentError("SIRGrad reverse mode cannot differentiate $(lost[minimum(keys(lost))]). Define an \
         `EnzymeRules.reverse` or `ChainRulesCore.rrule` rule for the function that contains it."))
 end
 

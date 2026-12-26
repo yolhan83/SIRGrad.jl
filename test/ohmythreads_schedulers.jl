@@ -102,7 +102,7 @@ end
             x -> sum(tmap(*, x, x[1:3]; ntasks = 2)), backend, X)
     end
     # These rules do not need those of other packages
-    alone = AutoIRDiff(enzyme_rules = false, chainrules_fallback = false)
+    alone = AutoSIRGrad(enzyme_rules = false, chainrules_fallback = false)
     @test DI.gradient(x -> tmapreduce(abs2, +, x), alone, X) ≈ 2X
 end
 end # module

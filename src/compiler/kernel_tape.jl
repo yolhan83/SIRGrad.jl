@@ -120,7 +120,7 @@ function _build_kernel_tape(allocate::F, ::Type{Tape{S}}, items::Int, capacities
             _build_kernel_tape(
             allocate, E, items, capacity, nothing, counts, overflow, slot))
         isbitstype(E) || throw(ArgumentError(
-            "IRDiff cannot differentiate this kernel in reverse mode: a value of type `$E` cannot be kept on the device."))
+            "SIRGrad cannot differentiate this kernel in reverse mode: a value of type `$E` cannot be kept on the device."))
         if fc isa Int && fc <= 1
             # Recorded at most once outside any loop: `_SingleRecord` needs no counter or overflow check.
             return KernelStack(allocate(E, fc * items), nothing, 0, 0, 0, items, fc)
@@ -482,7 +482,7 @@ function _kernel_passes(
     return _KernelPasses(forward, reverse, T, capacities, fixed_caps, writes)
 end
 # A value that depends on an argument with a derivative, written in an array without one
-function _check_lost_writes(signature::TypeRef, activities::Tuple, config::IRDiffConfig)
+function _check_lost_writes(signature::TypeRef, activities::Tuple, config::SIRGradConfig)
     active = BitSet(k for k in eachindex(activities) if activities[k] != ACT_CONST)
     for a in _memory_summary(signature, config, get_world_counter()).accesses
         a.write && a.site.kind == _SITE_ARG && !(Int(a.site.id) in active) &&
@@ -497,7 +497,7 @@ function _check_elements(@nospecialize(T))
         E = eltype(T)
         is_inactive_type(E) || _is_summable(E) ||
             throw(ArgumentError(
-                "IRDiff cannot differentiate a kernel in reverse mode with an array of `$E`: its elements must be made of floating point numbers of one type."))
+                "SIRGrad cannot differentiate a kernel in reverse mode with an array of `$E`: its elements must be made of floating point numbers of one type."))
         return nothing
     end
     isstructtype(T) && Base.isconcretetype(T) && foreach(_check_elements, fieldtypes(T))
@@ -546,7 +546,7 @@ function KernelCall(launch, allocate, f, xs, df, dxs, activities)
     KernelCall(
         launch, allocate, f, xs, df, map(passed_shadow, dxs, activities), activities, nothing)
 end
-function KernelCall(launch, allocate, f, xs, df, dxs, activities, config::IRDiffConfig,
+function KernelCall(launch, allocate, f, xs, df, dxs, activities, config::SIRGradConfig,
         txs::Tuple, tdf, tdxs::Tuple)
     passed = map(tdxs, activities) do t, act
         from_directions(config,
@@ -587,8 +587,8 @@ end
 # Task-local pools of reusable GPU workspaces (`(stacks, counts_buf, dstacks)` and `(mem_xs, mem_dxs)`).
 # Task-local storage guarantees each pooled GPU buffer is only reused on the same task/stream (FIFO GPU ordering)
 # with zero cross-thread contention. Bounded in size so varying launch sizes cannot grow memory unboundedly.
-const _TAPE_POOL_KEY = :_irdiff_kernel_tape_pool
-const _MEM_POOL_KEY = :_irdiff_kernel_mem_pool
+const _TAPE_POOL_KEY = :_sirgrad_kernel_tape_pool
+const _MEM_POOL_KEY = :_sirgrad_kernel_mem_pool
 const _MAX_POOLED_PER_KEY = 4
 const _MAX_POOL_KEYS = 32
 
@@ -649,7 +649,7 @@ function _reset_stacks!(s::KernelStack{E}) where {E}
     !is_inactive_type(E) && _is_summable(E) && fill!(s.data, _zero_bits(E))
     return nothing
 end
-function _reset_dstacks!(config::IRDiffConfig, dstacks)
+function _reset_dstacks!(config::SIRGradConfig, dstacks)
     for lane in directions(config, dstacks)
         _reset_stacks!(lane)
     end
@@ -712,7 +712,7 @@ KernelKept(record::Union{Nothing,KernelRecord}) = KernelKept(Ref{Any}(record))
 EnzymeCore.EnzymeRules.inactive_type(::Type{<:KernelKept}) = true
 
 # The tangent of a tuple, from those of its elements
-function _tuple_tangent(config::IRDiffConfig, xs::Tuple, ts::Tuple)
+function _tuple_tangent(config::SIRGradConfig, xs::Tuple, ts::Tuple)
     lanes = ntuple(b -> map(t -> directions(config, t)[b], ts), config.width)
     return from_directions(config, map(d -> to_tangent(xs, d), lanes))
 end
@@ -848,7 +848,7 @@ function record_kernel(c::KernelCall, config::ReverseConfig, passes::_KernelPass
         passes, allocate, items, capacities, check_overflow, c.tangents)
     _run_pass(c, KernelForwardPass(passes.forward, c.f), stacks, xs, dstacks)
     check_overflow && _overflowed(counts_buf) &&
-        throw(ArgumentError("IRDiff cannot differentiate this kernel in reverse mode: the number of iterations of its loops changes \
+        throw(ArgumentError("SIRGrad cannot differentiate this kernel in reverse mode: the number of iterations of its loops changes \
             from one launch to the next."))
     return KernelRecord(c, passes, stacks, written, dstacks, counts_buf, pool_key)
 end
@@ -916,9 +916,9 @@ function kernel_call(launch::L, backend, callable::C, config::ReverseConfig, arg
         kernel_activities(config, xs, dxs, 3))
 end
 function kernel_call(launch::L, backend, callable::C, config::ReverseConfig, args::Tuple,
-        shadows::Tuple, outer::IRDiffConfig, targs::Tuple, tshadows::Tuple) where {L,C}
+        shadows::Tuple, outer::SIRGradConfig, targs::Tuple, tshadows::Tuple) where {L,C}
     targs[2] === nothing && tshadows[2] === nothing || throw(ArgumentError(
-        "IRDiff cannot compute the second derivative of a kernel whose function captures an array that depends on the differentiated arguments. Pass this array as an argument of the kernel."))
+        "SIRGrad cannot compute the second derivative of a kernel whose function captures an array that depends on the differentiated arguments. Pass this array as an argument of the kernel."))
     c = kernel_call(launch, backend, callable, config, args, shadows)
     return KernelCall(c.launch, c.allocate, c.f, c.xs, c.df, shadows[3:end], c.activities,
         outer, targs[3:end], nothing, tshadows[3:end])
@@ -945,12 +945,12 @@ asked.
 macro kernel_rules(Args, call, record)
     A, call, record = esc(Args), esc(call), esc(record)
     return quote
-        function IRDiff.augmented_rule(
+        function SIRGrad.augmented_rule(
                 config::ReverseConfig, ::typeof(Core.kwcall), args::$A, shadows::Tuple)
             return nothing, nothing,
             KernelKept($record(config, args, $call(config, args, shadows)))
         end
-        function IRDiff.reverse_rule(
+        function SIRGrad.reverse_rule(
                 config::ReverseConfig, ::typeof(Core.kwcall), dy, kept::KernelKept,
                 args::$A, shadows::Tuple)
             record = kept.record[]
@@ -958,14 +958,14 @@ macro kernel_rules(Args, call, record)
             grads, _ = replay_kernel($call(config, args, shadows), record)
             return _call_gradients(config, args, shadows, grads)
         end
-        function IRDiff.forward_rule(outer::IRDiffConfig, ::typeof(augmented_rule),
+        function SIRGrad.forward_rule(outer::SIRGradConfig, ::typeof(augmented_rule),
                 xs::Tuple{ReverseConfig,typeof(Core.kwcall),$A,Tuple}, dxs::Tuple)
             config, _, args, shadows = xs
             c = $call(config, args, shadows, outer, argument_tangents(outer, args, dxs[3]),
                 argument_tangents(outer, shadows, dxs[4]))
             return (nothing, nothing, KernelKept($record(config, args, c))), nothing
         end
-        function IRDiff.forward_rule(outer::IRDiffConfig, ::typeof(reverse_rule),
+        function SIRGrad.forward_rule(outer::SIRGradConfig, ::typeof(reverse_rule),
                 xs::Tuple{ReverseConfig,typeof(Core.kwcall),Any,KernelKept,$A,Tuple}, dxs::Tuple)
             config, _, _, kept, args, shadows = xs
             record = kept.record[]

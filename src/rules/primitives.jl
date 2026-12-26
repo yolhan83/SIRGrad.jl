@@ -28,7 +28,7 @@ _is_float_sum(T::TypeRef)::Bool = T.type <:
     has_primitive_rule(f, argtypes)::Bool
 
 Compile-time predicate returning `true` when `f` applied to `argtypes` has a
-built-in type-stable core primitive rule in `IRDiff`.
+built-in type-stable core primitive rule in `SIRGrad`.
 """
 function has_primitive_rule(f::FuncRef, @nospecialize(argtypes))::Bool
     types = _type_list(argtypes)
@@ -148,7 +148,7 @@ end
     elseif f === Core.Intrinsics.sqrt_llvm
         return prim_unary_rev(sqrt, x, dy)
     else
-        error("Unsupported unary intrinsic in IRDiff: $f")
+        error("Unsupported unary intrinsic in SIRGrad: $f")
     end
 end
 
@@ -246,7 +246,7 @@ end
     elseif f === Core.Intrinsics.min_float
         return prim_binary_rev(min, x, y, dy)
     else
-        error("Unsupported binary intrinsic in IRDiff: $f")
+        error("Unsupported binary intrinsic in SIRGrad: $f")
     end
 end
 
@@ -343,7 +343,7 @@ end
     if f === Core.Intrinsics.fma_float || f === Core.Intrinsics.muladd_float
         return (dy * y, x * dy, dy)
     else
-        error("Unsupported ternary intrinsic in IRDiff: $f")
+        error("Unsupported ternary intrinsic in SIRGrad: $f")
     end
 end
 

@@ -1,20 +1,20 @@
 # Run each measurement in a fresh process, with packages already precompiled.
-# julia --project=benchmark benchmark/latency.jl irdiff reverse
-# julia --project=benchmark benchmark/latency.jl irdiff forward mooncake enzyme irdiff
-# julia --project=benchmark benchmark/latency.jl irdiff reverse irdiff mooncake enzyme
+# julia --project=benchmark benchmark/latency.jl sirgrad reverse
+# julia --project=benchmark benchmark/latency.jl sirgrad forward mooncake enzyme sirgrad
+# julia --project=benchmark benchmark/latency.jl sirgrad reverse sirgrad mooncake enzyme
 # Arguments after the mode specify the full import order, including the target.
 using Random
 import DifferentiationInterface as DI
 
 function load_backend(name)
-    if name == "irdiff"
-        @eval import IRDiff
+    if name == "sirgrad"
+        @eval import SIRGrad
     elseif name == "mooncake"
         @eval import Mooncake
     elseif name == "enzyme"
         @eval import Enzyme
     else
-        error("Unknown backend $name (expected irdiff, mooncake or enzyme)")
+        error("Unknown backend $name (expected sirgrad, mooncake or enzyme)")
     end
 end
 
@@ -26,8 +26,8 @@ for name in order
     load_backend(name)
 end
 rev = mode == "reverse"
-backend = if target == "irdiff"
-    rev ? IRDiff.AutoIRDiff() : IRDiff.AutoIRDiffForward()
+backend = if target == "sirgrad"
+    rev ? SIRGrad.AutoSIRGrad() : SIRGrad.AutoSIRGradForward()
 elseif target == "mooncake"
     rev ? DI.AutoMooncake() : DI.AutoMooncakeForward()
 else

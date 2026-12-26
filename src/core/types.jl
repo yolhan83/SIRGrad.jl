@@ -5,7 +5,7 @@ const _unsetindex! = isdefined(Base, :unsetindex!) ? getfield(Base, :unsetindex!
 # differentiated: the rule made Julia crash on it (second order of the tests of `Dict`)
 const _UNSETINDEX_FUNCTIONS = (Base._unsetindex!,)
 
-# Shared core types, enums, and configuration for IRDiff.jl
+# Shared core types, enums, and configuration for SIRGrad.jl
 
 #=============================================================================
  Activity classification (EnzymeCore-aligned + Mixed for hybrid structs)
@@ -49,7 +49,7 @@ end
     return TangentBatch{B,T}(map(x -> x::T, vals))
 end
 @noinline _throw_lane_types() = throw(ArgumentError(
-    "IRDiff: the directions of a batched tangent have different types"))
+    "SIRGrad: the directions of a batched tangent have different types"))
 @inline Base.getindex(b::TangentBatch, i::Int) = @inbounds b.vals[i]
 @inline Base.length(::TangentBatch{B}) where {B} = B
 @inline Base.length(::Type{<:TangentBatch{B}}) where {B} = B
@@ -70,7 +70,7 @@ end
 Revolve() = Revolve(0)
 
 """
-    AutoIRDiff{C, CR, ER, W, BW} <: ADTypes.AbstractADType
+    AutoSIRGrad{C, CR, ER, W, BW} <: ADTypes.AbstractADType
 
 Reverse-mode AD backend powered by `IRStructurizer.jl` and `MistyClosures.jl`.
 
@@ -79,87 +79,87 @@ Fields:
 - `chainrules_fallback::CR`: `Val(true)` (default) or `Val(false)`.
 - `enzyme_rules::ER`: `Val(true)` (default) or `Val(false)`, whether the `EnzymeRules` rules of other packages are used.
   `EnzymeRules.inactive` is always respected.
-- `chainrules_warn::W`: `Val(true)` (default) or `Val(false)`, whether IRDiff warns when it takes an `rrule` of another
+- `chainrules_warn::W`: `Val(true)` (default) or `Val(false)`, whether SIRGrad warns when it takes an `rrule` of another
   package that was not named with [`@import_chainrule`](@ref).
-- `boxes_warn::BW`: `Val(true)` (default) or `Val(false)`, whether IRDiff warns when a closure of your code captures a variable
+- `boxes_warn::BW`: `Val(true)` (default) or `Val(false)`, whether SIRGrad warns when a closure of your code captures a variable
   that is assigned more than once. Julia keeps it in a `Core.Box`, which slows down the function and its derivative.
 """
-struct AutoIRDiff{C,CR,ER,W,BW} <: ADTypes.AbstractADType
+struct AutoSIRGrad{C,CR,ER,W,BW} <: ADTypes.AbstractADType
     checkpointing::C
     chainrules_fallback::CR
     enzyme_rules::ER
     chainrules_warn::W
     boxes_warn::BW
 end
-function AutoIRDiff(checkpointing, chainrules_fallback::Val)
-    AutoIRDiff(
+function AutoSIRGrad(checkpointing, chainrules_fallback::Val)
+    AutoSIRGrad(
         checkpointing, chainrules_fallback, Val(true))
 end
-function AutoIRDiff(checkpointing, chainrules_fallback::Val, enzyme_rules::Val)
-    AutoIRDiff(
+function AutoSIRGrad(checkpointing, chainrules_fallback::Val, enzyme_rules::Val)
+    AutoSIRGrad(
         checkpointing, chainrules_fallback, enzyme_rules, Val(true))
 end
-function AutoIRDiff(
+function AutoSIRGrad(
         checkpointing, chainrules_fallback::Val, enzyme_rules::Val, chainrules_warn::Val)
-    AutoIRDiff(
+    AutoSIRGrad(
         checkpointing, chainrules_fallback, enzyme_rules, chainrules_warn, Val(true))
 end
 
-function AutoIRDiff(;
+function AutoSIRGrad(;
         checkpointing = nothing, chainrules_fallback::Union{Bool,Val} = Val(true),
         enzyme_rules::Union{Bool,Val} = Val(true), chainrules_warn::Union{Bool,Val} = Val(true),
         boxes_warn::Union{Bool,Val} = Val(true))
-    AutoIRDiff(
+    AutoSIRGrad(
         checkpointing, _val(chainrules_fallback), _val(enzyme_rules),
         _val(chainrules_warn), _val(boxes_warn))
 end
 _val(x::Val) = x
 _val(x::Bool) = Val(x)
 
-ADTypes.mode(::AutoIRDiff) = ADTypes.ReverseMode()
+ADTypes.mode(::AutoSIRGrad) = ADTypes.ReverseMode()
 
 """
-    AutoIRDiffForward{CR, CS, ER, W, BW} <: ADTypes.AbstractADType
+    AutoSIRGradForward{CR, CS, ER, W, BW} <: ADTypes.AbstractADType
 
-Forward-mode AD backend: a single tape-free pass over the same structured IR as [`AutoIRDiff`](@ref).
+Forward-mode AD backend: a single tape-free pass over the same structured IR as [`AutoSIRGrad`](@ref).
 
 Fields:
 - `chainrules_fallback::CR`: `Val(true)` (default) or `Val(false)`, whether `ChainRulesCore.frule`s are used.
 - `chunksize::CS`: `nothing` (default, automatic) or an `Int` chunk size for batched forward mode.
 - `enzyme_rules::ER`: `Val(true)` (default) or `Val(false)`, whether the `EnzymeRules.forward` rules of other
   packages are used.
-- `chainrules_warn::W`: `Val(true)` (default) or `Val(false)`, whether IRDiff warns when it takes an `frule` of another
+- `chainrules_warn::W`: `Val(true)` (default) or `Val(false)`, whether SIRGrad warns when it takes an `frule` of another
   package that was not named with [`@import_chainrule`](@ref).
-- `boxes_warn::BW`: `Val(true)` (default) or `Val(false)`, whether IRDiff warns when a closure of your code captures a variable
+- `boxes_warn::BW`: `Val(true)` (default) or `Val(false)`, whether SIRGrad warns when a closure of your code captures a variable
   that is assigned more than once. Julia keeps it in a `Core.Box`, which slows down the function and its derivative.
 """
-struct AutoIRDiffForward{CR,CS,ER,W,BW} <: ADTypes.AbstractADType
+struct AutoSIRGradForward{CR,CS,ER,W,BW} <: ADTypes.AbstractADType
     chainrules_fallback::CR
     chunksize::CS
     enzyme_rules::ER
     chainrules_warn::W
     boxes_warn::BW
 end
-AutoIRDiffForward(cr::Val, chunksize) = AutoIRDiffForward(cr, chunksize, Val(true))
-function AutoIRDiffForward(cr::Val, chunksize, er::Val)
-    AutoIRDiffForward(cr, chunksize, er, Val(true))
+AutoSIRGradForward(cr::Val, chunksize) = AutoSIRGradForward(cr, chunksize, Val(true))
+function AutoSIRGradForward(cr::Val, chunksize, er::Val)
+    AutoSIRGradForward(cr, chunksize, er, Val(true))
 end
-function AutoIRDiffForward(cr::Val, chunksize, er::Val, chainrules_warn::Val)
-    AutoIRDiffForward(cr, chunksize, er, chainrules_warn, Val(true))
+function AutoSIRGradForward(cr::Val, chunksize, er::Val, chainrules_warn::Val)
+    AutoSIRGradForward(cr, chunksize, er, chainrules_warn, Val(true))
 end
 
-function AutoIRDiffForward(;
+function AutoSIRGradForward(;
         chainrules_fallback::Union{Bool,Val} = Val(true),
         chunksize::Union{Nothing,Int} = nothing,
         enzyme_rules::Union{Bool,Val} = Val(true),
         chainrules_warn::Union{Bool,Val} = Val(true),
         boxes_warn::Union{Bool,Val} = Val(true))
-    AutoIRDiffForward(
+    AutoSIRGradForward(
         _val(chainrules_fallback), chunksize, _val(enzyme_rules), _val(chainrules_warn), _val(boxes_warn))
 end
-AutoIRDiffForward(cr::Val) = AutoIRDiffForward(cr, nothing)
+AutoSIRGradForward(cr::Val) = AutoSIRGradForward(cr, nothing)
 
-ADTypes.mode(::AutoIRDiffForward) = ADTypes.ForwardMode()
+ADTypes.mode(::AutoSIRGradForward) = ADTypes.ForwardMode()
 
 """
     TypeRef(T)
@@ -188,12 +188,12 @@ struct FuncRef
 end
 
 """
-    IRDiffConfig
+    SIRGradConfig
 
 Internal immutable compilation configuration: every option that changes the generated code, hence part of the keys of the
-caches. Not part of the public API; use [`AutoIRDiff`](@ref) and [`AutoIRDiffForward`](@ref).
+caches. Not part of the public API; use [`AutoSIRGrad`](@ref) and [`AutoSIRGradForward`](@ref).
 """
-struct IRDiffConfig
+struct SIRGradConfig
     checkpointing::Union{Nothing,Revolve}
     chainrules_fallback::Bool
     verify_ir::Bool
@@ -207,11 +207,11 @@ struct IRDiffConfig
     discard_result::Bool
     # Number of forward-mode tangent directions propagated simultaneously (1 for scalar forward mode)
     width::Int
-    # Whether the `EnzymeRules` rules of other packages are used (those of IRDiff always are)
+    # Whether the `EnzymeRules` rules of other packages are used (those of SIRGrad always are)
     enzyme_rules::Bool
-    # Whether IRDiff warns when it takes a rule of ChainRules of another package that was not imported
+    # Whether SIRGrad warns when it takes a rule of ChainRules of another package that was not imported
     chainrules_warn::Bool
-    # Whether IRDiff warns when the code of the user has a variable in a `Core.Box`
+    # Whether SIRGrad warns when the code of the user has a variable in a `Core.Box`
     boxes_warn::Bool
     # A caller reads the previous contents of an array modified by this plan.
     restore_inputs::Bool
@@ -228,31 +228,31 @@ struct IRDiffConfig
 end
 
 # The configuration `c` with other values for the fields that a compilation changes
-function _derived_config(c::IRDiffConfig; numbers::TypeRef = c.numbers,
+function _derived_config(c::SIRGradConfig; numbers::TypeRef = c.numbers,
         aliased::Bool = c.aliased, discard_result::Bool = c.discard_result,
         width::Int = c.width, restore_inputs::Bool = c.restore_inputs,
         ignored_rules::TypeRef = c.ignored_rules, boxes::TypeRef = c.boxes,
         reverse_rules::Bool = c.reverse_rules, chainrules_warn::Bool = c.chainrules_warn,
         nonempty_splats::Bool = c.nonempty_splats,
         overlay::Union{Nothing,Core.MethodTable} = c.overlay)
-    return IRDiffConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir, c.forward,
+    return SIRGradConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir, c.forward,
         numbers, aliased, discard_result, width, c.enzyme_rules, chainrules_warn, c.boxes_warn,
         restore_inputs, ignored_rules, boxes, reverse_rules, nonempty_splats, overlay)
 end
-_with_numbers(c::IRDiffConfig, numbers::TypeRef) = _derived_config(c; numbers)
-function _child_config(c::IRDiffConfig, aliased::Bool, restore::Bool)
+_with_numbers(c::SIRGradConfig, numbers::TypeRef) = _derived_config(c; numbers)
+function _child_config(c::SIRGradConfig, aliased::Bool, restore::Bool)
     c.aliased === aliased && c.restore_inputs === restore && return c
     return _derived_config(
         c; aliased, discard_result = false, restore_inputs = restore)
 end
-function _with_discarded_result(c::IRDiffConfig, discard::Bool)
+function _with_discarded_result(c::SIRGradConfig, discard::Bool)
     return c.discard_result === discard ? c : _derived_config(c; discard_result = discard)
 end
-function _with_width(c::IRDiffConfig, width::Int)
+function _with_width(c::SIRGradConfig, width::Int)
     return c.width === width ? c : _derived_config(c; width)
 end
 
-function IRDiffConfig(;
+function SIRGradConfig(;
         checkpointing::Union{Nothing,Revolve} = nothing,
         chainrules_fallback::Bool = true,
         verify_ir::Bool = true,
@@ -262,13 +262,13 @@ function IRDiffConfig(;
         chainrules_warn::Bool = true,
         boxes_warn::Bool = true
 )
-    IRDiffConfig(checkpointing, chainrules_fallback, verify_ir, forward,
+    SIRGradConfig(checkpointing, chainrules_fallback, verify_ir, forward,
         TypeRef(Union{}), false, false, width, enzyme_rules, chainrules_warn, boxes_warn, false,
         TypeRef(Union{}), TypeRef(Union{}), false, false, nothing)
 end
 
-function IRDiffConfig(backend::AutoIRDiff)
-    IRDiffConfig(
+function SIRGradConfig(backend::AutoSIRGrad)
+    SIRGradConfig(
         checkpointing = backend.checkpointing,
         chainrules_fallback = (backend.chainrules_fallback isa Val{true}),
         enzyme_rules = (backend.enzyme_rules isa Val{true}),
@@ -277,8 +277,8 @@ function IRDiffConfig(backend::AutoIRDiff)
     )
 end
 
-function IRDiffConfig(backend::AutoIRDiffForward)
-    IRDiffConfig(
+function SIRGradConfig(backend::AutoSIRGradForward)
+    SIRGradConfig(
         chainrules_fallback = (backend.chainrules_fallback isa Val{true}),
         forward = true,
         enzyme_rules = (backend.enzyme_rules isa Val{true}),
@@ -561,7 +561,7 @@ struct CompiledADPlan{F,R,TL,Act<:Tuple} <: AbstractReverseADPlan
     mi::Core.MethodInstance
     world_age::UInt
     activities::Act            # NTuple{N, ActivityKind}
-    config::IRDiffConfig
+    config::SIRGradConfig
     sci::IRStructurizer.StructuredIRCode
     fwds_mc::F                 # MistyClosure
     gradient_mc::F             # same tape, scalar result not demanded
@@ -599,12 +599,12 @@ end
 =============================================================================#
 
 """
-    IRDiffRevConfig{NeedsPrimal, NeedsShadow, Width, Overwritten}
+    SIRGradRevConfig{NeedsPrimal, NeedsShadow, Width, Overwritten}
 
 Alias for `EnzymeCore.EnzymeRules.RevConfig{NeedsPrimal, NeedsShadow, Width, Overwritten, false, false}`
 (zero-overhead singleton, 100% compatible with all `EnzymeRules` methods).
 """
-const IRDiffRevConfig{
+const SIRGradRevConfig{
 NeedsPrimal,NeedsShadow,Width,Overwritten} = EnzymeCore.EnzymeRules.RevConfig{
     NeedsPrimal,NeedsShadow,Width,Overwritten,false,false}
 
@@ -612,7 +612,7 @@ function _rev_config(
         ::Val{NP} = Val(true), ::Val{NS} = Val(true), ::Val{W} = Val(1),
         ::Val{OW} = Val(())
 ) where {NP,NS,W,OW}
-    IRDiffRevConfig{NP,NS,W,OW}()
+    SIRGradRevConfig{NP,NS,W,OW}()
 end
 # The configuration given to a rule of `EnzymeRules` for a call with `n` arguments. `overwritten` has an entry for the
 # function and for each argument, as in Enzyme: all `true` (may be overwritten after the call), which is always right. The rule
@@ -623,29 +623,29 @@ function _rule_config(n::Int, R::TypeRef)
 end
 
 """
-    IRDiffRuleConfig <: ChainRulesCore.RuleConfig{ChainRulesCore.HasReverseMode}
+    SIRGradRuleConfig <: ChainRulesCore.RuleConfig{ChainRulesCore.HasReverseMode}
 
 ChainRulesCore `RuleConfig` allowing higher-order ChainRules (`sum(f, x)`, `mapreduce`, etc.)
-to invoke `IRDiff` via `rrule_via_ad`.
+to invoke `SIRGrad` via `rrule_via_ad`.
 """
-struct IRDiffRuleConfig <: ChainRulesCore.RuleConfig{ChainRulesCore.HasReverseMode}
-    config::IRDiffConfig
+struct SIRGradRuleConfig <: ChainRulesCore.RuleConfig{ChainRulesCore.HasReverseMode}
+    config::SIRGradConfig
 end
-IRDiffRuleConfig() = IRDiffRuleConfig(IRDiffConfig())
+SIRGradRuleConfig() = SIRGradRuleConfig(SIRGradConfig())
 
 #=============================================================================
  Custom Exceptions
 =============================================================================#
 
-struct IRDiffStructurizationError <: Exception
+struct SIRGradStructurizationError <: Exception
     func::Any
     argtypes::Any
     message::String
     locations::Vector{String}
 end
 
-function Base.showerror(io::IO, e::IRDiffStructurizationError)
-    println(io, "IRDiffStructurizationError: failed to structurize ",
+function Base.showerror(io::IO, e::SIRGradStructurizationError)
+    println(io, "SIRGradStructurizationError: failed to structurize ",
         e.func, " for ", e.argtypes)
     println(io, "  Reason: ", e.message)
     if !isempty(e.locations)
@@ -655,5 +655,5 @@ function Base.showerror(io::IO, e::IRDiffStructurizationError)
         end
     end
     println(io,
-        "  Hint: IRDiff supports structured Julia control flow (if/for/while). Avoid try/catch, @goto, or dynamic Any dispatch on active paths.")
+        "  Hint: SIRGrad supports structured Julia control flow (if/for/while). Avoid try/catch, @goto, or dynamic Any dispatch on active paths.")
 end

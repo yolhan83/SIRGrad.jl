@@ -3,7 +3,7 @@ module FactorizationsQRSecondOrderPart2Tests
 include("helpers/structured.jl")
 
 @testset "Factorizations: QR second order (loops, square, BigFloat)" begin
-    R, FWD = AutoIRDiff(), AutoIRDiffForward()
+    R, FWD = AutoSIRGrad(), AutoSIRGradForward()
     @testset "$name" for (name, (f, A)) in QR_CALLS[6:end]
         H = fd_matrix(B -> vec(DI.gradient(f, R, B)), A, 1e-6)
         for b in (DI.SecondOrder(FWD, R), DI.SecondOrder(R, FWD), DI.SecondOrder(FWD, FWD))

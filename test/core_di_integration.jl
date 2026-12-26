@@ -1,6 +1,6 @@
 # DifferentiationInterface extension, official DIT first-order scenarios, and hot-path @inferred / 0-alloc checks.
 @testset "Module 8: DifferentiationInterface Extension & Official DIT" begin
-    backend = AutoIRDiff()
+    backend = AutoSIRGrad()
     @test ADTypes.mode(backend) == ADTypes.ReverseMode()
     @test DI.check_available(backend)
     @test DI.inplace_support(backend) == DI.InPlaceSupported()
@@ -91,7 +91,7 @@ end
     @test _alloc_scalar(pif, f_if, 1.5) == 0
     @test _alloc_scalar(pif, f_if, -1.5) == 0
 
-    # 3. ForOp vector loop hot path (IRDiff + DI)
+    # 3. ForOp vector loop hot path (SIRGrad + DI)
     function f_v(x::Vector{Float64})
         s = 0.0
         for i in 1:length(x)
@@ -109,7 +109,7 @@ end
     @inferred value_and_gradient!(pv, gv, f_v, xv)
     @test _alloc_vec(pv, gv, f_v, xv) == 0
 
-    backend = AutoIRDiff()
+    backend = AutoSIRGrad()
     di_p = DI.prepare_gradient(f_v, backend, xv)
     function _alloc_di(f::F, g, p, b, x) where {F}
         DI.value_and_gradient!(f, g, p, b, x)

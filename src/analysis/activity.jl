@@ -251,7 +251,7 @@ function _check_new_opaque_closures(acts::_Activities, index::_AnalysisIndex)
         stmt.head === :new_opaque_closure || continue
         for a in _operands(stmt.args[6:end])
             _known_or_memory(acts, a) != ACT_CONST && throw(ArgumentError(
-                "IRDiff reverse mode cannot differentiate an `OpaqueClosure` created inside the function \
+                "SIRGrad reverse mode cannot differentiate an `OpaqueClosure` created inside the function \
                  that captures an active value. Use a regular closure instead."))
         end
     end

@@ -1,5 +1,5 @@
 #=============================================================================
- Forward mode inside code differentiated by IRDiff
+ Forward mode inside code differentiated by SIRGrad
 
  The plan of a derivative is looked up at run time, but its arguments follow from types: the inference of the
  outer differentiation finds the plan, and then differentiates its closure like any other function.
@@ -55,9 +55,9 @@ for f in (zero_tangent, zero_component, _zero_shared, _is_fwd_inactive, zero_tan
 end
 
 # As in _reverse_plan, honour the world of the calling closure.
-@noinline _forward_plan(@nospecialize(tt), @nospecialize(mask::Tuple), config::IRDiffConfig) = get_or_compile_forward_plan(
+@noinline _forward_plan(@nospecialize(tt), @nospecialize(mask::Tuple), config::SIRGradConfig) = get_or_compile_forward_plan(
     tt, mask, config; world = Base.tls_world_age())
-@noinline _entry_forward_plan(@nospecialize(tt), @nospecialize(mask::Tuple), config::IRDiffConfig) = _checked_forward_plan(
+@noinline _entry_forward_plan(@nospecialize(tt), @nospecialize(mask::Tuple), config::SIRGradConfig) = _checked_forward_plan(
     tt, mask, config; world = Base.tls_world_age())
 
 # Julia 1.14 also passes the world of the inference
@@ -93,8 +93,8 @@ function _known_plan(@nospecialize(plan), cis::Vector{Core.CodeInstance},
     return CC.Future(CC.CallMeta(CC.Const(plan), Union{}, CC.EFFECTS_TOTAL, info))
 end
 
-# What IRDiff infers itself, `nothing` for the other calls
-function _known_call(interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
+# What SIRGrad infers itself, `nothing` for the other calls
+function _known_call(interp::SIRGradInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
         sv::CC.AbsIntState)
     if f === _reverse_plan && length(arginfo.argtypes) == 5
         fn, tt, acts, config = map(_constant_value, arginfo.argtypes[2:end])
@@ -102,7 +102,7 @@ function _known_call(interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.Ar
             cis = Core.CodeInstance[]
             plan = @_collect_cis cis get_or_compile_plan(
                 something(fn), something(tt)::Type{<:Tuple},
-                something(acts)::Tuple, something(config)::IRDiffConfig; world = interp.world)
+                something(acts)::Tuple, something(config)::SIRGradConfig; world = interp.world)
             return _known_plan(plan, cis, sv, interp.world)
         end
     end
@@ -115,7 +115,7 @@ function _known_call(interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.Ar
             cis = Core.CodeInstance[]
             plan = @_collect_cis cis compile(
                 something(tt)::Type{<:Tuple}, something(mask)::_Mask,
-                something(config)::IRDiffConfig; world = interp.world)
+                something(config)::SIRGradConfig; world = interp.world)
             return _known_plan(plan, cis, sv, interp.world)
         end
     end
@@ -134,7 +134,7 @@ end
 @static if hasmethod(CC.abstract_call_known,
     Tuple{CC.AbstractInterpreter,Any,CC.ArgInfo,CC.StmtInfo,Nothing,CC.AbsIntState,Int})
     function CC.abstract_call_known(
-            interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
+            interp::SIRGradInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
             si::CC.StmtInfo, vtypes::Union{CC.VarTable,Nothing}, sv::CC.AbsIntState,
             max_methods::Int = CC.get_max_methods(interp, f, sv))
         known = _known_call(interp, f, arginfo, sv)
@@ -146,7 +146,7 @@ end
     end
 else
     function CC.abstract_call_known(
-            interp::IRDiffInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
+            interp::SIRGradInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
             si::CC.StmtInfo, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(
                 interp, f, sv))
         known = _known_call(interp, f, arginfo, sv)
@@ -217,7 +217,7 @@ function _widen_forward_call_results!(sci::StructuredIRCode)
 end
 
 # Structured IR and return type of the call `tt` of a `_ForwardClosure`
-function _forward_closure_source(@nospecialize(tt), config::IRDiffConfig, world::UInt)
+function _forward_closure_source(@nospecialize(tt), config::SIRGradConfig, world::UInt)
     C = TypeRef(_params(tt)[1])
     types = _params_from(tt, 2)
     n = length(types) ÷ 2
@@ -227,7 +227,7 @@ function _forward_closure_source(@nospecialize(tt), config::IRDiffConfig, world:
         w = _tangent_batch_width(types[n + i])
         w > 1 && (inner_width = w; break)
     end
-    inner = IRDiffConfig(chainrules_fallback = config.chainrules_fallback,
+    inner = SIRGradConfig(chainrules_fallback = config.chainrules_fallback,
         verify_ir = config.verify_ir, forward = true, width = inner_width,
         enzyme_rules = config.enzyme_rules, chainrules_warn = config.chainrules_warn,
         boxes_warn = config.boxes_warn)
@@ -236,10 +236,10 @@ function _forward_closure_source(@nospecialize(tt), config::IRDiffConfig, world:
         Tuple{_raw_types(types[1:n])...}, mask, inner; world = world)
     if plan === nothing || !(plan.closure isa C.type)
         config.forward && throw(ArgumentError(
-            "IRDiff forward mode could not recover the inner forward closure from its signature"))
+            "SIRGrad forward mode could not recover the inner forward closure from its signature"))
         throw(ArgumentError(
-            "IRDiff reverse mode cannot differentiate this derivative computed by `AutoIRDiffForward`: use \
-            `SecondOrder(AutoIRDiffForward(), AutoIRDiff())`"))
+            "SIRGrad reverse mode cannot differentiate this derivative computed by `AutoSIRGradForward`: use \
+            `SecondOrder(AutoSIRGradForward(), AutoSIRGrad())`"))
     end
     sci = copy(closure_source(_opaque_closure(plan)))
     sci.argtypes[1] = C.type

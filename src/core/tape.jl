@@ -1,4 +1,4 @@
-# Zero-allocation, strictly type-stable Stack and Tape for IRDiff.jl
+# Zero-allocation, strictly type-stable Stack and Tape for SIRGrad.jl
 
 @inline function push_tape!(s::Stack{T}, x::T) where {T}
     ptr = s.ptr + 1

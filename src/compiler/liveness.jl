@@ -297,7 +297,7 @@ end
 # A typed zero preserves the closure ABI, including nested calls. Keep all
 # effects, checks, tape writes and values that feed the derivative.
 function _derivative_closure(sci::StructuredIRCode, mc::FuncRef, R::TypeRef,
-        forward::Bool, config::IRDiffConfig, world::UInt,
+        forward::Bool, config::SIRGradConfig, world::UInt,
         tangent_sums::Vector{Int} = Int[])::FuncRef
     scalar = R.type === Float64 || R.type === Float32 || R.type === Float16
     scalar || (forward && R.type <: Array && isconcretetype(R.type)) || return mc
@@ -351,7 +351,7 @@ a referenced capture, the original variant is kept — never a semantic change. 
 the variant to use and the structured IR to register as its source.
 """
 function _avoid_hoisted_zero_capture(alt::StructuredIRCode, variant::FuncRef,
-        zero_result::Operand, rt::TypeRef, config::IRDiffConfig, world::UInt)
+        zero_result::Operand, rt::TypeRef, config::SIRGradConfig, world::UInt)
     _capture_kind(variant) === :unreferenced || return variant, alt
     # In the reverse path `_derivative_closure` only builds Float16/32/64 typed zeros (its
     # `scalar` guard returns early otherwise); the isa gate keeps that invariant explicit.
@@ -376,7 +376,7 @@ test/static.jl closed.
 zeros go through captures and static closures unchanged.
 """
 function _rebuild_zero_capture(alt::StructuredIRCode, variant::FuncRef,
-        z::Union{Float16,Float32,Float64}, rt::TypeRef, config::IRDiffConfig, world::UInt)
+        z::Union{Float16,Float32,Float64}, rt::TypeRef, config::SIRGradConfig, world::UInt)
     alt2 = copy(alt)
     alt2.argtypes[1] = Tuple{typeof(z)}
     m = alt2.entry.body
@@ -404,14 +404,14 @@ end
 # signature, which keeps `make_misty_closure`'s vararg `env` slot closed (Tuple{Float64},
 # …) instead of the open Tuple{Any} a single union-typed call would produce.
 function _zero_env_misty_closure(
-        ir2::IRCode, z::Float64, config::IRDiffConfig, rt::TypeRef, world::UInt)
+        ir2::IRCode, z::Float64, config::SIRGradConfig, rt::TypeRef, world::UInt)
     make_misty_closure(ir2, z; verify = config.verify_ir, world = world, rettype = rt.type)
 end
 function _zero_env_misty_closure(
-        ir2::IRCode, z::Float32, config::IRDiffConfig, rt::TypeRef, world::UInt)
+        ir2::IRCode, z::Float32, config::SIRGradConfig, rt::TypeRef, world::UInt)
     make_misty_closure(ir2, z; verify = config.verify_ir, world = world, rettype = rt.type)
 end
 function _zero_env_misty_closure(
-        ir2::IRCode, z::Float16, config::IRDiffConfig, rt::TypeRef, world::UInt)
+        ir2::IRCode, z::Float16, config::SIRGradConfig, rt::TypeRef, world::UInt)
     make_misty_closure(ir2, z; verify = config.verify_ir, world = world, rettype = rt.type)
 end

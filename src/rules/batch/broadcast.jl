@@ -337,7 +337,7 @@ Base.@constprop :aggressive @noinline function _batch_plan_kernel(::Val{B}, f::F
         ::Val{Mask}, args::Tuple) where {B,F,DF,Mask}
     tt = Tuple{Core.Typeof(f),map(_bc_eltype, args)...}
     c = _forward_plan(
-        tt, (df !== nothing, Mask...), IRDiffConfig(forward = true, width = B)).closure
+        tt, (df !== nothing, Mask...), SIRGradConfig(forward = true, width = B)).closure
     return _BatchPlanKernel{B,Mask,F,DF,typeof(c)}(f, df, c)
 end
 
@@ -474,7 +474,7 @@ end
     g = _plain_function(f)
     dfm = to_tangent_or_nothing_batch(w, g, df)
     plan = _forward_plan(_tuple_call_tt(g, vals), _tuple_active_mask((dfm, dvals...)),
-        IRDiffConfig(forward = true, width = B))
+        SIRGradConfig(forward = true, width = B))
     return plan.closure(g, vals..., dfm, dvals...)
 end
 @inline _batch_tuple_operand(d::TangentBatch{<:Any,<:Number}) = d.vals

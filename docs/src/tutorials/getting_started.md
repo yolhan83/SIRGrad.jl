@@ -1,7 +1,7 @@
 # Getting started
 
 ```@setup start
-using IRDiff
+using SIRGrad
 import DifferentiationInterface as DI
 ```
 
@@ -9,20 +9,20 @@ import DifferentiationInterface as DI
 
 Reverse mode computes the gradient of a function that returns a number, whatever the number of inputs. Forward mode
 propagates one or several directions in a single pass (chunks of up to 12 by default, configurable with
-`AutoIRDiffForward(; chunksize = ...)`): prefer it for few inputs or tall Jacobians.
+`AutoSIRGradForward(; chunksize = ...)`): prefer it for few inputs or tall Jacobians.
 
-For dense Julia arrays of `Float32` or `Float64`, `DI.gradient` with `AutoIRDiffForward()` uses
+For dense Julia arrays of `Float32` or `Float64`, `DI.gradient` with `AutoSIRGradForward()` uses
 the same batch size as `DI.jacobian`. A prepared gradient reuses one seed array per direction
 in a batch. Use `chunksize = 1` to process one direction at a time and minimize scratch space.
 
 ```@example start
 f(x) = sum(abs2, x) + x[1] * x[2]
 x = [1.0, 2.0, 3.0]
-DI.gradient(f, AutoIRDiff(), x)
+DI.gradient(f, AutoSIRGrad(), x)
 ```
 
 ```@example start
-DI.derivative(t -> sin(t)^2, AutoIRDiffForward(), 0.5)
+DI.derivative(t -> sin(t)^2, AutoSIRGradForward(), 0.5)
 ```
 
 ## Preparation
@@ -42,9 +42,9 @@ a plan in the caller's world, including when one derivative calls another.
     the same size, and other packages may throw an error or give a wrong result with another one.
 
 ```@example start
-prep = DI.prepare_gradient(f, AutoIRDiff(), x)
+prep = DI.prepare_gradient(f, AutoSIRGrad(), x)
 grad = similar(x)
-DI.gradient!(f, grad, prep, AutoIRDiff(), [4.0, 5.0, 6.0])
+DI.gradient!(f, grad, prep, AutoSIRGrad(), [4.0, 5.0, 6.0])
 ```
 
 ## Other arguments
@@ -56,7 +56,7 @@ function scaled_norm(x, a, tmp)
     tmp .= a .* x
     return sum(abs2, tmp)
 end
-DI.gradient(scaled_norm, AutoIRDiff(), x, DI.Constant(2.0), DI.Cache(similar(x)))
+DI.gradient(scaled_norm, AutoSIRGrad(), x, DI.Constant(2.0), DI.Cache(similar(x)))
 ```
 
 ## Functions that write their result
@@ -68,13 +68,13 @@ function double!(y, x)
     end
     return nothing
 end
-DI.value_and_pullback(double!, zeros(3), AutoIRDiff(), x, (ones(3),))
+DI.value_and_pullback(double!, zeros(3), AutoSIRGrad(), x, (ones(3),))
 ```
 
 ## Several directions
 
 ```@example start
-DI.pushforward(x -> x .^ 2, AutoIRDiffForward(), x, ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
+DI.pushforward(x -> x .^ 2, AutoSIRGradForward(), x, ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
 ```
 
 ## Long loops
@@ -89,7 +89,7 @@ function simulate(x)
     end
     return x
 end
-DI.derivative(simulate, AutoIRDiff(; checkpointing = Revolve(10)), 0.5)
+DI.derivative(simulate, AutoSIRGrad(; checkpointing = Revolve(10)), 0.5)
 ```
 
 ## GPU arrays

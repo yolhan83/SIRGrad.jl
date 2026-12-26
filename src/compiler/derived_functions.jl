@@ -1,7 +1,7 @@
 #=============================================================================
  Functions given to broadcasts and reductions
 
- Before the code is differentiated, in both modes, each function is replaced by a `_Derived`, with the derivative that IRDiff writes
+ Before the code is differentiated, in both modes, each function is replaced by a `_Derived`, with the derivative that SIRGrad writes
  from its code (see `rules/elementwise.jl`). On a GPU, the numbers that a function captures become arguments of the broadcast.
 =============================================================================#
 
@@ -16,7 +16,7 @@ struct _KernelFunction
 end
 
 # The replacement of a function of type `F`, called with elements of these types, or `nothing` when they are not all numbers
-function _kernel_function(F::TypeRef, elements::TypeList, config::IRDiffConfig,
+function _kernel_function(F::TypeRef, elements::TypeList, config::SIRGradConfig,
         on_gpu::Bool)::Union{Nothing,_KernelFunction}
     F.type isa DataType && Base.isconcretetype(F.type) && !_is_derived(F) ||
         return nothing
@@ -34,7 +34,7 @@ function _kernel_function(F::TypeRef, elements::TypeList, config::IRDiffConfig,
         elements, config)
 end
 function _with_derivative(
-        k::_KernelFunction, elements::TypeList, config::IRDiffConfig)::_KernelFunction
+        k::_KernelFunction, elements::TypeList, config::SIRGradConfig)::_KernelFunction
     F, closures = _derivative_closures(k.type, elements, config)
     T = TypeRef(_Derived{_tuple_type(elements),F.type,Core.Typeof(_raw(closures))})
     return _KernelFunction(T, closures, k.numbers, k.number_types, k.rest)
@@ -87,14 +87,14 @@ end
 # The derivatives of a function that takes numbers, in forward mode, one for each argument, and the type of the function that they
 # take. In reverse mode they follow the reverse rules. A function that is a type becomes a `_Constructor`, which has a type of its own.
 function _derivative_closures(F::TypeRef, elements::TypeList,
-        config::IRDiffConfig)::Tuple{TypeRef,Operand}
+        config::SIRGradConfig)::Tuple{TypeRef,Operand}
     Base.isType(F.type) && (F = TypeRef(_Constructor{_params(F.type)[1]}))
     types = TypeList((F.type, _raw_types(elements)...))
     closures = map(eachindex(elements)) do i
         n = _n_partials(elements[i])
         n == 0 && return Operand(nothing)
         once = _derived_config(
-            IRDiffConfig(; chainrules_fallback = config.chainrules_fallback,
+            SIRGradConfig(; chainrules_fallback = config.chainrules_fallback,
                 forward = true, width = n, enzyme_rules = config.enzyme_rules,
                 chainrules_warn = config.chainrules_warn, boxes_warn = config.boxes_warn);
             reverse_rules = !config.forward)
@@ -103,7 +103,7 @@ function _derivative_closures(F::TypeRef, elements::TypeList,
     end
     return F, Operand(Tuple(_raws(closures)))
 end
-function _make_closure(types::TypeList, flags::Vector{Bool}, config::IRDiffConfig)
+function _make_closure(types::TypeList, flags::Vector{Bool}, config::SIRGradConfig)
     plan = try
         _forward_plan(_tuple_type(types), Tuple(flags), config)
     catch err
@@ -221,7 +221,7 @@ end
 _array_elements(c::_CallSite, from::Int)::TypeList = _map_types(
     A -> _eltype(A.type), c.types[from:end])
 function _node_function(
-        B::TypeRef, config::IRDiffConfig, on_gpu::Bool)::Union{Nothing,_KernelFunction}
+        B::TypeRef, config::SIRGradConfig, on_gpu::Bool)::Union{Nothing,_KernelFunction}
     ps = _params(B.type)
     return _kernel_function(TypeRef(ps[3]),
         _map_types(a -> _argument_number(a).type, _type_params(TypeRef(ps[4]))), config, on_gpu)
@@ -382,9 +382,9 @@ function _derive_node!(fs::Vector{Any}, @nospecialize(tree), leaves::Vector{Any}
     R = _promote_op(f, children...)
     f isa _Derived && return R
     k = _kernel_function(
-        TypeRef(Core.Typeof(f)), TypeList((children...,)), IRDiffConfig(), false)
+        TypeRef(Core.Typeof(f)), TypeList((children...,)), SIRGradConfig(), false)
     k === nothing && throw(ArgumentError(
-        "IRDiff reverse mode cannot differentiate the broadcast of `$f` over elements of types $(join(children, ", ")), \
+        "SIRGrad reverse mode cannot differentiate the broadcast of `$f` over elements of types $(join(children, ", ")), \
         when Julia only finds these types at run time"))
     g = f isa Type ? _Constructor{f}() : f
     d = _Derived{Tuple{children...}}(g, _raw(k.closures))

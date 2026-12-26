@@ -8,16 +8,16 @@ function _is_concrete_rrule_method(m::Method, f_param_idx::Int)::Bool
     pf = params[f_param_idx]
     (pf === Any || pf === Function) && return false
     if f_param_idx == 2
-        (Tuple{typeof(ChainRulesCore.rrule),_IRDiffDummyCallable,Vararg{Any}} <: m.sig) &&
+        (Tuple{typeof(ChainRulesCore.rrule),_SIRGradDummyCallable,Vararg{Any}} <: m.sig) &&
             return false
     elseif f_param_idx == 3
-        (Tuple{typeof(ChainRulesCore.rrule),IRDiffRuleConfig,
-            _IRDiffDummyCallable,Vararg{Any}} <: m.sig) && return false
+        (Tuple{typeof(ChainRulesCore.rrule),SIRGradRuleConfig,
+            _SIRGradDummyCallable,Vararg{Any}} <: m.sig) && return false
     end
     return true
 end
 
-# The functions that IRDiff differentiates itself, such as `fill!`: the rules of ChainRules.jl do not replace it.
+# The functions that SIRGrad differentiates itself, such as `fill!`: the rules of ChainRules.jl do not replace it.
 # Those of `task_local_storage(key, value)` say that it has no derivative, and lose the one of the value. That of `filter`
 # would call the function of the user again for each direction.
 function _skips_chainrules(f::FuncRef, argtypes::TypeRef)::Bool
@@ -62,18 +62,18 @@ function _declines(rule::FuncRef, head::TypeRef, f::FuncRef, argtypes::TypeRef):
 end
 function _rrule_declines(f::FuncRef, argtypes::TypeRef)
     _declines(
-        FuncRef(ChainRulesCore.rrule), TypeRef(Tuple{IRDiffRuleConfig}), f, argtypes)
+        FuncRef(ChainRulesCore.rrule), TypeRef(Tuple{SIRGradRuleConfig}), f, argtypes)
 end
 
 """
-    has_chainrule(f, argtypes, config::IRDiffConfig; user_only = false)::Bool
+    has_chainrule(f, argtypes, config::SIRGradConfig; user_only = false)::Bool
 
 Return `true` if `(f, argtypes)` is explicitly imported via `@import_chainrule`,
 or if `config.chainrules_fallback` is enabled and a concrete `ChainRulesCore.rrule`
 method exists. With `user_only`, rules defined in `ChainRules.jl` itself do not count,
 while explicit user-defined rules are always respected. A rule that always returns `nothing` does not count.
 """
-function has_chainrule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig;
+function has_chainrule(f::FuncRef, argtypes::TypeRef, config::SIRGradConfig;
         user_only::Bool = false)::Bool
     is_imported_chainrule(f, argtypes) && return true
     config.chainrules_fallback || return false
@@ -84,12 +84,12 @@ function has_chainrule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig;
     found = _has_concrete_rrule(
         TypeRef(Tuple{FT,_raw_types(ts)...}), 2, skip_chainrules) ||
             _has_concrete_rrule(
-        TypeRef(Tuple{IRDiffRuleConfig,FT,_raw_types(ts)...}), 3, skip_chainrules)
+        TypeRef(Tuple{SIRGradRuleConfig,FT,_raw_types(ts)...}), 3, skip_chainrules)
     return found && !_rrule_declines(f, argtypes)
 end
 
 """
-    chainrule_fwd(rcfg::IRDiffRuleConfig, f, args...)
+    chainrule_fwd(rcfg::SIRGradRuleConfig, f, args...)
 
 Invoke `ChainRulesCore.rrule(rcfg, f, args...)` and return `(y, pb)`, throwing
 an explicit error if `rrule` returns `nothing`.
@@ -110,9 +110,9 @@ end
     name = m === Base || m === Core ? string(nameof(fun)) : string(m, ".", nameof(fun))
     types = join(("::" * string(nameof(a)) for a in T.parameters), ", ")
     msg = (
-        "IRDiff: the `rrule` of `$(name)` returns an array that shares the memory of one of its arguments, and the " *
+        "SIRGrad: the `rrule` of `$(name)` returns an array that shares the memory of one of its arguments, and the " *
         "code writes in it later: the rule does not see this write, and the derivative would be wrong. Ignore the " *
-        "rules of this function, so that IRDiff differentiates its code: `IRDiff.@ignore_rules $(name)($(types))`, " *
+        "rules of this function, so that SIRGrad differentiates its code: `SIRGrad.@ignore_rules $(name)($(types))`, " *
         "or write a rule of `EnzymeRules` for it.")
     return :(throw(ArgumentError($msg)))
 end
@@ -133,12 +133,12 @@ end
 @noinline function _throw_rrule_type(f, argtypes, R, T)
     sig = _rule_signature(f, argtypes)
     throw(ArgumentError(
-        "IRDiff: the `rrule` of `$(sig)` gives a result of type `$(R)`, and the call gives one of type `$(T)`: the " *
-        "rule cannot replace the call. Ignore the rules of this function, so that IRDiff differentiates its code: " *
-        "`IRDiff.@ignore_rules $(sig)`, or write a rule of `EnzymeRules` for it."))
+        "SIRGrad: the `rrule` of `$(sig)` gives a result of type `$(R)`, and the call gives one of type `$(T)`: the " *
+        "rule cannot replace the call. Ignore the rules of this function, so that SIRGrad differentiates its code: " *
+        "`SIRGrad.@ignore_rules $(sig)`, or write a rule of `EnzymeRules` for it."))
 end
 
-@inline function chainrule_fwd(rcfg::IRDiffRuleConfig, f, args...)
+@inline function chainrule_fwd(rcfg::SIRGradRuleConfig, f, args...)
     res = ChainRulesCore.rrule(rcfg, f, args...)
     res === nothing &&
         error("ChainRulesCore.rrule returned nothing for $(typeof(f)) with argument types $(typeof(args))")
@@ -350,16 +350,16 @@ end
 @inline _to_cr_tangent(g) = _natural(g)
 
 """
-    ChainRulesCore.rrule_via_ad(rcfg::IRDiffRuleConfig, f, args...)
+    ChainRulesCore.rrule_via_ad(rcfg::SIRGradRuleConfig, f, args...)
 
 Delegate higher-order AD callbacks from ChainRules (e.g. `sum(f, x)`,
-`mapreduce`) back into `IRDiff`'s reverse mode.
+`mapreduce`) back into `SIRGrad`'s reverse mode.
 
 `f` runs once, here: its effects are not repeated, and the pullback reverses the execution that returned the value.
 Some reverse passes use up what this execution recorded. The pullback then runs `f` again when it is applied another
 time, and throws an `ArgumentError` when `f` does not return the same value.
 """
-function ChainRulesCore.rrule_via_ad(rcfg::IRDiffRuleConfig, f, args...)
+function ChainRulesCore.rrule_via_ad(rcfg::SIRGradRuleConfig, f, args...)
     # One preparation per call: ChainRules may apply the pullbacks in any order
     prep = prepare_ad(f, args...; config = rcfg.config)
     y, shadows = _record!(prep, f, args...)
@@ -393,7 +393,7 @@ function (pb::_RecordedPullback)(dy)
         else
             y, pb.shadows = _record!(prep, f, args...)
             isequal(y, pb.y) || throw(ArgumentError(
-                "IRDiff: this pullback of `$f` cannot be applied again. The function does not return the same value \
+                "SIRGrad: this pullback of `$f` cannot be applied again. The function does not return the same value \
                 when it runs another time: it modifies its arguments, or depends on a state."))
         end
     end

@@ -1,7 +1,7 @@
 #=============================================================================
  The code of an `OpaqueClosure`, for both modes
 
- Its type gives its arguments and its result, not its code. IRDiff finds the code of a function, its plans and its effects
+ Its type gives its arguments and its result, not its code. SIRGrad finds the code of a function, its plans and its effects
  from its type: where the closure is known, `_OpaqueFunction{id}` replaces it, an ordinary function whose type says which
  code it has. Two closures with the same code, world and capture type have the same `id`: what they capture is read in the
  closure that runs.
@@ -53,7 +53,7 @@ function _opaque_info(F::TypeRef)::_OpaqueInfo
     id = _params(F.type)[1]::Int
     return lock(_PLAN_CACHE_LOCK) do
         get(_OPAQUE_CODES, id) do
-            throw(ArgumentError("IRDiff: the code of an `OpaqueClosure` was forgotten by `clear_plan_cache!`. Prepare the derivative again."))
+            throw(ArgumentError("SIRGrad: the code of an `OpaqueClosure` was forgotten by `clear_plan_cache!`. Prepare the derivative again."))
         end
     end
 end
@@ -83,7 +83,7 @@ end
 function _check_opaque_signature(O::TypeRef, args::TypeRef)
     A = TypeRef(_params(O.type)[1])
     args.type <: A.type || throw(ArgumentError(
-        "IRDiff cannot call OpaqueClosure $(O.type) with arguments $(args.type), expected $(A.type)"))
+        "SIRGrad cannot call OpaqueClosure $(O.type) with arguments $(args.type), expected $(A.type)"))
     return nothing
 end
 
@@ -95,7 +95,7 @@ end
 
 # As `_capture_with_boxes`. `F` is the type of the first argument of the code: that of the closure, or an `_OpaqueFunction`.
 function _capture_opaque(
-        info::_OpaqueInfo, F::TypeRef, arg_ts::TypeList, R::TypeRef, config::IRDiffConfig)
+        info::_OpaqueInfo, F::TypeRef, arg_ts::TypeList, R::TypeRef, config::SIRGradConfig)
     O = _is_opaque_function(F) ? _opaque_type_of(F) : F
     _check_opaque_signature(O, TypeRef(_tuple_type(arg_ts)))
     mi = _opaque_instance(info, F, arg_ts)
@@ -104,7 +104,7 @@ function _capture_opaque(
         _read_captures_sci!(sci, info, F)
         return (mi, _name_opaques!(sci), R, config)
     end
-    interp = IRDiffInterpreter(config; world = info.world)
+    interp = SIRGradInterpreter(config; world = info.world)
     _warm_compiler()
     own = _opaque_instance(info, info.captures, arg_ts)
     ir, inferred = _infer_ir(interp, own)
@@ -113,12 +113,12 @@ function _capture_opaque(
         boxes = _find_boxes(own, config, info.world)
         if boxes !== config.boxes
             config = _derived_config(config; boxes)
-            interp = IRDiffInterpreter(config; world = info.world)
+            interp = SIRGradInterpreter(config; world = info.world)
             ir, inferred = _infer_ir(interp, own)
         end
     end
     ir === nothing && throw(ArgumentError(
-        "IRDiff cannot read the code of the `OpaqueClosure` $(info.source)"))
+        "SIRGrad cannot read the code of the `OpaqueClosure` $(info.source)"))
     _track_code_instance!(own, interp)
     _resolve_const_partitions!(ir)
     _resolve_static_parameters!(ir, info.source)

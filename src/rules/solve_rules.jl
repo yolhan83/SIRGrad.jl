@@ -40,7 +40,7 @@ function _factorize_tall(A::_SolveMatrix)
     return _TallFactor(F, transposed)
 end
 @noinline _throw_rank_deficient() = throw(ArgumentError(
-    "IRDiff cannot differentiate `A \\ b` for a rectangular matrix `A` that does not have full rank."))
+    "SIRGrad cannot differentiate `A \\ b` for a rectangular matrix `A` that does not have full rank."))
 
 _rows(X::AbstractVector, rows) = X[rows]
 _rows(X::AbstractMatrix, rows) = X[rows, :]

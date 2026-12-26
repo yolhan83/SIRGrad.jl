@@ -1,11 +1,11 @@
 # Official DifferentiationInterfaceTest scenarios in forward mode (CPU and GPU).
 module ForwardDITTests
 
-using IRDiff, JLArrays, Test
+using SIRGrad, JLArrays, Test
 import DifferentiationInterfaceTest as DIT
 
 @testset "DifferentiationInterfaceTest: forward mode" begin
-    backend = AutoIRDiffForward()
+    backend = AutoSIRGradForward()
     # The second order is forward over forward
     excluded = [:pullback]
     DIT.test_differentiation(backend, DIT.default_scenarios(); excluded, logging = false)

@@ -91,7 +91,7 @@ Base.@constprop :aggressive @noinline function _plan_kernel(
         f::F, df::DF, ::Val{Mask}, args::Tuple, dargs::Tuple) where {F,DF,Mask}
     tt = Tuple{Core.Typeof(f),map(_bc_eltype, args)...}
     plan = _forward_plan(
-        tt, (df !== nothing, Mask...), IRDiffConfig(forward = true))
+        tt, (df !== nothing, Mask...), SIRGradConfig(forward = true))
     c = plan.closure
     return _PlanKernel{Mask,F,DF,typeof(c)}(f, df, c)
 end

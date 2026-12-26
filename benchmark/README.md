@@ -1,6 +1,6 @@
 # Performance measurements
 
-Run from the repository root with Julia 1.13. The benchmark environment uses the local checkout of IRDiff.
+Run from the repository root with Julia 1.13. The benchmark environment uses the local checkout of SIRGrad.
 
 ```sh
 julia --project=benchmark -e 'using Pkg; Pkg.instantiate()'
@@ -49,7 +49,7 @@ Use `first_call.jl` and `latency.jl` in fresh processes to investigate compilati
 
 AirspeedVelocity compares the PR against the default branch using the same workload definitions
 for both revisions. The job summary reports time and memory. The suite uses fixed inputs and
-one BLAS thread. It measures IRDiff only, so changing another backend cannot affect the comparison.
+one BLAS thread. It measures SIRGrad only, so changing another backend cannot affect the comparison.
 
 ```sh
 julia --project=benchmark -e 'include("benchmark/suite.jl"); tune!(SUITE); run(SUITE; verbose=true)'

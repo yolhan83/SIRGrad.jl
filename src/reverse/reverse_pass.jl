@@ -115,7 +115,7 @@ end
 function _accum_shadow!(s::_RevStmt, a::Operand, d::SSAValue)
     sh = get_shadow(s, a)
     _raw(sh) === nothing ||
-        _run!(s, Expr(:call, GlobalRef(IRDiff, :accumulate_tangent!), _raw(sh), d))
+        _run!(s, Expr(:call, GlobalRef(SIRGrad, :accumulate_tangent!), _raw(sh), d))
     return nothing
 end
 
@@ -177,7 +177,7 @@ function _reverse_new!(s::_RevStmt, parts::Vector{Operand})
             _is_active_scalar(s.ctx, a) || continue
             C = _cotangent_type(s, a)
             r = emit_getfield!(s, ds, k, TypeRef(Base.RefValue{C.type}))
-            d = emit!(s, Expr(:call, GlobalRef(IRDiff, :_take_accumulated!), r), C)
+            d = emit!(s, Expr(:call, GlobalRef(SIRGrad, :_take_accumulated!), r), C)
             accum_adj!(s, a, Operand(d))
         end
     end
@@ -211,15 +211,15 @@ function _reverse_field!(::typeof(Core.getfield), s::_RevStmt, call::CallParts):
     if act == ACT_ACTIVE || act == ACT_MIXED
         accum = if _is_dynamic_field(fld)
             cur, _ = _materialize_zero_adj!(s.b, s.block, s.am, s.ctx, obj)
-            Expr(:call, GlobalRef(IRDiff, :accum_index_tangent), _raw(cur),
+            Expr(:call, GlobalRef(SIRGrad, :accum_index_tangent), _raw(cur),
                 _raw(resolve_val(s, fld)), _raw(s.dy))
         else
-            Expr(:call, GlobalRef(IRDiff, :accum_field_tangent), _raw(get_adj(s.am, obj)),
+            Expr(:call, GlobalRef(SIRGrad, :accum_field_tangent), _raw(get_adj(s.am, obj)),
                 Val(_raw(fld) isa QuoteNode ? _quote_value(fld) : _raw(fld)), _raw(s.dy), T.type)
         end
         s.am.adj[obj] = Operand(emit!(s, accum, _cotangent_type(s, obj)))
     elseif act == ACT_DUPLICATED && s.act == ACT_MIXED
-        throw(ArgumentError("IRDiff reverse mode does not support the field `$(_raw(fld))` of a \
+        throw(ArgumentError("SIRGrad reverse mode does not support the field `$(_raw(fld))` of a \
             `$(T.type)`: it holds both numbers and arrays, in a mutable struct"))
     elseif act == ACT_DUPLICATED && s.act == ACT_ACTIVE
         fld, sh = resolve_val(s, fld), get_shadow(s, obj)
@@ -230,11 +230,12 @@ function _reverse_field!(::typeof(Core.getfield), s::_RevStmt, call::CallParts):
         # With the order of the read, in an atomic field
         is_atomic = length(call.args) >= 3 && _raw(call.args[3]) isa QuoteNode
         read, write = is_atomic ?
-                      (GlobalRef(IRDiff, :_read_field), GlobalRef(IRDiff, :_write_field!)) :
+                      (
+            GlobalRef(SIRGrad, :_read_field), GlobalRef(SIRGrad, :_write_field!)) :
                       (Core.getfield, Core.setfield!)
         cur = emit!(s, Expr(:call, read, _raw(sh), _raw(fld)), s.typ)
         new = emit!(s,
-            Expr(:call, GlobalRef(IRDiff, :accumulate_tangent), cur, _raw(s.dy)), s.typ)
+            Expr(:call, GlobalRef(SIRGrad, :accumulate_tangent), cur, _raw(s.dy)), s.typ)
         _run!(s, Expr(:call, write, _raw(sh), _raw(fld), new))
     end
     return true
@@ -260,18 +261,18 @@ function _reverse_field!(::typeof(Core.setfield!), s::_RevStmt, call::CallParts)
         _restore_stored!(s, x, dx) do o, saved
             _run!(s,
                 Expr(
-                    :call, GlobalRef(IRDiff, :_restore_field!), _raw(o), _raw(name), saved))
+                    :call, GlobalRef(SIRGrad, :_restore_field!), _raw(o), _raw(name), saved))
         end
         return true
     end
     if length(call.args) == 3 && _is_open_field(_orig_type(s, obj), name) &&
        _raw(dx) !== nothing
         dv = emit!(s,
-            Expr(:call, GlobalRef(IRDiff, :_take_field!), _raw(dx), _raw(name)), V)
+            Expr(:call, GlobalRef(SIRGrad, :_take_field!), _raw(dx), _raw(name)), V)
         _restore_stored!(s, x, dx) do o, saved
             _run!(s,
                 Expr(
-                    :call, GlobalRef(IRDiff, :_restore_field!), _raw(o), _raw(name), saved))
+                    :call, GlobalRef(SIRGrad, :_restore_field!), _raw(o), _raw(name), saved))
         end
         act = _orig_activity(s, v)
         act == ACT_ACTIVE && accum_adj!(s, v, Operand(dv))
@@ -280,7 +281,7 @@ function _reverse_field!(::typeof(Core.setfield!), s::_RevStmt, call::CallParts)
     end
     saved = _pop_overwritten!(s)
     dv = emit!(s,
-        Expr(:call, GlobalRef(IRDiff, :_ir_setfield_rev!),
+        Expr(:call, GlobalRef(SIRGrad, :_ir_setfield_rev!),
             _raw(x), _raw(dx), _raw(name), saved, Val(_has_overwritten(s))),
         _raw(dx) === nothing ? TypeRef(Nothing) : V)
     if _raw(dx) !== nothing
@@ -357,7 +358,8 @@ function _reverse_call!(::typeof(Core.memoryrefget), s::_RevStmt, call::CallPart
     dref = get_shadow(s, args[1])
     _raw(dref) !== nothing && _raw(s.dy) !== nothing &&
         _run!(s,
-            Expr(:call, GlobalRef(IRDiff, :prim_memoryrefget_rev!), _raw(dref), _raw(s.dy)))
+            Expr(
+                :call, GlobalRef(SIRGrad, :prim_memoryrefget_rev!), _raw(dref), _raw(s.dy)))
     return true
 end
 
@@ -374,7 +376,7 @@ function _reverse_memory_store!(
     end
     _restore_stored!(s, resolve_val(s, A), dA) do o, saved
         _run!(s,
-            Expr(:call, GlobalRef(IRDiff, :_restore_element!),
+            Expr(:call, GlobalRef(SIRGrad, :_restore_element!),
                 _raw(o), saved, _raws(idxs)...))
     end
     return true
@@ -393,7 +395,7 @@ function _reverse_call!(::typeof(Base.setindex!), s::_RevStmt, call::CallParts):
     T = _overwritten_type(s.ctx, args)
     is_slice = _has_nonscalar_index(s.ctx, args[3:end])
     dv = emit!(s,
-        Expr(:call, GlobalRef(IRDiff, :prim_setindex_rev!), _raw(resolve_val(s, A)),
+        Expr(:call, GlobalRef(SIRGrad, :prim_setindex_rev!), _raw(resolve_val(s, A)),
             _raw(dA), saved, Val(_has_overwritten(s)), _raws(idxs)...),
         _raw(dA) === nothing ? TypeRef(Nothing) : is_slice ? T : _element_type(T))
     is_slice || (dv = _stored_cotangent!(s, dv, dA, T, v))
@@ -414,7 +416,7 @@ function _reverse_call!(::typeof(Core.memoryrefset!), s::_RevStmt, call::CallPar
     saved = _pop_overwritten!(s)
     T = _overwritten_type(s.ctx, args)
     dv = emit!(s,
-        Expr(:call, GlobalRef(IRDiff, :_ir_memoryrefset_rev!),
+        Expr(:call, GlobalRef(SIRGrad, :_ir_memoryrefset_rev!),
             _raw(resolve_val(s, ref)), _raw(dref), saved, Val(_has_overwritten(s))),
         _raw(dref) === nothing ? TypeRef(Nothing) : _element_type(T))
     dv = _stored_cotangent!(s, dv, dref, T, v)
@@ -530,7 +532,7 @@ function _reverse_general!(s::_RevStmt, call::CallParts)
         elseif kind !== :inactive && _raw(s.dy) !== nothing && s.act != ACT_CONST &&
                any(a -> _orig_activity(s, a) != ACT_CONST, args)
             # Never lose a derivative silently
-            throw(ArgumentError("IRDiff reverse mode cannot differentiate the call \
+            throw(ArgumentError("SIRGrad reverse mode cannot differentiate the call \
                 `$(fn.f)` with arguments $(types.type). Define an `EnzymeRules.reverse` or \
                 `ChainRulesCore.rrule` rule for it."))
         end
@@ -577,7 +579,7 @@ function _mixed_seed!(s::_RevStmt, sh::Operand)::Operand
     call = isconcretetype(C.type) && isconcretetype(F.type) ?
            Expr(:call, MixedCotangent, _raw(dy), _raw(sh)) :
            Expr(
-        :call, GlobalRef(IRDiff, :_open_mixed_cotangent), M.type, _raw(dy), _raw(sh))
+        :call, GlobalRef(SIRGrad, :_open_mixed_cotangent), M.type, _raw(dy), _raw(sh))
     return Operand(emit!(s, call, M))
 end
 # The cotangent of the result, as the reverse of the function called expects it
@@ -590,7 +592,7 @@ function _child_seed!(s::_RevStmt, act::ActivityKind, R::TypeRef, layout::TapeLa
     # Without a use of the result here, its own shadow holds its cotangent
     function own_shadow(slot, T)
         Operand(emit!(
-            s, Expr(:call, GlobalRef(IRDiff, :_return_shadow), tape, Val(slot)), T))
+            s, Expr(:call, GlobalRef(SIRGrad, :_return_shadow), tape, Val(slot)), T))
     end
     if act == ACT_MIXED
         F = TypeRef(_mixed_fshadow_type(R))
@@ -605,7 +607,7 @@ function _child_seed!(s::_RevStmt, act::ActivityKind, R::TypeRef, layout::TapeLa
         return Operand(_materialize_zero_val!(s.b, s.block, R, C))
     elseif act == ACT_ACTIVE && !Base.isconcretetype(R.type)
         return Operand(emit!(
-            s, Expr(:call, GlobalRef(IRDiff, :_union_cotangent), C.type, _raw(d)), C))
+            s, Expr(:call, GlobalRef(SIRGrad, :_union_cotangent), C.type, _raw(d)), C))
     end
     return d
 end
@@ -651,12 +653,12 @@ function _reverse_enzyme!(s::_RevStmt, call::CallParts, tape, d::Operand)
             g = emit_getfield!(s, res, k, convert_it ? TypeRef(Any) : C)
             convert_it &&
                 (g = emit!(
-                    s, Expr(:call, GlobalRef(IRDiff, :_to_cotangent), C.type, g), C))
+                    s, Expr(:call, GlobalRef(SIRGrad, :_to_cotangent), C.type, g), C))
             accum_adj!(s, a, Operand(g))
         elseif _raw(given[k].ref) !== nothing
             ret = emit_getfield!(s, res, k, TypeRef(Any))
             g = emit!(s,
-                Expr(:call, GlobalRef(IRDiff, :_mixed_enzyme_cotangent),
+                Expr(:call, GlobalRef(SIRGrad, :_mixed_enzyme_cotangent),
                     _orig_type(s, a).type, _raw(given[k].ref), ret),
                 _cotangent_type(s, a))
             accum_adj!(s, a, Operand(g))
@@ -712,12 +714,12 @@ function _reverse_rule!(s::_RevStmt, call::CallParts, tape, d::Operand)
             # The rule gives a value of the type of the argument
             _has_inactive_parts(_orig_type(s, a)) &&
                 (g = emit!(
-                    s, Expr(:call, GlobalRef(IRDiff, :_to_cotangent), C.type, g), C))
+                    s, Expr(:call, GlobalRef(SIRGrad, :_to_cotangent), C.type, g), C))
             accum_adj!(s, a, Operand(g))
         elseif _raw(refs[k]) !== nothing
             ret = emit_getfield!(s, grads, k, G)
             g = emit!(s,
-                Expr(:call, GlobalRef(IRDiff, :_mixed_enzyme_cotangent),
+                Expr(:call, GlobalRef(SIRGrad, :_mixed_enzyme_cotangent),
                     _orig_type(s, a).type, _raw(refs[k]), ret),
                 _cotangent_type(s, a))
             accum_adj!(s, a, Operand(g))
@@ -896,7 +898,7 @@ function _reverse_primitive!(::Union{typeof(Base.ifelse),typeof(Core.ifelse)},
         k == 3 && (taken = Operand(emit!(
             s, Expr(:call, Base.:!, _raw(taken)), TypeRef(Bool))))
         dx = emit!(s,
-            Expr(:call, GlobalRef(IRDiff, :_ifelse_cotangent),
+            Expr(:call, GlobalRef(SIRGrad, :_ifelse_cotangent),
                 _raw(taken), C.type, _raw(s.dy)),
             C)
         accum_adj!(s, args[k], Operand(dx))
@@ -934,5 +936,5 @@ function _emit_prim_ternary_rev!(
             Any,Any,Any}))
     any(_is_boxed_number, types) || return ds
     T = TypeRef(Tuple{_raw_types(_map_types(T -> cotangent_type(T.type), types))...})
-    return emit!(s, Expr(:call, GlobalRef(IRDiff, :_project_numbers), T.type, ds), T)
+    return emit!(s, Expr(:call, GlobalRef(SIRGrad, :_project_numbers), T.type, ds), T)
 end

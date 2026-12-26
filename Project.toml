@@ -1,4 +1,4 @@
-name = "IRDiff"
+name = "SIRGrad"
 uuid = "92d21c81-0b52-4009-8238-f3f47393780a"
 version = "0.1.0"
 authors = ["Yolhan Mannes"]
@@ -28,12 +28,12 @@ KernelInterface = "4ee993da-d684-4d17-a7dd-4e58e78d92bf"
 OhMyThreads = "67456a42-1dca-4109-a031-0a68de7e3ad5"
 
 [extensions]
-IRDiffComponentArraysExt = "ComponentArrays"
-IRDiffDifferentiationInterfaceExt = "DifferentiationInterface"
-IRDiffKernelAbstractionsExt = ["KernelAbstractions", "KernelInterface", "Atomix"]
-IRDiffKernelInterfaceExt = ["KernelInterface", "Atomix"]
-IRDiffOhMyThreadsExt = "OhMyThreads"
-IRDiffScatterExt = ["KernelAbstractions", "Atomix"]
+SIRGradComponentArraysExt = "ComponentArrays"
+SIRGradDifferentiationInterfaceExt = "DifferentiationInterface"
+SIRGradKernelAbstractionsExt = ["KernelAbstractions", "KernelInterface", "Atomix"]
+SIRGradKernelInterfaceExt = ["KernelInterface", "Atomix"]
+SIRGradOhMyThreadsExt = "OhMyThreads"
+SIRGradScatterExt = ["KernelAbstractions", "Atomix"]
 
 [compat]
 ADTypes = "1"

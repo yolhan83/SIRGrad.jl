@@ -2,7 +2,7 @@ using BenchmarkTools
 using Printf
 using Random
 using LinearAlgebra
-using IRDiff
+using SIRGrad
 import DifferentiationInterface as DI
 import Enzyme
 import Mooncake
@@ -75,17 +75,17 @@ function _bench_di_pb2!(f!, y, backend, x, dy, dx_ref)
 end
 
 function run_benchmarks()
-    b_ir = AutoIRDiff()
+    b_ir = AutoSIRGrad()
     b_enz = DI.AutoEnzyme(; mode = Enzyme.Reverse)
     b_mc = DI.AutoMooncake(; config = nothing)
 
     println("="^122)
-    println("IRDiff.jl vs Enzyme.jl vs Mooncake.jl — Julia $(VERSION) ($(Sys.ARCH))")
+    println("SIRGrad.jl vs Enzyme.jl vs Mooncake.jl — Julia $(VERSION) ($(Sys.ARCH))")
     println("All backends benchmarked via DifferentiationInterface.jl with prepared objects & preallocated buffers")
     println("="^122)
     println()
     @printf("%-30s | %10s | %25s | %25s | %25s\n",
-        "Benchmark", "Primal", "IRDiff.jl", "Enzyme.jl (Rev)", "Mooncake.jl")
+        "Benchmark", "Primal", "SIRGrad.jl", "Enzyme.jl (Rev)", "Mooncake.jl")
     println("-"^122)
 
     # 1. Scalar transcendental expression (Ref prevents LLVM constant-folding)
@@ -119,7 +119,7 @@ function run_benchmarks()
         ez_r = _bench_di_grad_vec(f_for, b_enz, x, g_ref)
         mc_r = _bench_di_grad_vec(f_for, b_mc, x, g_ref)
         if N == 1_000
-            prep_times["IRDiff"] = ir_r[3]
+            prep_times["SIRGrad"] = ir_r[3]
             prep_times["Enzyme"] = ez_r[3]
             prep_times["Mooncake"] = mc_r[3]
         end
@@ -215,8 +215,9 @@ function run_benchmarks()
         fmt_cell(mc_g[1], t_gp, mc_g[2]))
 
     # 8. Revolve Checkpointing vs Store-All tape memory (500-step ForOp)
-    p_std = prepare_gradient(f_time, 0.7; backend = AutoIRDiff())
-    p_rev = prepare_gradient(f_time, 0.7; backend = AutoIRDiff(checkpointing = Revolve(16)))
+    p_std = prepare_gradient(f_time, 0.7; backend = AutoSIRGrad())
+    p_rev = prepare_gradient(
+        f_time, 0.7; backend = AutoSIRGrad(checkpointing = Revolve(16)))
     value_and_gradient(p_std, f_time, 0.7)
     value_and_gradient(p_rev, f_time, 0.7)
     b_tm_rev = @benchmark value_and_gradient($p_rev, $f_time, $t0_ref[])
@@ -236,9 +237,9 @@ function run_benchmarks()
     @printf("ForOp 500 steps (Revolve(16)): %s (%.2fx primal) | Tape: store-all = %d B vs Revolve(16) = %d B (%.1fx smaller)\n",
         fmt_time(median(b_tm_rev).time), median(b_tm_rev).time/t_tmp,
         std_tape_bytes, rev_tape_bytes, std_tape_bytes/max(1, rev_tape_bytes))
-    @printf("First-call prepare_gradient (ForOp N=1000): IRDiff = %.2fs | Enzyme = %.2fs | Mooncake = %.2fs\n",
-        prep_times["IRDiff"], prep_times["Enzyme"], prep_times["Mooncake"])
-    @printf("Speedup vs FiniteDifferences (N=100 ForOp): IRDiff = %s vs FD = %s (%.1fx faster)\n",
+    @printf("First-call prepare_gradient (ForOp N=1000): SIRGrad = %.2fs | Enzyme = %.2fs | Mooncake = %.2fs\n",
+        prep_times["SIRGrad"], prep_times["Enzyme"], prep_times["Mooncake"])
+    @printf("Speedup vs FiniteDifferences (N=100 ForOp): SIRGrad = %s vs FD = %s (%.1fx faster)\n",
         fmt_time(t_100_ad), fmt_time(t_100_fd), t_100_fd/t_100_ad)
     println("="^122)
 end

@@ -1,10 +1,10 @@
-# Multi-direction (batched) forward mode tests (`AutoIRDiffForward` batching).
+# Multi-direction (batched) forward mode tests (`AutoSIRGradForward` batching).
 # Standalone runnable: `julia --project=test test/forward_batch.jl`
 
 module ForwardBatchTests
 
 using Test, LinearAlgebra, Random, SparseArrays
-using IRDiff
+using SIRGrad
 import DifferentiationInterface as DI
 import DifferentiationInterfaceTest as DIT
 using DifferentiationInterface: AutoSparse, SecondOrder
@@ -178,13 +178,13 @@ end
     for (op, side) in ((+, 1), (+, 2), (-, 1), (-, 2))
         d = ones(2)
         args(v) = side == 1 ? (v, nothing) : (nothing, v)
-        _, dy = IRDiff.forward_rule(op, (x, x), args(d))
+        _, dy = SIRGrad.forward_rule(op, (x, x), args(d))
         expected = op === (-) && side == 2 ? -d : d
         @test dy == expected
         dy[1] = 9
         @test d == ones(2)
-        batch = IRDiff.TangentBatch((d, 2d))
-        _, ds = IRDiff.forward_rule(Val(2), op, (x, x), args(batch))
+        batch = SIRGrad.TangentBatch((d, 2d))
+        _, ds = SIRGrad.forward_rule(Val(2), op, (x, x), args(batch))
         @test ds.vals == (expected, 2expected)
         ds.vals[1][1] = 8
         ds.vals[2][1] = 7
@@ -194,22 +194,22 @@ end
 
 @testset "Reject overlapping pushforward destinations before writes" begin
     x, y, d = ones(4), fill(2.0, 4), fill(3.0, 4)
-    p = IRDiff.prepare_pushforward_inplace(f_inplace!, y, x)
+    p = SIRGrad.prepare_pushforward_inplace(f_inplace!, y, x)
     for dest in (x, y, d)
-        @test_throws ArgumentError IRDiff.value_and_pushforward!(
+        @test_throws ArgumentError SIRGrad.value_and_pushforward!(
             p, dest, f_inplace!, y, x, d)
     end
-    b = IRDiff.prepare_pushforward_inplace(f_inplace!, y, x; width = 2)
+    b = SIRGrad.prepare_pushforward_inplace(f_inplace!, y, x; width = 2)
     tx = (d, 2d)
     buf = fill(4.0, 5)
     views = (view(buf, 1:4), view(buf, 2:5))
     dest = copy(d)
     for ty in ((dest, dest), views, (tx[2], copy(d)), (copy(d), y))
-        @test_throws ArgumentError IRDiff.value_and_pushforward_batch!(
+        @test_throws ArgumentError SIRGrad.value_and_pushforward_batch!(
             b, ty, f_inplace!, y, x, tx)
     end
-    q = IRDiff.prepare_pushforward(identity, x; width = 2)
-    @test_throws ArgumentError IRDiff.value_and_pushforward_batch!(
+    q = SIRGrad.prepare_pushforward(identity, x; width = 2)
+    @test_throws ArgumentError SIRGrad.value_and_pushforward_batch!(
         q, views, identity, x, tx)
     @test (x, y, d, tx[2], buf) ==
           (ones(4), fill(2.0, 4), fill(3.0, 4), fill(6.0, 4), fill(4.0, 5))
@@ -331,9 +331,9 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
     rng = MersenneTwister(42)
     x4 = [0.3, 1.2, -0.7, 0.9]
     x4_alt = [-0.4, 0.8, 1.5, -1.1]
-    single_backend = AutoIRDiffForward(; chunksize = 1)
-    auto_backend = AutoIRDiffForward()
-    chunk4_backend = AutoIRDiffForward(; chunksize = 4)
+    single_backend = AutoSIRGradForward(; chunksize = 1)
+    auto_backend = AutoSIRGradForward()
+    chunk4_backend = AutoSIRGradForward(; chunksize = 4)
 
     # -------------------------------------------------------------------------
     # 0. DI batchsize helpers (pick_batchsize & threshold_batchsize)
@@ -360,8 +360,8 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
         @test DI.threshold_batchsize(chunk4_backend, 10).chunksize == 4
         @test DI.threshold_batchsize(chunk4_backend, 0).chunksize == 1
         @test DI.threshold_batchsize(
-            AutoIRDiffForward(; chainrules_fallback = Val(false), chunksize = 6), 3) ==
-              AutoIRDiffForward(Val(false), 3)
+            AutoSIRGradForward(; chainrules_fallback = Val(false), chunksize = 6), 3) ==
+              AutoSIRGradForward(Val(false), 3)
     end
 
     @testset "Broadcast of a struct constructor" begin
@@ -385,7 +385,7 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
             @test (@allocated DI.gradient!(f, g, p, b, x)) <= 2048
         end
         for f in (scalar_pair, array_pair, mapped_pair), k in (1, 2, 4)
-            check_pair(f, AutoIRDiffForward(chunksize = k), [1.0, 4.0, 9.0, 16.0])
+            check_pair(f, AutoSIRGradForward(chunksize = k), [1.0, 4.0, 9.0, 16.0])
         end
     end
 
@@ -444,7 +444,7 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
         h(x) = sum(abs2, sin.(x) .* x) + x[1] * x[2]^2
         xh = [0.3, -1.2, 0.8, 1.5, -0.4]
         for so in (SecondOrder(auto_backend, auto_backend),
-            SecondOrder(AutoIRDiff(), auto_backend))
+            SecondOrder(AutoSIRGrad(), auto_backend))
             @test DI.hessian(h, so, xh) ≈ ForwardDiff.hessian(h, xh)
         end
     end
@@ -486,8 +486,8 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
             tx_v = make_tangents(rng, x4, B)
 
             @testset "scalar: $name" for (name, f) in scalar_fns
-                p = IRDiff.prepare_pushforward(f, 1.3; width = B)
-                y, ty = IRDiff.value_and_pushforward_batch(p, f, 1.3, tx_s)
+                p = SIRGrad.prepare_pushforward(f, 1.3; width = B)
+                y, ty = SIRGrad.value_and_pushforward_batch(p, f, 1.3, tx_s)
                 y_di, ty_di = DI.value_and_pushforward(f, auto_backend, 1.3, tx_s)
                 @test y ≈ f(1.3)
                 @test y_di ≈ y
@@ -502,8 +502,8 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
             end
 
             # Negative branch check
-            p_neg = IRDiff.prepare_pushforward(scalar_branch, -1.3; width = B)
-            y_neg, ty_neg = IRDiff.value_and_pushforward_batch(
+            p_neg = SIRGrad.prepare_pushforward(scalar_branch, -1.3; width = B)
+            y_neg, ty_neg = SIRGrad.value_and_pushforward_batch(
                 p_neg, scalar_branch, -1.3, tx_s)
             @test y_neg ≈ scalar_branch(-1.3)
             for b in 1:B
@@ -511,8 +511,8 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
             end
 
             @testset "vector 1-arg: $name" for (name, f) in vec_fns
-                p = IRDiff.prepare_pushforward(f, x4; width = B)
-                y, ty = IRDiff.value_and_pushforward_batch(p, f, x4, tx_v)
+                p = SIRGrad.prepare_pushforward(f, x4; width = B)
+                y, ty = SIRGrad.value_and_pushforward_batch(p, f, x4, tx_v)
                 y_di, ty_di = DI.value_and_pushforward(f, auto_backend, x4, tx_v)
                 @test y ≈ f(x4)
                 @test y_di ≈ y
@@ -528,9 +528,9 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
 
             @testset "vector 1-arg in-place ty!" begin
                 for f in (vec_broadcast, vec_matvec, vec_mul_inplace)
-                    p = IRDiff.prepare_pushforward(f, x4; width = B)
+                    p = SIRGrad.prepare_pushforward(f, x4; width = B)
                     ty_buf = ntuple(_ -> zeros(4), B)
-                    y_ip, ty_ip = IRDiff.value_and_pushforward_batch!(
+                    y_ip, ty_ip = SIRGrad.value_and_pushforward_batch!(
                         p, ty_buf, f, x4, tx_v)
                     @test y_ip ≈ f(x4)
                     @test ty_ip === ty_buf
@@ -555,15 +555,15 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
                     f!(y_ref, x4)
                     out_fn = z -> (w = zeros(4); f!(w, z); w)
 
-                    # Direct IRDiff out-of-place & in-place batch
-                    p = IRDiff.prepare_pushforward_inplace(f!, zeros(4), x4; width = B)
+                    # Direct SIRGrad out-of-place & in-place batch
+                    p = SIRGrad.prepare_pushforward_inplace(f!, zeros(4), x4; width = B)
                     y1 = zeros(4)
-                    y1_ret, ty1 = IRDiff.value_and_pushforward_batch(p, f!, y1, x4, tx_v)
+                    y1_ret, ty1 = SIRGrad.value_and_pushforward_batch(p, f!, y1, x4, tx_v)
                     @test y1_ret === y1 && y1 ≈ y_ref
 
                     y2 = zeros(4)
                     ty2 = ntuple(_ -> zeros(4), B)
-                    y2_ret, ty2_ret = IRDiff.value_and_pushforward_batch!(
+                    y2_ret, ty2_ret = SIRGrad.value_and_pushforward_batch!(
                         p, ty2, f!, y2, x4, tx_v)
                     @test y2_ret === y2 && ty2_ret === ty2 && y2 ≈ y_ref
 
@@ -596,9 +596,9 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
 
             # 1-arg direct & DI
             for f in (vec_loop, vec_broadcast, vec_setindex, vec_push, vec_dict, vec_det)
-                p = IRDiff.prepare_pushforward(f, x4; width = 4)
-                y1, ty1 = IRDiff.value_and_pushforward_batch(p, f, x4, tx1)
-                y2, ty2 = IRDiff.value_and_pushforward_batch(p, f, x4_alt, tx2)
+                p = SIRGrad.prepare_pushforward(f, x4; width = 4)
+                y1, ty1 = SIRGrad.value_and_pushforward_batch(p, f, x4, tx1)
+                y2, ty2 = SIRGrad.value_and_pushforward_batch(p, f, x4_alt, tx2)
                 @test y1 ≈ f(x4) && y2 ≈ f(x4_alt)
                 for b in 1:4
                     @test ty1[b]≈fd(f, x4, tx1[b]) rtol=1e-5 atol=1e-6
@@ -616,17 +616,17 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
             end
 
             # 2-arg in-place reuse
-            p_ip = IRDiff.prepare_pushforward_inplace(f_inplace!, zeros(4), x4; width = 4)
+            p_ip = SIRGrad.prepare_pushforward_inplace(f_inplace!, zeros(4), x4; width = 4)
             y_buf = zeros(4)
             ty_buf = ntuple(_ -> zeros(4), 4)
             out_ip = z -> (w = zeros(4); f_inplace!(w, z); w)
 
-            IRDiff.value_and_pushforward_batch!(p_ip, ty_buf, f_inplace!, y_buf, x4, tx1)
+            SIRGrad.value_and_pushforward_batch!(p_ip, ty_buf, f_inplace!, y_buf, x4, tx1)
             @test y_buf ≈ out_ip(x4)
             for b in 1:4
                 @test ty_buf[b]≈fd(out_ip, x4, tx1[b]) rtol=1e-6 atol=1e-7
             end
-            IRDiff.value_and_pushforward_batch!(
+            SIRGrad.value_and_pushforward_batch!(
                 p_ip, ty_buf, f_inplace!, y_buf, x4_alt, tx2)
             @test y_buf ≈ out_ip(x4_alt)
             for b in 1:4
@@ -697,8 +697,8 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
             tx_v = make_tangents(rng, x4, 4)
 
             function alloc_direct(p, f::F, z, tz) where {F}
-                IRDiff.value_and_pushforward_batch(p, f, z, tz)
-                return @allocated IRDiff.value_and_pushforward_batch(p, f, z, tz)
+                SIRGrad.value_and_pushforward_batch(p, f, z, tz)
+                return @allocated SIRGrad.value_and_pushforward_batch(p, f, z, tz)
             end
             function alloc_di(f::F, p, b, z, tz) where {F}
                 DI.value_and_pushforward(f, p, b, z, tz)
@@ -706,8 +706,8 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
             end
 
             for f in (scalar_math, scalar_branch, scalar_while, scalar_for)
-                p = IRDiff.prepare_pushforward(f, 1.3; width = 4)
-                @inferred IRDiff.value_and_pushforward_batch(p, f, 1.3, tx_s)
+                p = SIRGrad.prepare_pushforward(f, 1.3; width = 4)
+                @inferred SIRGrad.value_and_pushforward_batch(p, f, 1.3, tx_s)
                 @test alloc_direct(p, f, 1.3, tx_s) == 0
 
                 p_di = DI.prepare_pushforward(f, auto_backend, 1.3, tx_s)
@@ -715,8 +715,8 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
                 @test alloc_di(f, p_di, auto_backend, 1.3, tx_s) == 0
             end
 
-            p_loop = IRDiff.prepare_pushforward(vec_loop, x4; width = 4)
-            @inferred IRDiff.value_and_pushforward_batch(p_loop, vec_loop, x4, tx_v)
+            p_loop = SIRGrad.prepare_pushforward(vec_loop, x4; width = 4)
+            @inferred SIRGrad.value_and_pushforward_batch(p_loop, vec_loop, x4, tx_v)
             @test alloc_direct(p_loop, vec_loop, x4, tx_v) == 0
 
             p_loop_di = DI.prepare_pushforward(vec_loop, auto_backend, x4, tx_v)
@@ -724,8 +724,8 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
             @test alloc_di(vec_loop, p_loop_di, auto_backend, x4, tx_v) == 0
 
             function alloc_direct_ip(p, ty, f!::F, y, z, tz) where {F}
-                IRDiff.value_and_pushforward_batch!(p, ty, f!, y, z, tz)
-                return @allocated IRDiff.value_and_pushforward_batch!(p, ty, f!, y, z, tz)
+                SIRGrad.value_and_pushforward_batch!(p, ty, f!, y, z, tz)
+                return @allocated SIRGrad.value_and_pushforward_batch!(p, ty, f!, y, z, tz)
             end
             function alloc_di_ip(f!::F, y, ty, p, b, z, tz) where {F}
                 DI.value_and_pushforward!(f!, y, ty, p, b, z, tz)
@@ -734,8 +734,8 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
 
             y_buf = zeros(4)
             ty_buf = ntuple(_ -> zeros(4), 4)
-            p_ip = IRDiff.prepare_pushforward_inplace(f_inplace!, y_buf, x4; width = 4)
-            @inferred IRDiff.value_and_pushforward_batch!(
+            p_ip = SIRGrad.prepare_pushforward_inplace(f_inplace!, y_buf, x4; width = 4)
+            @inferred SIRGrad.value_and_pushforward_batch!(
                 p_ip, ty_buf, f_inplace!, y_buf, x4, tx_v)
             @test alloc_direct_ip(p_ip, ty_buf, f_inplace!, y_buf, x4, tx_v) == 0
 
@@ -799,9 +799,9 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
     # -------------------------------------------------------------------------
     @testset "Second-order Hessians & HVPs" begin
         backends_2nd = [
-            "AutoIRDiff()" => AutoIRDiff(),
-            "SecondOrder(auto, rev)" => SecondOrder(auto_backend, AutoIRDiff()),
-            "SecondOrder(chunk4, rev)" => SecondOrder(chunk4_backend, AutoIRDiff())
+            "AutoSIRGrad()" => AutoSIRGrad(),
+            "SecondOrder(auto, rev)" => SecondOrder(auto_backend, AutoSIRGrad()),
+            "SecondOrder(chunk4, rev)" => SecondOrder(chunk4_backend, AutoSIRGrad())
         ]
 
         @testset "Non-aligned sizes N = $N" for N in (1, 5, 13, 20)
@@ -858,15 +858,15 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
 
         @testset "det & Revolve Hessians" begin
             H_det = ForwardDiff.hessian(vec_det, x4)
-            for b in (AutoIRDiff(), SecondOrder(chunk4_backend, AutoIRDiff()))
+            for b in (AutoSIRGrad(), SecondOrder(chunk4_backend, AutoSIRGrad()))
                 @test DI.hessian(vec_det, b, x4) ≈ H_det
             end
 
             x9 = randn(rng, 9) .* 0.3
             H_rev = ForwardDiff.hessian(revolve_loss, x9)
             for b in (
-                AutoIRDiff(; checkpointing = Revolve(3)),
-                SecondOrder(chunk4_backend, AutoIRDiff(; checkpointing = Revolve(3)))
+                AutoSIRGrad(; checkpointing = Revolve(3)),
+                SecondOrder(chunk4_backend, AutoSIRGrad(; checkpointing = Revolve(3)))
             )
                 @test DI.hessian(revolve_loss, b, x9) ≈ H_rev
             end
@@ -900,8 +900,8 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
         end
 
         @testset "Sparse Hessian ($name)" for (name, b) in (
-            "AutoIRDiff()" => AutoIRDiff(),
-            "SecondOrder(chunk4, rev)" => SecondOrder(chunk4_backend, AutoIRDiff())
+            "AutoSIRGrad()" => AutoSIRGrad(),
+            "SecondOrder(chunk4, rev)" => SecondOrder(chunk4_backend, AutoSIRGrad())
         )
             sb = sparse_backend(b)
             H = DI.hessian(energy, sb, xs)
@@ -963,14 +963,14 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
         tx2 = make_tangents(rng, x4_alt, 4)
 
         for f in (vec_loop, vec_broadcast, vec_matvec, vec_setindex, vec_det)
-            p = IRDiff.prepare_pushforward(f, x4; width = 4)
+            p = SIRGrad.prepare_pushforward(f, x4; width = 4)
             sp = static_prep(p)
             @test sp.plan isa StaticForwardADPlan
             @test static_prep(sp) === sp
 
             for (z, tz) in ((x4, tx1), (x4_alt, tx2))
-                y_ref, ty_ref = IRDiff.value_and_pushforward_batch(p, f, z, tz)
-                y_sp, ty_sp = @inferred IRDiff.value_and_pushforward_batch(sp, f, z, tz)
+                y_ref, ty_ref = SIRGrad.value_and_pushforward_batch(p, f, z, tz)
+                y_sp, ty_sp = @inferred SIRGrad.value_and_pushforward_batch(sp, f, z, tz)
                 @test y_sp ≈ y_ref
                 for b in 1:4
                     @test ty_sp[b] ≈ ty_ref[b]
@@ -979,14 +979,14 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
         end
 
         # 2-arg in-place static_prep
-        p_ip = IRDiff.prepare_pushforward_inplace(f_inplace!, zeros(4), x4; width = 4)
+        p_ip = SIRGrad.prepare_pushforward_inplace(f_inplace!, zeros(4), x4; width = 4)
         sp_ip = static_prep(p_ip)
         @test sp_ip.plan isa StaticForwardADPlan
-        y_ref, ty_ref = IRDiff.value_and_pushforward_batch(
+        y_ref, ty_ref = SIRGrad.value_and_pushforward_batch(
             p_ip, f_inplace!, zeros(4), x4, tx1)
         y_sp = zeros(4)
         ty_sp = ntuple(_ -> zeros(4), 4)
-        @inferred IRDiff.value_and_pushforward_batch!(
+        @inferred SIRGrad.value_and_pushforward_batch!(
             sp_ip, ty_sp, f_inplace!, y_sp, x4, tx1)
         @test y_sp ≈ y_ref
         for b in 1:4
@@ -1032,16 +1032,16 @@ end
 function many_arrays_allocations(f::F, n, ::Val{B}) where {F,B}
     x = collect(range(0.1, 1.3; length = n))
     dirs = ntuple(b -> x .+ b, Val(B))
-    prep = DI.prepare_pushforward(f, AutoIRDiffForward(), x, dirs)
-    DI.pushforward(f, prep, AutoIRDiffForward(), x, dirs)
-    return @allocations DI.pushforward(f, prep, AutoIRDiffForward(), x, dirs)
+    prep = DI.prepare_pushforward(f, AutoSIRGradForward(), x, dirs)
+    DI.pushforward(f, prep, AutoSIRGradForward(), x, dirs)
+    return @allocations DI.pushforward(f, prep, AutoSIRGradForward(), x, dirs)
 end
 @testset "Broadcast of more than 16 arrays" begin
     x = collect(range(0.1, 1.3; length = 40))
     for (f, df) in ((many_arrays, many_arrays_deriv), (in_place_many_arrays, x -> 6 .* x),
             (repeated_view, x -> 12 .* x)), B in (Val(1), Val(3))
         dirs = ntuple(b -> x .+ b, B)
-        y, dys = DI.value_and_pushforward(f, AutoIRDiffForward(), x, dirs)
+        y, dys = DI.value_and_pushforward(f, AutoSIRGradForward(), x, dirs)
         @test y == f(x)
         @test all(b -> dys[b] ≈ df(x) .* dirs[b], 1:length(dirs))
     end
@@ -1056,13 +1056,13 @@ end
         x -> transpose(x .* x), x -> x[1:2:end],
         x -> ones(3), x -> [1, 2, 3], x -> Float32.(x), x -> big.(x))
     for f in fs, n in (3, 13), chunksize in (nothing, 1, 5)
-        backend = AutoIRDiffForward(; chunksize)
+        backend = AutoSIRGradForward(; chunksize)
         x = collect(range(0.1, 1.3; length = n))
         prep = DI.prepare_jacobian(f, backend, x)
         J = reduce(hcat,
             [vec(collect(Float64,
                  only(DI.pushforward!(f, (fill!(similar(f(x)), 0),),
-                     AutoIRDiffForward(), x, (Float64.(1:n .== j),))))) for j in 1:n])
+                     AutoSIRGradForward(), x, (Float64.(1:n .== j),))))) for j in 1:n])
         for out in (
             fill(NaN, size(J)), fill(NaN32, size(J)), view(fill(NaN, size(J)), :, :))
             @test DI.jacobian!(f, out, prep, backend, x) === out
@@ -1073,19 +1073,19 @@ end
     for n in (3, 13)
         x = collect(range(0.1, 1.3; length = n))
         y, J = zeros(n), fill(NaN, n, n)
-        prep = DI.prepare_jacobian(f!, y, AutoIRDiffForward(), x)
-        DI.value_and_jacobian!(f!, y, J, prep, AutoIRDiffForward(), x)
+        prep = DI.prepare_jacobian(f!, y, AutoSIRGradForward(), x)
+        DI.value_and_jacobian!(f!, y, J, prep, AutoSIRGradForward(), x)
         @test y ≈ x .* sum(x)
         @test J ≈ sum(x) * [i == j for i in 1:n, j in 1:n] .+ x
     end
     # A size of the output that changed: the last rows kept old values, without an error
     positive(x) = x[x .> 0]
     x = ones(4)
-    prep = DI.prepare_jacobian(positive, AutoIRDiffForward(), x)
+    prep = DI.prepare_jacobian(positive, AutoSIRGradForward(), x)
     @test_throws DimensionMismatch DI.jacobian!(
-        positive, zeros(4, 4), prep, AutoIRDiffForward(), [-1.0, 1.0, 1.0, 1.0])
+        positive, zeros(4, 4), prep, AutoSIRGradForward(), [-1.0, 1.0, 1.0, 1.0])
     @test_throws DimensionMismatch DI.pushforward!(
-        positive, (zeros(4),), AutoIRDiffForward(), [-1.0, 1.0, 1.0, 1.0], (x,))
+        positive, (zeros(4),), AutoSIRGradForward(), [-1.0, 1.0, 1.0, 1.0], (x,))
 end
 
 struct Tagged
@@ -1115,7 +1115,7 @@ end
         expected = calls[]
         for B in (1, 3)
             calls[] = 0
-            DI.pushforward(f, AutoIRDiffForward(), x, ntuple(_ -> ones(3), B))
+            DI.pushforward(f, AutoSIRGradForward(), x, ntuple(_ -> ones(3), B))
             @test calls[] == expected
         end
     end
@@ -1149,12 +1149,12 @@ end
     x = [0.4, 0.9, 1.3]
     @testset "$name" for (name, f) in stateful
         expected = [fd(f, x, Float64.(1:3 .== i)) for i in 1:3]
-        y, g = DI.value_and_gradient(f, AutoIRDiffForward(), x)
+        y, g = DI.value_and_gradient(f, AutoSIRGradForward(), x)
         @test y == f(x)
         @test g≈expected atol=1e-7
         for i in 1:3
             @test DI.pushforward(
-                f, AutoIRDiffForward(), x, (Float64.(1:3 .== i),))[1]≈expected[i] atol=1e-7
+                f, AutoSIRGradForward(), x, (Float64.(1:3 .== i),))[1]≈expected[i] atol=1e-7
         end
     end
 end
@@ -1168,7 +1168,7 @@ end
         x -> map(v -> (z -> z * v), x)[2](x[3]),
         x -> (r = ((a, b) -> a * b * x[1]).((x[1], 2, x[3]), (1, x[2], 2.0)); sum(r)))
         expected = [fd(f, x, Float64.(1:3 .== i)) for i in 1:3]
-        @test DI.gradient(f, AutoIRDiffForward(), x)≈expected atol=1e-7
+        @test DI.gradient(f, AutoSIRGradForward(), x)≈expected atol=1e-7
     end
 end
 

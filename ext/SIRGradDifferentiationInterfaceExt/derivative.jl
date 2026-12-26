@@ -8,8 +8,8 @@
 # compiled plan (internal errors on union or inactive
 # returns). This preparation compiles the plan without executing the primal, and execution
 # runs a single reverse sweep whose seed is resolved from the runtime output inside
-# IRDiff.
-struct IRDiffReverseDerivativePrep{SIG,P<:IRDiff.ADPrep} <: DI.DerivativePrep{SIG}
+# SIRGrad.
+struct SIRGradReverseDerivativePrep{SIG,P<:SIRGrad.ADPrep} <: DI.DerivativePrep{SIG}
     _sig::Val{SIG}
     adprep::P
 end
@@ -17,7 +17,7 @@ end
 @inline function DI.prepare_derivative_nokwarg(
         strict::Val,
         f::F,
-        backend::IRDiff.AutoIRDiff,
+        backend::SIRGrad.AutoSIRGrad,
         x,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}
@@ -27,16 +27,16 @@ end
     # generic fallback.
     if !hasmethod(one, Tuple{Core.Typeof(x)})
         throw(ArgumentError(
-            "IRDiff reverse mode: `derivative` requires a scalar input (one(x) must \\
+            "SIRGrad reverse mode: `derivative` requires a scalar input (one(x) must \\
             be defined), got x::$(Core.Typeof(x)). Use `gradient`/`jacobian` for array inputs."))
     end
     _sig = DI.signature(f, backend, x, contexts...; strict)
     ctx_vals = _unwrap_contexts(contexts...)
     ctx_acts = _context_activities(contexts...)
-    x_act = IRDiff._input_activity(x)
-    acts = (IRDiff.ACT_CONST, x_act, ctx_acts...)
-    cfg = IRDiff.IRDiffConfig(backend)
-    adprep = IRDiff._prepare_reverse(f, (x, ctx_vals...), acts, cfg)
+    x_act = SIRGrad._input_activity(x)
+    acts = (SIRGrad.ACT_CONST, x_act, ctx_acts...)
+    cfg = SIRGrad.SIRGradConfig(backend)
+    adprep = SIRGrad._prepare_reverse(f, (x, ctx_vals...), acts, cfg)
     # Array-valued outputs: the single-sweep reverse derivative is only defined for
     # scalar outputs. Delegate to DI's generic fallback (PushforwardSlow -> one pullback
     # per output basis element). Tuple/struct/Union outputs keep
@@ -47,7 +47,7 @@ end
             strict, f, backend, x, (oneunit(x),), contexts...)
         return DI.PushforwardDerivativePrep(_sig, pf_prep)
     end
-    return IRDiffReverseDerivativePrep(_sig, adprep)
+    return SIRGradReverseDerivativePrep(_sig, adprep)
 end
 
 # The same explicit scalar-input rejection for the forward backend. For scalar inputs
@@ -58,13 +58,13 @@ end
 function DI.prepare_derivative_nokwarg(
         strict::Val,
         f::F,
-        backend::IRDiff.AutoIRDiffForward,
+        backend::SIRGrad.AutoSIRGradForward,
         x,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}
     if !hasmethod(one, Tuple{Core.Typeof(x)})
         throw(ArgumentError(
-            "IRDiff forward mode: `derivative` requires a scalar input (one(x) must \\
+            "SIRGrad forward mode: `derivative` requires a scalar input (one(x) must \\
             be defined), got x::$(Core.Typeof(x)). Use `gradient`/`jacobian` for array inputs."))
     end
     _sig = DI.signature(f, backend, x, contexts...; strict)
@@ -83,7 +83,7 @@ end
 @inline function DI.prepare_derivative_nokwarg(
         strict::Val,
         f::F,
-        backend::IRDiff.AutoIRDiff,
+        backend::SIRGrad.AutoSIRGrad,
         b::ADTypes.AbstractADType,
         x::DI.Context,
         contexts::Vararg{DI.Context,C}
@@ -96,7 +96,7 @@ end
 function DI.prepare_derivative_nokwarg(
         strict::Val,
         f::F,
-        backend::IRDiff.AutoIRDiffForward,
+        backend::SIRGrad.AutoSIRGradForward,
         b::ADTypes.AbstractADType,
         x::DI.Context,
         contexts::Vararg{DI.Context,C}
@@ -118,31 +118,31 @@ end
     end
     y === nothing && return nothing
     throw(ArgumentError(
-        "IRDiff reverse mode: `derivative` requires a scalar output, got \\
+        "SIRGrad reverse mode: `derivative` requires a scalar output, got \\
         y::$(typeof(y)). Use `jacobian` for a non-scalar output or define a rule for it."))
 end
 
 @inline function DI.value_and_derivative(
         f::F,
-        prep::IRDiffReverseDerivativePrep,
-        backend::IRDiff.AutoIRDiff,
+        prep::SIRGradReverseDerivativePrep,
+        backend::SIRGrad.AutoSIRGrad,
         x,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}
     DI.check_prep(f, prep, backend, x, contexts...)
     ctx_vals = _unwrap_contexts(contexts...)
     ad = prep.adprep
-    y, rgrads, shadows = IRDiff._execute_prepared!(
+    y, rgrads, shadows = SIRGrad._execute_prepared!(
         ad.plan.fwds_mc, ad, nothing, f, x, ctx_vals...)
-    a = IRDiff._extract_arg_grad(rgrads[2], shadows[2], x)
+    a = SIRGrad._extract_arg_grad(rgrads[2], shadows[2], x)
     return (y, _reverse_derivative_result(y, a, x, prep.adprep))
 end
 
 @inline function DI.value_and_derivative!(
         f::F,
         der,
-        prep::IRDiffReverseDerivativePrep,
-        backend::IRDiff.AutoIRDiff,
+        prep::SIRGradReverseDerivativePrep,
+        backend::SIRGrad.AutoSIRGrad,
         x,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}
@@ -153,8 +153,8 @@ end
 
 @inline function DI.derivative(
         f::F,
-        prep::IRDiffReverseDerivativePrep,
-        backend::IRDiff.AutoIRDiff,
+        prep::SIRGradReverseDerivativePrep,
+        backend::SIRGrad.AutoSIRGrad,
         x,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}
@@ -164,8 +164,8 @@ end
 @inline function DI.derivative!(
         f::F,
         der,
-        prep::IRDiffReverseDerivativePrep,
-        backend::IRDiff.AutoIRDiff,
+        prep::SIRGradReverseDerivativePrep,
+        backend::SIRGrad.AutoSIRGrad,
         x,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}

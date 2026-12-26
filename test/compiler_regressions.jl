@@ -2,7 +2,7 @@
 module CompilerRegressionsTests
 # Regression tests for all cases uncovered in the 2026-12-16 code audit (CODE_AUDIT.md)
 using Test
-using IRDiff
+using SIRGrad
 using LinearAlgebra
 using JLArrays
 using FiniteDifferences
@@ -13,8 +13,8 @@ import DifferentiationInterface as DI
 
 const _AUDIT_FDM = central_fdm(5, 1)
 # These tests check rules of ChainRules on purpose: no warning for them
-const _AUDIT_R = AutoIRDiff(chainrules_warn = false)
-const _AUDIT_F = AutoIRDiffForward(chainrules_warn = false)
+const _AUDIT_R = AutoSIRGrad(chainrules_warn = false)
+const _AUDIT_F = AutoSIRGradForward(chainrules_warn = false)
 
 # Module-level helpers for rule / name-shadowing / EnzymeRules / inactive_type tests
 @noinline _audit_throw_dart(x) = x^3
@@ -307,20 +307,20 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
         @test DI.derivative(x -> _audit_bang!(x), _AUDIT_F, 3.0) == 100.0
 
         # @import_chainrule after a first gradient with chainrules_fallback=false
-        b_no_cr = AutoIRDiff(; chainrules_fallback = false)
+        b_no_cr = AutoSIRGrad(; chainrules_fallback = false)
         @test DI.derivative(_audit_import_caller, b_no_cr, 3.0) ≈ 6.0
         @eval @import_chainrule _AuditImportLib.q!
         @test Base.invokelatest(DI.derivative, _audit_import_caller, b_no_cr, 3.0) == 100.0
 
         # EnzymeRules.inactive_type on a concrete user struct
-        @test IRDiff.is_inactive_type(_AuditInactiveCfg)
-        @test IRDiff._is_fwd_inactive(_AuditInactiveCfg)
-        @test IRDiff.classify_type(_AuditInactiveCfg) == ACT_CONST
+        @test SIRGrad.is_inactive_type(_AuditInactiveCfg)
+        @test SIRGrad._is_fwd_inactive(_AuditInactiveCfg)
+        @test SIRGrad.classify_type(_AuditInactiveCfg) == ACT_CONST
 
         # Native value_and_pullback on a constant-result function with context
         f_const(x, c) = 1.0
-        p_const = IRDiff.prepare_pullback(f_const, [1.0, 2.0], [3.0, 4.0])
-        y_c, g_c = IRDiff.value_and_pullback(p_const, f_const, [1.0, 2.0], 1.0, [3.0, 4.0])
+        p_const = SIRGrad.prepare_pullback(f_const, [1.0, 2.0], [3.0, 4.0])
+        y_c, g_c = SIRGrad.value_and_pullback(p_const, f_const, [1.0, 2.0], 1.0, [3.0, 4.0])
         @test y_c == 1.0
         @test g_c == [0.0, 0.0]
     end
@@ -329,7 +329,7 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
         f_bc8(xs) = sum(@. sin(xs[1]) * cos(xs[2]) * cos(xs[3]) * cos(xs[4]) *
                            cos(xs[5]) * cos(xs[6]) * cos(xs[7]) * cos(xs[8]))
         xs = ntuple(k -> collect(range(0.1 * k, step = 0.01, length = 32)), 8)
-        yr, gr = IRDiff.value_and_gradient(f_bc8, xs)
+        yr, gr = SIRGrad.value_and_gradient(f_bc8, xs)
         @test yr ≈ f_bc8(xs)
         for k in 1:8
             @test gr[k]≈DI.gradient(v -> f_bc8(Base.setindex(xs, v, k)), _AUDIT_F, xs[k]) rtol=1e-10
@@ -350,15 +350,15 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
             end
             return s
         end
-        plp = IRDiff.prepare_gradient(f_lp8, xs)
-        ylp, glp = IRDiff.value_and_gradient(plp, f_lp8, xs)
+        plp = SIRGrad.prepare_gradient(f_lp8, xs)
+        ylp, glp = SIRGrad.value_and_gradient(plp, f_lp8, xs)
         @test ylp ≈ f_lp8(xs)
         for k in 1:8
             @test glp[k]≈gr[k] rtol=1e-10
         end
         function _alloc_exec(p, f::F, xs_arg) where {F}
-            IRDiff.execute_ad!(p, 1.0, f, xs_arg)
-            return @allocated IRDiff.execute_ad!(p, 1.0, f, xs_arg)
+            SIRGrad.execute_ad!(p, 1.0, f, xs_arg)
+            return @allocated SIRGrad.execute_ad!(p, 1.0, f, xs_arg)
         end
         @test _alloc_exec(plp, f_lp8, xs) == 0
     end
@@ -389,40 +389,40 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
         # Smart world-age cache: unrelated definitions keep plan valid and cache size stable
         k_cache(x) = sum(sin.(x) .* x)
         xc = [0.2, 0.4, 0.6, 0.8]
-        p_cache = IRDiff.prepare_gradient(k_cache, xc)
-        sz_before = IRDiff.plan_cache_size()
+        p_cache = SIRGrad.prepare_gradient(k_cache, xc)
+        sz_before = SIRGrad.plan_cache_size()
         @eval _audit_unrelated_fn_1() = 1
-        @test Base.invokelatest(IRDiff.is_plan_valid, p_cache.plan)
-        g_after = Base.invokelatest(DI.gradient, k_cache, AutoIRDiff(), xc)
+        @test Base.invokelatest(SIRGrad.is_plan_valid, p_cache.plan)
+        g_after = Base.invokelatest(DI.gradient, k_cache, AutoSIRGrad(), xc)
         @test g_after ≈ ForwardDiff.gradient(k_cache, xc)
-        @test IRDiff.plan_cache_size() == sz_before
+        @test SIRGrad.plan_cache_size() == sz_before
     end
 
     @testset "Static typing of shadows and of the compiler maps" begin
         leaf = _AuditLeaf(1.0, 2)
         nest = _AuditNest(leaf, (leaf, 3.0f0))
-        @test @inferred(IRDiff.zero_rgrad(_AuditLeaf)) isa Any
-        @test @inferred(IRDiff.zero_rgrad(_AuditNest)) isa Any
+        @test @inferred(SIRGrad.zero_rgrad(_AuditLeaf)) isa Any
+        @test @inferred(SIRGrad.zero_rgrad(_AuditNest)) isa Any
         buf = _AuditBuffers([1.0, 2.0], leaf)
-        dbuf = @inferred IRDiff.make_shadow(buf)
+        dbuf = @inferred SIRGrad.make_shadow(buf)
         @test dbuf.v == [0.0, 0.0] && dbuf.v !== buf.v
         dbuf.v .= 1
-        @inferred IRDiff.zero_shadow!(dbuf)
+        @inferred SIRGrad.zero_shadow!(dbuf)
         @test dbuf.v == [0.0, 0.0]
 
         # Only a struct that may hold the same array twice pays for an `IdDict`
-        @test !IRDiff._may_share(_AuditBuffers)
-        @test IRDiff._may_share(_AuditTwoBuffers)
-        shadow_bytes(x) = (IRDiff.make_shadow(x); @allocated IRDiff.make_shadow(x))
+        @test !SIRGrad._may_share(_AuditBuffers)
+        @test SIRGrad._may_share(_AuditTwoBuffers)
+        shadow_bytes(x) = (SIRGrad.make_shadow(x); @allocated SIRGrad.make_shadow(x))
         zeros_bytes(v) = (zero(v); @allocated zero(v))
         @test shadow_bytes(buf) <= zeros_bytes(buf.v) + 2 * sizeof(_AuditBuffers)
         v = [1.0, 2.0]
-        d2 = @inferred IRDiff.make_shadow(_AuditTwoBuffers(v, v))
+        d2 = @inferred SIRGrad.make_shadow(_AuditTwoBuffers(v, v))
         @test d2.v === d2.w
 
         # A location in an array keeps its offset, in new memory
         ref = Core.memoryrefnew(Core.memoryrefnew([1.0, 2.0, 3.0].ref.mem), 2, false)
-        dref = @inferred IRDiff.make_shadow(ref)
+        dref = @inferred SIRGrad.make_shadow(ref)
         @test Core.memoryrefoffset(dref) == 2
         @test dref.mem !== ref.mem && all(iszero, dref.mem) && ref.mem[2] == 2.0
 
@@ -434,14 +434,14 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
                 Ref(_AuditTwoBuffers([1.0, 2.0], [3.0, 4.0]))),
             (b -> b[][1] * b[][2], Ref((2.0, 3.0)))
         )
-            p = IRDiff.prepare_gradient(f, x)
-            g1, g2 = (repr(IRDiff.value_and_gradient(p, f, x)[2]) for _ in 1:2)
+            p = SIRGrad.prepare_gradient(f, x)
+            g1, g2 = (repr(SIRGrad.value_and_gradient(p, f, x)[2]) for _ in 1:2)
             @test g1 == g2
         end
 
         # Maps of the compiler: constants are never keys
-        S, B, A = IRDiff.SSAValue, IRDiff.BlockArgument, IRDiff.Argument
-        m = IRDiff.IRMap{Any}()
+        S, B, A = SIRGrad.SSAValue, SIRGrad.BlockArgument, SIRGrad.Argument
+        m = SIRGrad.IRMap{Any}()
         m[S(1)] = :ssa
         m[B(1, Int)] = :barg
         m[A(1)] = :arg
@@ -452,8 +452,8 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
         c = copy(m)
         c[S(2)] = 0
         @test !haskey(m, S(2))
-        @test @inferred(Union{Nothing,IRDiff.IRKey}, IRDiff._ir_key(S(1))) ==
-              IRDiff._ssa_key(1)
+        @test @inferred(Union{Nothing,SIRGrad.IRKey}, SIRGrad._ir_key(S(1))) ==
+              SIRGrad._ssa_key(1)
     end
 end
 
@@ -477,30 +477,31 @@ end
 
 @testset "Return from inside an if followed by other code" begin
     T = Union{Nothing,Tuple{Float64,Int}}
-    _, sci, _ = IRDiff.capture_structured_ir_by_type(
-        Tuple{typeof(_audit_early),T,T}, IRDiff.IRDiffConfig())
-    @test IRDiff.IRStructurizer.validate_terminators(sci)
-    @test !IRDiff._needs_return_lift(sci)
+    _, sci, _ = SIRGrad.capture_structured_ir_by_type(
+        Tuple{typeof(_audit_early),T,T}, SIRGrad.SIRGradConfig())
+    @test SIRGrad.IRStructurizer.validate_terminators(sci)
+    @test !SIRGrad._needs_return_lift(sci)
     # Both arguments may be `nothing`, and the result of `_audit_next` unused
     for (x3, x4, g) in ((1.0, 2.0, [2.2, 0.3, 0.0, 0.0]), (1.0, 9.0, [1.6, 0.0, 0.0, 0.0]),
         (9.0, 1.0, [1.0, 0.0, 0.0, 0.0]), (9.0, 9.0, [1.0, 0.0, 0.0, 0.0]))
         X = [0.3, 1.2, x3, x4]
-        @test DI.gradient(_audit_early_caller, AutoIRDiff(), X) ≈ g
-        @test DI.gradient(_audit_early_caller, AutoIRDiffForward(), X) ≈ g
+        @test DI.gradient(_audit_early_caller, AutoSIRGrad(), X) ≈ g
+        @test DI.gradient(_audit_early_caller, AutoSIRGradForward(), X) ≈ g
     end
 end
 
 # A return at the end of nested `if`s, with nothing after it, is left as it is: its lifted form gave wrong hessians of
 # `A \ b` for a matrix that is not square, in reverse over forward
 @testset "Return that ends nested ifs" begin
-    tt = Tuple{typeof(IRDiff.forward_rule),typeof(\),Tuple{Matrix{Float64},Vector{Float64}},
+    tt = Tuple{
+        typeof(SIRGrad.forward_rule),typeof(\),Tuple{Matrix{Float64},Vector{Float64}},
         Tuple{Matrix{Float64},Vector{Float64}}}
-    _, sci, _ = IRDiff.capture_structured_ir_by_type(tt, IRDiff.IRDiffConfig())
-    @test !IRDiff._needs_return_lift(sci)
+    _, sci, _ = SIRGrad.capture_structured_ir_by_type(tt, SIRGrad.SIRGradConfig())
+    @test !SIRGrad._needs_return_lift(sci)
     f(x) = (y = reshape(x, 4, 2) \ [1.0, 2, 3, 4]; sum(abs2, y) + sum(sin, y))
     x = vec(Float64[3 0.5; -0.2 3; 0.4 0.1; 0.3 -0.7])
-    H = DI.hessian(f, DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff()), x)
-    @test DI.hessian(f, DI.SecondOrder(AutoIRDiff(), AutoIRDiffForward()), x)≈H rtol=1e-8
+    H = DI.hessian(f, DI.SecondOrder(AutoSIRGradForward(), AutoSIRGrad()), x)
+    @test DI.hessian(f, DI.SecondOrder(AutoSIRGrad(), AutoSIRGradForward()), x)≈H rtol=1e-8
 end
 
 # `[a b; c d]` of numbers is written as a loop: the rule of ChainRules for `hvcat` catches exceptions
@@ -512,51 +513,51 @@ _dependency_parent(v) = _dependency_child(v[1]) + v[2]
 
 @testset "Inference dependencies and generated adjoints" begin
     x = [2.0, 3.0]
-    p = IRDiff.prepare_gradient(_dependency_parent, x)
-    @test IRDiff.gradient(p, _dependency_parent, x) == [4.0, 1.0]
-    @test IRDiff.is_plan_valid(p.plan)
+    p = SIRGrad.prepare_gradient(_dependency_parent, x)
+    @test SIRGrad.gradient(p, _dependency_parent, x) == [4.0, 1.0]
+    @test SIRGrad.is_plan_valid(p.plan)
     @eval _dependency_child(x::Float64) = x * x * x
-    @test !Base.invokelatest(IRDiff.is_plan_valid, p.plan)
-    @test Base.invokelatest(IRDiff.gradient, _dependency_parent, x) == [12.0, 1.0]
+    @test !Base.invokelatest(SIRGrad.is_plan_valid, p.plan)
+    @test Base.invokelatest(SIRGrad.gradient, _dependency_parent, x) == [12.0, 1.0]
 
     for (T, k, expected) in ((Tuple{Float64,Float64}, 2, (0.0, 3.0)),
         (NamedTuple{(:a, :b),Tuple{Float64,Float64}}, :b, (a = 0.0, b = 3.0)))
-        v = IRDiff.accum_field_tangent(nothing, Val(k), 3.0, T)
+        v = SIRGrad.accum_field_tangent(nothing, Val(k), 3.0, T)
         @test v === expected
-        @test IRDiff.accum_field_tangent(v, Val(k), 0.0, T) === expected
+        @test SIRGrad.accum_field_tangent(v, Val(k), 0.0, T) === expected
     end
     loss(v) = sum(sin.(v) .* v .+ v)
-    @test IRDiff.gradient(loss, x) ≈ sin.(x) .+ x .* cos.(x) .+ 1
+    @test SIRGrad.gradient(loss, x) ≈ sin.(x) .+ x .* cos.(x) .+ 1
 end
 
-# The strict check of the generated code (`IRDIFF_STRICT`): nothing for a stable plan, the dynamic calls of an unstable
+# The strict check of the generated code (`SIRGRAD_STRICT`): nothing for a stable plan, the dynamic calls of an unstable
 # one, and an error in `error` mode
 _audit_stable(x) = sum(abs2, sin.(x) .* x)
 _audit_unstable(x) = (r = Ref{Any}(x[1]); r[] * x[2])
 
 @testset "Strict check of the generated code" begin
     x = [0.3, 1.2, 0.7]
-    p = IRDiff.prepare_gradient(_audit_stable, x)
-    @test isempty(IRDiff.strict_report(p.plan.fwds_mc.oc))
-    @test isempty(IRDiff.strict_report(p.plan.rev_mc.oc))
-    q = IRDiff.prepare_gradient(_audit_unstable, x)
-    @test any(startswith("dynamic call"), IRDiff.strict_report(q.plan.rev_mc.oc))
+    p = SIRGrad.prepare_gradient(_audit_stable, x)
+    @test isempty(SIRGrad.strict_report(p.plan.fwds_mc.oc))
+    @test isempty(SIRGrad.strict_report(p.plan.rev_mc.oc))
+    q = SIRGrad.prepare_gradient(_audit_unstable, x)
+    @test any(startswith("dynamic call"), SIRGrad.strict_report(q.plan.rev_mc.oc))
     read_any = Base.Experimental.@opaque (x::Vector{Any}) -> x[1]
-    @test any(startswith("Any value"), IRDiff.strict_report(read_any))
+    @test any(startswith("Any value"), SIRGrad.strict_report(read_any))
     mktempdir() do dir
         path = joinpath(dir, "strict.tsv")
-        withenv("IRDIFF_STRICT" => "report", "IRDIFF_STRICT_REPORT" => path) do
-            IRDiff.check_strict(read_any, "read", Tuple{Vector{Any}})
+        withenv("SIRGRAD_STRICT" => "report", "SIRGRAD_STRICT_REPORT" => path) do
+            SIRGrad.check_strict(read_any, "read", Tuple{Vector{Any}})
             @test occursin("read\tTuple{Vector{Any}}\tAny value", read(path, String))
         end
     end
-    withenv("IRDIFF_STRICT" => "error") do
-        @test_throws "is not static" IRDiff.check_strict(
+    withenv("SIRGRAD_STRICT" => "error") do
+        @test_throws "is not static" SIRGrad.check_strict(
             q.plan.rev_mc.oc, "reverse plan", Tuple{
                 typeof(_audit_unstable),Vector{Float64}})
     end
-    withenv("IRDIFF_STRICT" => nothing) do
-        @test IRDiff.check_strict(q.plan.rev_mc.oc, "reverse plan", Any) === nothing
+    withenv("SIRGRAD_STRICT" => nothing) do
+        @test SIRGrad.check_strict(q.plan.rev_mc.oc, "reverse plan", Any) === nothing
     end
     # Batched forward mode, with a value of type `Union{Float64, Int64}`: the tangents of its directions have the
     # same concrete type
@@ -566,15 +567,16 @@ _audit_unstable(x) = (r = Ref{Any}(x[1]); r[] * x[2])
         s += t[i] * i
     end;
     s)
-    r = IRDiff.prepare_pushforward(mixed, [0.3, 0.7]; width = 2)
-    @test isempty(filter(!startswith("Any value"), IRDiff.strict_report(r.plan.closure.oc)))
-    @test DI.gradient(mixed, AutoIRDiffForward(chunksize = 2), [0.3, 0.7]) ≈ [1.0, 4.0]
-    @test_throws "different types" IRDiff.TangentBatch((1.0, 2))
+    r = SIRGrad.prepare_pushforward(mixed, [0.3, 0.7]; width = 2)
+    @test isempty(filter(
+        !startswith("Any value"), SIRGrad.strict_report(r.plan.closure.oc)))
+    @test DI.gradient(mixed, AutoSIRGradForward(chunksize = 2), [0.3, 0.7]) ≈ [1.0, 4.0]
+    @test_throws "different types" SIRGrad.TangentBatch((1.0, 2))
     # Second order: calls whose arguments have a small `Union` type use one plan for each concrete signature
-    split(f, Ts...) = (F = IRDiff.TypeRef(typeof(f));
-    ts = IRDiff.TypeList(Ts);
-    IRDiff._is_split_call(F, ts, Base.get_world_counter()) ?
-    Set(s.type for s in IRDiff._split_signatures(F, ts)) : nothing)
+    split(f, Ts...) = (F = SIRGrad.TypeRef(typeof(f));
+    ts = SIRGrad.TypeList(Ts);
+    SIRGrad._is_split_call(F, ts, Base.get_world_counter()) ?
+    Set(s.type for s in SIRGrad._split_signatures(F, ts)) : nothing)
     @test split(*, Union{Int,Float64}, Float64) ==
           Set([Tuple{typeof(*),Int,Float64}, Tuple{typeof(*),Float64,Float64}])
     @test split(sin, Real) === nothing
@@ -582,19 +584,19 @@ _audit_unstable(x) = (r = Ref{Any}(x[1]); r[] * x[2])
     @test split(sin, Union{Nothing,Float64}) === nothing
     # The reverse pass for a Dict passes the union itself to _union_cotangent.
     U = Union{Nothing,Float64}
-    sig = Val(Tuple{typeof(IRDiff._union_cotangent),Type{U},Float64})
-    @test IRDiff._split_matches((IRDiff._union_cotangent, U, 1.0), sig)
-    @test !IRDiff._split_matches((IRDiff._union_cotangent, Union{Nothing,Int}, 1.0), sig)
+    sig = Val(Tuple{typeof(SIRGrad._union_cotangent),Type{U},Float64})
+    @test SIRGrad._split_matches((SIRGrad._union_cotangent, U, 1.0), sig)
+    @test !SIRGrad._split_matches((SIRGrad._union_cotangent, Union{Nothing,Int}, 1.0), sig)
 
     # A second forward pass through the mixed tuple access used by hvcat.
-    cfg = IRDiff._with_width(IRDiff.IRDiffConfig(AutoIRDiffForward()), 2)
+    cfg = SIRGrad._with_width(SIRGrad.SIRGradConfig(AutoSIRGradForward()), 2)
     T = Tuple{Float64,Int,Int,Float64,Float64,Int}
-    tt = Tuple{typeof(IRDiff.tangent_getfield_batch),Val{2},
-        Float64,IRDiff.TangentBatch{2,T},Int,Bool}
-    plan = IRDiff.get_or_compile_forward_plan(
+    tt = Tuple{typeof(SIRGrad.tangent_getfield_batch),Val{2},
+        Float64,SIRGrad.TangentBatch{2,T},Int,Bool}
+    plan = SIRGrad.get_or_compile_forward_plan(
         tt, (false, false, true, true, false, false), cfg)
-    @test isempty(filter(!startswith("Any value"), IRDiff.strict_report(plan.closure.oc)))
-    FF = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiffForward())
+    @test isempty(filter(!startswith("Any value"), SIRGrad.strict_report(plan.closure.oc)))
+    FF = DI.SecondOrder(AutoSIRGradForward(), AutoSIRGradForward())
     in_union(x) = (v = Union{Float64,Int}[x[1], 2, x[2]]; sum(y * x[1] for y in v))
     @test DI.hessian(in_union, FF, [0.3, 0.7]) ≈ [2.0 1.0; 1.0 0.0]
 end

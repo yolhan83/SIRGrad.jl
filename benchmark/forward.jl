@@ -1,4 +1,4 @@
-# Forward mode: IRDiffForward vs Enzyme.Forward vs MooncakeForward
+# Forward mode: SIRGradForward vs Enzyme.Forward vs MooncakeForward
 #     julia --project=benchmark benchmark/forward.jl
 #
 # Every backend goes through DifferentiationInterface with a prepared object, and its result is checked against
@@ -8,7 +8,7 @@ using BenchmarkTools
 using Printf
 using Random
 using LinearAlgebra
-using IRDiff: AutoIRDiffForward
+using SIRGrad: AutoSIRGradForward
 import DifferentiationInterface as DI
 import Enzyme
 import Mooncake
@@ -20,7 +20,7 @@ BenchmarkTools.DEFAULT_PARAMETERS.seconds = 1.0
 Random.seed!(42)
 
 const BACKENDS = (
-    "IRDiffForward" => AutoIRDiffForward(),
+    "SIRGradForward" => AutoSIRGradForward(),
     "Enzyme.Forward" => DI.AutoEnzyme(; mode = Enzyme.Forward),
     "MooncakeForward" => DI.AutoMooncakeForward(; config = nothing)
 )

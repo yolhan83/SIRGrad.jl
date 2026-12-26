@@ -5,7 +5,7 @@ Authors: Yolhan Mannes
 JuliaMinVersion: '1.13'
 License: MIT
 LicenseCopyrightHolders: Yolhan Mannes
-PackageName: IRDiff
+PackageName: SIRGrad
 PackageOwner: yolhan83
 PackageUUID: 92d21c81-0b52-4009-8238-f3f47393780a
 StrategyConfirmIncluded: false

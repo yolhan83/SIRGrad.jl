@@ -2,8 +2,8 @@
 module Performance
 using Printf
 
-const BACKENDS = ("IRDiff", "Enzyme", "Mooncake", "ForwardDiff", "FD over IRDiff")
-# The operation decides the mode of IRDiff, Enzyme and Mooncake (`REVERSE`, `FORWARD` and `SECOND` of
+const BACKENDS = ("SIRGrad", "Enzyme", "Mooncake", "ForwardDiff", "FD over SIRGrad")
+# The operation decides the mode of SIRGrad, Enzyme and Mooncake (`REVERSE`, `FORWARD` and `SECOND` of
 # `benchmark/compare.jl`): filter of the page and label of the row
 const MODES = Dict(
     "Gradient" => ("Reverse", "Reverse"), "VJP" => ("Reverse", "Reverse"),
@@ -13,7 +13,7 @@ const MODES = Dict(
     "Jacobian" => ("Forward", "Forward"),
     "HVP" => ("Second order", "Forward over reverse"),
     "Hessian" => ("Second order", "Forward over reverse"))
-const TITLES = Dict("FD over IRDiff" => "ForwardDiff over IRDiff")
+const TITLES = Dict("FD over SIRGrad" => "ForwardDiff over SIRGrad")
 const HEADER = "operation,workload,n,precision,directions,backend,primal_ns,median_ns,min_ns,bytes,allocations,samples,evals,status"
 
 function read_results(path)
@@ -80,7 +80,7 @@ function table(; preview = false)
                 name in ("Loop", "Fused broadcast", "Rosenbrock", "Diffusion energy") ||
                 continue
         end
-        primal = group["IRDiff"][7]
+        primal = group["SIRGrad"][7]
         mode, mode_label = MODES[op]
         label = precision == "Float32" ? " · F32" :
                 k == "1" ? "" :

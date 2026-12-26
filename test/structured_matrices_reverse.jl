@@ -3,7 +3,7 @@ module StructuredMatricesReverseTests
 include("helpers/structured.jl")
 
 @testset "Structured matrices: reverse mode" begin
-    b = AutoIRDiff()
+    b = AutoSIRGrad()
     @testset "$name" for (name, W) in WRAPPERS
         ops = name in ("Symmetric, upper", "Symmetric, lower", "Hermitian") ?
               [OPERATIONS; SYMMETRIC] : OPERATIONS

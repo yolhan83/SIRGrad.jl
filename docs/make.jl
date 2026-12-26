@@ -1,17 +1,17 @@
-using Documenter, IRDiff
+using Documenter, SIRGrad
 include("performance.jl")
 
 makedocs(;
-    sitename = "IRDiff.jl",
-    modules = [IRDiff],
+    sitename = "SIRGrad.jl",
+    modules = [SIRGrad],
     authors = "Yolhan Mannes",
-    repo = "https://github.com/yolhan83/IRDiff.jl/blob/{commit}{path}#{line}",
+    repo = "https://github.com/yolhan83/SIRGrad.jl/blob/{commit}{path}#{line}",
     format = Documenter.HTML(; prettyurls = get(ENV, "CI", "false") == "true",
         assets = ["assets/performance.css", "assets/performance.js"],
         example_size_threshold = 192 * 1024,
         size_threshold_ignore = ["performance.md"],
-        canonical = "https://yolhan83.github.io/IRDiff.jl", edit_link = "main",
-        repolink = "https://github.com/yolhan83/IRDiff.jl"),
+        canonical = "https://yolhan83.github.io/SIRGrad.jl", edit_link = "main",
+        repolink = "https://github.com/yolhan83/SIRGrad.jl"),
     pages = [
         "Home" => "index.md",
         "Performance" => "performance.md",
@@ -33,4 +33,4 @@ makedocs(;
 )
 
 deploydocs(;
-    repo = "github.com/yolhan83/IRDiff.jl", devbranch = "main", push_preview = false)
+    repo = "github.com/yolhan83/SIRGrad.jl", devbranch = "main", push_preview = false)

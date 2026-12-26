@@ -102,7 +102,7 @@ end
         @test check(x -> sum(x[1] .* rand(Xoshiro(1), 20)), b, x)
     end
     @test check(
-        x -> sde(randn!, x), AutoIRDiff(checkpointing = Revolve(2)), x)
+        x -> sde(randn!, x), AutoSIRGrad(checkpointing = Revolve(2)), x)
 end
 
 @testset "Sparse matrices made of active values" begin

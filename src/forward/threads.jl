@@ -35,10 +35,10 @@ end
 
 # A variable of the function that the loop assigns, as in `s += x[i]`, is one box that all the tasks read and write:
 # the value of the program already depends on the order of the tasks. A box that the loop only reads is safe.
-function _refuse_shared_variable(signature::TypeRef, config::IRDiffConfig, world::UInt)
+function _refuse_shared_variable(signature::TypeRef, config::SIRGradConfig, world::UInt)
     name = _assigned_variable(signature, BitSet(1), config, world, TypeRef[])
     name === nothing ||
-        throw(ArgumentError("IRDiff cannot differentiate a `Threads.@threads` loop that assigns \
+        throw(ArgumentError("SIRGrad cannot differentiate a `Threads.@threads` loop that assigns \
 `$name`, a variable of the function that contains it: all the tasks write it at the same time. Write the \
 result of each iteration, or of each group of iterations, in its own element of an array, and reduce this \
 array after the loop."))
@@ -47,7 +47,7 @@ end
 # The first captured variable assigned by a call of `signature`, whose arguments `captured` are the closure of the loop
 # or a part of it. Julia 1.13 puts the loop in a closure inside this closure, hence the calls. A box made during an
 # iteration belongs to its task: the objects that the loop makes are not followed.
-function _assigned_variable(signature::TypeRef, captured::BitSet, config::IRDiffConfig,
+function _assigned_variable(signature::TypeRef, captured::BitSet, config::SIRGradConfig,
         world::UInt, seen::Vector{TypeRef})::Union{Nothing,Symbol}
     any(s -> s.type === signature.type, seen) && return nothing
     push!(seen, signature)

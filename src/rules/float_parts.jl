@@ -114,7 +114,7 @@ function _add_copy!(dst::D, src::D, seen::IdDict{Any,Nothing}) where {D<:IdDict}
     seen[src] = nothing
     for (key, v) in src
         haskey(dst, key) ||
-            throw(ArgumentError("IRDiff: the `IdDict` was modified, or has mutable keys, since `deepcopy` copied it"))
+            throw(ArgumentError("SIRGrad: the `IdDict` was modified, or has mutable keys, since `deepcopy` copied it"))
         classify_type(typeof(v)) == ACT_DUPLICATED ? _add_copy!(dst[key], v, seen) :
         (dst[key] = accumulate_tangent(dst[key], v))
     end
@@ -143,7 +143,7 @@ function _add_copy!(dst::T, src::T, seen::IdDict{Any,Nothing}) where {T}
             _add_copy!(getfield(dst, i), s, seen)
         elseif c != ACT_CONST
             ismutabletype(T) ||
-                throw(ArgumentError("IRDiff reverse mode cannot differentiate `deepcopy` of a `$T`"))
+                throw(ArgumentError("SIRGrad reverse mode cannot differentiate `deepcopy` of a `$T`"))
             setfield!(dst, i, accumulate_tangent(getfield(dst, i), s))
         end
     end

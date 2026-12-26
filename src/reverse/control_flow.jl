@@ -126,7 +126,7 @@ function _augment_control_flow!(r::_FwdRegion, idx::Int, op::ForOp, typ::TypeRef
     lo, hi = resolve_val(am, Operand(op.lower)), resolve_val(am, Operand(op.upper))
     st = resolve_val(am, Operand(op.step))
     n_iter = emit!(b, block,
-        Expr(:call, GlobalRef(IRDiff, :_for_n_iter), _raw(lo), _raw(hi), _raw(st)),
+        Expr(:call, GlobalRef(SIRGrad, :_for_n_iter), _raw(lo), _raw(hi), _raw(st)),
         TypeRef(Int))
     # A bound or a step known from the arguments is not recorded. The compiler then knows the step of the reverse loop: without it, the
     # entries that two iterations share go through memory.
@@ -235,7 +235,7 @@ function _augment_control_flow!(r::_FwdRegion, idx::Int, op::LoopOp, typ::TypeRe
     tags = emit_get_stack!(b, block, tag_slot, TypeRef(UInt8))
     function n_tags!()
         emit!(
-            b, block, Expr(:call, GlobalRef(IRDiff, :_stack_ptr), tags), TypeRef(Int))
+            b, block, Expr(:call, GlobalRef(SIRGrad, :_stack_ptr), tags), TypeRef(Int))
     end
     before = n_tags!()
 
@@ -309,7 +309,7 @@ function _materialize_zero_val!(
     ct.type === Float64 && return 0.0
     ct.type === Float32 && return 0.0f0
     ct.type === Float16 && return Float16(0.0)
-    return emit!(rev_b, block, Expr(:call, GlobalRef(IRDiff, :zero_rgrad), vt.type), ct)
+    return emit!(rev_b, block, Expr(:call, GlobalRef(SIRGrad, :zero_rgrad), vt.type), ct)
 end
 # The cotangent of `v` and its type; a zero becomes the cotangent if there is none yet
 function _materialize_zero_adj!(b::SCIBuilder, block::Block, am::AdjointMap,
@@ -524,7 +524,7 @@ function _reverse_control_flow!(r::_RevRegion, idx::Int, op::ForOp, ::TypeRef,
     st = st_slot == 0 ? _known_bound!(r, Operand(op.step)) : _pop_int!(r, st_slot)
     n_iter = n_slot == 0 ?
              emit!(b, block,
-        Expr(:call, GlobalRef(IRDiff, :_for_n_iter), _known_bound!(r, Operand(op.lower)),
+        Expr(:call, GlobalRef(SIRGrad, :_for_n_iter), _known_bound!(r, Operand(op.lower)),
             _known_bound!(r, Operand(op.upper)), st),
         TypeRef(Int)) : _pop_int!(r, n_slot)
     lo = lo_slot == 0 ? _known_bound!(r, Operand(op.lower)) : _pop_int!(r, lo_slot)
@@ -540,7 +540,7 @@ function _reverse_control_flow!(r::_RevRegion, idx::Int, op::ForOp, ::TypeRef,
     body = _nested(r, _copy_map(r.am, IRMap{Operand}()), _new_block(block, args))
     # The index of the original loop is computed, not recorded
     body.am.val_map[op.iv_arg] = Operand(emit!(b, body.block,
-        Expr(:call, GlobalRef(IRDiff, :_rev_iv), lo, n_iter, st, k), TypeRef(Int)))
+        Expr(:call, GlobalRef(SIRGrad, :_rev_iv), lo, n_iter, st, k), TypeRef(Int)))
     _pop_block_args!(body, op.body.args)
     _seed_outer!(body, c, args)
     _seed_variables!(body, c, _operands((terminator(op.body)::ContinueOp).values), args)

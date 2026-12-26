@@ -19,35 +19,35 @@ const _UNKNOWN = Ref(1)
 Defines a method table for [`kernel_derivative`](@ref), with the accesses to the arrays.
 """
 macro kernel_table(name)
-    # The caller has the name `IRDiff`
+    # The caller has the name `SIRGrad`
     return esc(quote
         Base.Experimental.@MethodTable $name
-        Base.Experimental.@overlay $name @noinline function IRDiff._load(
-                a::IRDiff.KernelArray{T}, i::Integer...) where {T}
-            return IRDiff._unknown(T)
+        Base.Experimental.@overlay $name @noinline function SIRGrad._load(
+                a::SIRGrad.KernelArray{T}, i::Integer...) where {T}
+            return SIRGrad._unknown(T)
         end
-        Base.Experimental.@overlay $name @noinline function IRDiff._store!(
-                a::IRDiff.KernelArray, v, i::Integer...)
-            IRDiff._UNKNOWN[] = 2
+        Base.Experimental.@overlay $name @noinline function SIRGrad._store!(
+                a::SIRGrad.KernelArray, v, i::Integer...)
+            SIRGrad._UNKNOWN[] = 2
             return nothing
         end
         for f in (:local_array, :private_array)
-            @eval Base.Experimental.@overlay $name @noinline function IRDiff.$(Expr(:$, :f))(
+            @eval Base.Experimental.@overlay $name @noinline function SIRGrad.$(Expr(:$, :f))(
                     ::Type{T}, ::Val{S}) where {T,S}
-                IRDiff._UNKNOWN[] = 2
-                return IRDiff._unknown(IRDiff._slice_type(T, S, IRDiff._NewArray{T}))
+                SIRGrad._UNKNOWN[] = 2
+                return SIRGrad._unknown(SIRGrad._slice_type(T, S, SIRGrad._NewArray{T}))
             end
         end
-        Base.Experimental.@overlay $name @noinline function IRDiff.memory_slice(
-                a::IRDiff.KernelArray{T,1,D}, ::Val{S}, place::Int) where {T,S,D}
-            return IRDiff._unknown(IRDiff._slice_type(T, S, D))
+        Base.Experimental.@overlay $name @noinline function SIRGrad.memory_slice(
+                a::SIRGrad.KernelArray{T,1,D}, ::Val{S}, place::Int) where {T,S,D}
+            return SIRGrad._unknown(SIRGrad._slice_type(T, S, D))
         end
-        Base.Experimental.@overlay $name @noinline IRDiff.device_item() = IRDiff._unknown(Int)
-        Base.Experimental.@overlay $name @noinline IRDiff.device_group() = IRDiff._unknown(Int)
+        Base.Experimental.@overlay $name @noinline SIRGrad.device_item() = SIRGrad._unknown(Int)
+        Base.Experimental.@overlay $name @noinline SIRGrad.device_group() = SIRGrad._unknown(Int)
         # The values and their derivatives wait at the same barrier. The write keeps the call at its place.
-        Base.Experimental.@overlay $name @noinline function IRDiff.kernel_barrier(
+        Base.Experimental.@overlay $name @noinline function SIRGrad.kernel_barrier(
                 barrier, args...)
-            IRDiff._UNKNOWN[] = 2
+            SIRGrad._UNKNOWN[] = 2
             return nothing
         end
     end)
@@ -79,14 +79,14 @@ the `Tuple` type of the call on the device (see [`kernel_arrays`](@ref)), and `a
 derivative. `unsupported(call)` tells whether a kernel with a call of this signature is refused.
 """
 function kernel_derivative(
-        config::IRDiffConfig, table::Core.MethodTable, unsupported::Function,
+        config::SIRGradConfig, table::Core.MethodTable, unsupported::Function,
         signature::Type{<:Tuple}, active::Tuple)
     return _cached_code((:forward, signature, active, config, table)) do
         _kernel_derivative(config, table, unsupported, signature, active)
     end
 end
 function _kernel_derivative(
-        config::IRDiffConfig, table::Core.MethodTable, unsupported::Function,
+        config::SIRGradConfig, table::Core.MethodTable, unsupported::Function,
         signature::Type{<:Tuple}, active::Tuple)
     config = _derived_config(_with_discarded_result(config, false); overlay = table)
     signature, target = _host_signature(signature)
@@ -96,16 +96,16 @@ function _kernel_derivative(
         () -> _StaticForwardClosure(_to_static_closure(plan.closure.oc, target)), signature)
 end
 function _check_kernel(
-        config::IRDiffConfig, unsupported::Function, signature::Type{<:Tuple})
+        config::SIRGradConfig, unsupported::Function, signature::Type{<:Tuple})
     Base.isdispatchtuple(signature) || throw(ArgumentError(
-        "IRDiff cannot differentiate a kernel whose arguments have types that are not known: $signature"))
+        "SIRGrad cannot differentiate a kernel whose arguments have types that are not known: $signature"))
     world = get_world_counter()
     key = _Key((signature, config, world))
     lock(() -> key in _KNOWN_KERNELS, _PLAN_CACHE_LOCK) && return nothing
     found = _find_call(
         FuncRef(unsupported), TypeRef(signature), config, world, Set{TypeRef}())
     found === nothing || throw(ArgumentError(
-        "IRDiff cannot differentiate the kernel `$(_kernel_name(signature))` in $(config.forward ? "forward" : "reverse") mode yet: it calls `$(_kernel_name(found.type))`$(_atomic_operation(found.type)). See \"Kernels\" in the documentation."))
+        "SIRGrad cannot differentiate the kernel `$(_kernel_name(signature))` in $(config.forward ? "forward" : "reverse") mode yet: it calls `$(_kernel_name(found.type))`$(_atomic_operation(found.type)). See \"Kernels\" in the documentation."))
     lock(() -> push!(_KNOWN_KERNELS, key), _PLAN_CACHE_LOCK)
     return nothing
 end
@@ -115,7 +115,7 @@ function _kernel_code(convert_code::F, signature::Type{<:Tuple}) where {F}
     catch e
         e isa ArgumentError || rethrow()
         throw(ArgumentError(
-            "IRDiff cannot differentiate the kernel `$(_kernel_name(signature))`: the types of all its calls must be known when it is compiled."))
+            "SIRGrad cannot differentiate the kernel `$(_kernel_name(signature))`: the types of all its calls must be known when it is compiled."))
     end
 end
 # `modify!` is what `@atomic` calls, with its operation
@@ -143,7 +143,7 @@ end
 _argument_type(ir::IRCode, a::Operand)::TypeRef = TypeRef(widen_type(CC.argextype(
     _raw(a), ir)))
 # The first call that `unsupported` names, among those that the call `tt` reaches
-function _find_call(unsupported::FuncRef, tt::TypeRef, config::IRDiffConfig,
+function _find_call(unsupported::FuncRef, tt::TypeRef, config::SIRGradConfig,
         world::UInt, seen::Set{TypeRef})::Union{Nothing,TypeRef}
     tt in seen && return nothing
     push!(seen, tt)
@@ -160,7 +160,7 @@ function _find_call(unsupported::FuncRef, tt::TypeRef, config::IRDiffConfig,
         _rethrow_interrupt()
         return nothing
     end
-    ir, _ = _infer_ir(IRDiffInterpreter(config; world), mi)
+    ir, _ = _infer_ir(SIRGradInterpreter(config; world), mi)
     ir === nothing && return nothing
     for i in 1:length(ir.stmts)
         called = _called_types(ir, _statement(ir[SSAValue(i)][:stmt]))
@@ -229,7 +229,7 @@ end
 
 The derivative of each argument of a kernel, from that of the tuple `xs` that holds them, `nothing` for those that have none.
 """
-function argument_tangents(config::IRDiffConfig, xs::Tuple, dxs)
+function argument_tangents(config::SIRGradConfig, xs::Tuple, dxs)
     dxs === nothing && return map(_ -> nothing, xs)
     # See `is_opaque`
     dxs isa Tuple && return map((x, d) -> full_tangent(config, x, d), xs, dxs)

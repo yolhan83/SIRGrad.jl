@@ -1,26 +1,26 @@
 using Test
-using IRDiff
+using SIRGrad
 import DifferentiationInterface as DI
 
 @testset "Rule metadata invalidates compiled plans" begin
     f = x -> sum(abs2, x)
     x = [2.0, 3.0]
     for (hook, flag) in ((:reads_back, false), (:is_opaque, true))
-        p = Base.invokelatest(IRDiff.prepare_gradient, f, x)
-        @test Base.invokelatest(IRDiff.is_plan_valid, p.plan)
-        @eval IRDiff.$hook(::typeof($f), ::Type{Tuple{Vector{Float64}}}) = $flag
-        @test !Base.invokelatest(IRDiff.is_plan_valid, p.plan)
-        fresh = Base.invokelatest(IRDiff.prepare_gradient, f, x)
+        p = Base.invokelatest(SIRGrad.prepare_gradient, f, x)
+        @test Base.invokelatest(SIRGrad.is_plan_valid, p.plan)
+        @eval SIRGrad.$hook(::typeof($f), ::Type{Tuple{Vector{Float64}}}) = $flag
+        @test !Base.invokelatest(SIRGrad.is_plan_valid, p.plan)
+        fresh = Base.invokelatest(SIRGrad.prepare_gradient, f, x)
         @test fresh.plan !== p.plan
-        @test Base.invokelatest(IRDiff.gradient, fresh, f, x) == 2x
+        @test Base.invokelatest(SIRGrad.gradient, fresh, f, x) == 2x
     end
 end
 
 @testset "Nested plan invalidation" begin
     m = Module()
     Core.eval(m, :(const DI = $DI))
-    Core.eval(m, :(const R = $(AutoIRDiff())))
-    Core.eval(m, :(const F = $(AutoIRDiffForward())))
+    Core.eval(m, :(const R = $(AutoSIRGrad())))
+    Core.eval(m, :(const F = $(AutoSIRGradForward())))
     @eval m begin
         h(x) = x^3
         f(x) = h(x) + 1

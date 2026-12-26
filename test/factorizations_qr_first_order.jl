@@ -3,7 +3,7 @@ module FactorizationsQRFirstOrderTests
 include("helpers/structured.jl")
 
 @testset "Factorizations: QR first order" begin
-    R, FWD = AutoIRDiff(), AutoIRDiffForward()
+    R, FWD = AutoSIRGrad(), AutoSIRGradForward()
     @testset "$name" for (name, (f, A)) in QR_CALLS
         g = vec(fd_matrix(f, A, 1e-6))
         for b in (R, FWD)

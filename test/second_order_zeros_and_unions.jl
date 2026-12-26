@@ -15,8 +15,8 @@ end
 union_reduction(x) = sum(x^i for i in 1:3) + evalpoly(x, (1, 2, 3)) + tanpi(x)
 
 @testset "Union results in nested forward plans" begin
-    R0 = AutoIRDiff(chainrules_fallback = false)
-    F0 = AutoIRDiffForward(chainrules_fallback = false)
+    R0 = AutoSIRGrad(chainrules_fallback = false)
+    F0 = AutoSIRGradForward(chainrules_fallback = false)
     x = big"1.3"
     h = big"1e-20"
     expected = (union_reduction(x + h) - 2union_reduction(x) + union_reduction(x - h)) / h^2

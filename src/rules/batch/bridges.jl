@@ -74,7 +74,7 @@ end
 Call `ChainRulesCore.frule` per lane for `f(xs...)` and pack the `B` tangents into `TangentBatch{B}`.
 """
 @inline function chainrule_forward_batch(
-        ::Val{B}, rcfg::IRDiffForwardRuleConfig, f::F, df, xs::Tuple, dxs::Tuple) where {
+        ::Val{B}, rcfg::SIRGradForwardRuleConfig, f::F, df, xs::Tuple, dxs::Tuple) where {
         B,F}
     y, dy = _call_frule(rcfg, f, _lane(df, 1), xs, _extract_lane(dxs, 1))
     d1 = to_tangent(y, dy)
@@ -97,13 +97,13 @@ end
 Same as `chainrule_forward` and `chainrule_forward_batch` for a function that modifies its arguments `modified` (0 is
 `f`). Each direction starts from their first values, and an argument that is returned has the tangent of the result.
 """
-@inline function chainrule_forward_modifying(rcfg::IRDiffForwardRuleConfig,
+@inline function chainrule_forward_modifying(rcfg::SIRGradForwardRuleConfig,
         modified::Tuple, f::F, df, xs::Tuple, dxs::Tuple) where {F}
     y, d = chainrule_forward(rcfg, f, df, xs, dxs)
     return (y, _returned_tangent(y, d, modified, xs, dxs))
 end
 @inline function chainrule_forward_restored(
-        ::Val{B}, rcfg::IRDiffForwardRuleConfig, modified::Tuple, f::F, df, xs::Tuple,
+        ::Val{B}, rcfg::SIRGradForwardRuleConfig, modified::Tuple, f::F, df, xs::Tuple,
         dxs::Tuple) where {B,F}
     _all_constant(df, dxs) && return chainrule_forward_batch(Val(B), rcfg, f, df, xs, dxs)
     in_place = all(k -> k != 0 && _is_plain_array(xs[k]), modified)

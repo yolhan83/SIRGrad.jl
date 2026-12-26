@@ -179,7 +179,7 @@ function _augment_new!(s::_FwdStmt, stmt::Expr)
         tup = emit!(
             s, Expr(:call, Core.tuple, _raws(parts)...), _builder_tuple_type(s, parts))
         sh = Operand(emit!(s,
-            Expr(:call, GlobalRef(IRDiff, :shadow_of_new), val, tup, Val(s.act)), T))
+            Expr(:call, GlobalRef(SIRGrad, :shadow_of_new), val, tup, Val(s.act)), T))
         _set_shadow!(s, sh)
         kind = all(_is_nothing, parts) ? :shadow_alloc :
                ismutabletype(s.typ.type) ? :shadow_struct : :shadow_alias
@@ -247,7 +247,7 @@ function _augment_getfield!(
         sh = read(obj_sh,
             reshape_sh ? _stored_field_type(_builder_val_type(s, obj_sh), orig_fld) : T)
         reshape_sh &&
-            (sh = emit!(s, Expr(:call, GlobalRef(IRDiff, :_as_shadow), sh, Val(s.act)), T))
+            (sh = emit!(s, Expr(:call, GlobalRef(SIRGrad, :_as_shadow), sh, Val(s.act)), T))
         _set_shadow!(s, Operand(sh))
         again || _record_shadow!(s, Operand(sh), T)
     elseif _has_shadow(s.act) && _orig_activity(s, obj) == ACT_CONST
@@ -277,7 +277,7 @@ function _augment_call!(::typeof(Core.setfield!), s::_FwdStmt, call::CallParts):
         F.type === Any && (F = V)
         old = emit!(s,
             isempty(order) ? Expr(:call, Core.getfield, _raw(x), _raw(fld)) :
-            Expr(:call, GlobalRef(IRDiff, :_read_field), _raw(x), _raw(fld)),
+            Expr(:call, GlobalRef(SIRGrad, :_read_field), _raw(x), _raw(fld)),
             F)
         _record_overwritten!(s, s.ctx.ow_slots, old, F)
     end
@@ -304,7 +304,7 @@ function _augment_memory_field!(
     function save!(slots, o)
         _record_overwritten!(s, slots,
             emit!(s,
-                Expr(:call, GlobalRef(IRDiff, :_saved_field), _raw(o), _raw(fld), F.type),
+                Expr(:call, GlobalRef(SIRGrad, :_saved_field), _raw(o), _raw(fld), F.type),
                 T),
             T)
     end
@@ -323,12 +323,12 @@ function _augment_open_field!(
     T = TypeRef(Union{Nothing,Some{F.type}})
     function read(o)
         emit!(
-            s, Expr(:call, GlobalRef(IRDiff, :_saved_field), _raw(o), _raw(fld), F.type), T)
+            s, Expr(:call, GlobalRef(SIRGrad, :_saved_field), _raw(o), _raw(fld), F.type), T)
     end
     _is_overwrite(s) && _record_overwritten!(s, s.ctx.ow_slots, read(x), T)
     _record_overwritten!(s, s.ctx.ow_shadow_slots, read(dx), T)
     emit!(
-        s, Expr(:call, GlobalRef(IRDiff, :_define_field!), _raw(dx), _raw(fld), _raw(val)),
+        s, Expr(:call, GlobalRef(SIRGrad, :_define_field!), _raw(dx), _raw(fld), _raw(val)),
         TypeRef(Nothing))
     return nothing
 end
@@ -386,7 +386,7 @@ function _augment_memory_element!(s::_FwdStmt, call::CallParts)::Bool
         # Reuse the stored array shadows without allocating fresh ones
         sh = s.act == ACT_DUPLICATED ? _partial_shadow!(s, Operand(elem), s.typ) :
              Operand(emit!(
-            s, Expr(:call, GlobalRef(IRDiff, :_fshadow_part), elem, elem), T))
+            s, Expr(:call, GlobalRef(SIRGrad, :_fshadow_part), elem, elem), T))
         _set_shadow!(s, sh)
         _needs_shadow_push(s) && _record_shadow!(s, sh, T)
     elseif _has_shadow(s.act) && _orig_activity(s, call.args[1]) == ACT_CONST
@@ -423,7 +423,8 @@ function _augment_memory_store!(s::_FwdStmt, call::CallParts)::Bool
     function save!(slots, x)
         _record_overwritten!(s, slots,
             emit!(
-                s, Expr(:call, GlobalRef(IRDiff, :_saved_element), _raw(x), _raws(idxs)...),
+                s, Expr(
+                    :call, GlobalRef(SIRGrad, :_saved_element), _raw(x), _raws(idxs)...),
                 T),
             T)
     end
@@ -453,7 +454,7 @@ function _record_old_element!(s::_FwdStmt, args::Vector{Operand}, ref::Operand,
         E = TypeRef(_eltype(A.type))
         Base.isconcretetype(E.type) || (T = E)
     end
-    f = _is_boxed_element(T) ? GlobalRef(IRDiff, :_saved_number) : read
+    f = _is_boxed_element(T) ? GlobalRef(SIRGrad, :_saved_number) : read
     old = emit!(s, Expr(:call, f, _raw(ref), _raws(rest)...), T, flag)
     _record_overwritten!(s, s.ctx.ow_slots, old, T)
     return nothing
@@ -511,7 +512,7 @@ function _define_shadow_element!(
     (_raw(dA) === nothing || Base.isconcretetype(E.type) ||
      E.type <: Number || !_may_be_active(_orig_type(s, args[2]))) && return nothing
     emit!(s,
-        Expr(:call, GlobalRef(IRDiff, :_define_element!),
+        Expr(:call, GlobalRef(SIRGrad, :_define_element!),
             _raw(dA), _raw(val), _raws(rest)...),
         TypeRef(Nothing))
     return nothing
@@ -547,7 +548,7 @@ function _tuple_part_shadow!(
     A = _orig_type(s, a)
     if scalars && _is_active_scalar(s.ctx, a)
         T = TypeRef(Base.RefValue{cotangent_type(A.type)})
-        new = Expr(:call, GlobalRef(IRDiff, :_scalar_accumulator), _raw(resolve_val(s, a)))
+        new = Expr(:call, GlobalRef(SIRGrad, :_scalar_accumulator), _raw(resolve_val(s, a)))
         return Operand(emit!(s, new, T)), T
     end
     # An array without derivative next to one that has some: the type of the tuple asks for a shadow
@@ -634,7 +635,7 @@ function _augment_general!(s::_FwdStmt, call::CallParts)
             ctx, s.idx, fn, args, s.typ, ctx.index.regions[s.source].depth) ||
         _record_value!(s)
     # The code writes in the result of an `rrule`: the rule would not see it if this result is a view of an
-    # argument, nor would IRDiff, which takes it for new memory
+    # argument, nor would SIRGrad, which takes it for new memory
     if s.typ.type <: AbstractArray && _ssa_key(s.idx) in ctx.analysis.written_roots &&
        (kind === :chainrule || kind === :const) &&
        _safe_resolve_call_rule(fn, types, ctx.config) === :chainrule
@@ -705,13 +706,13 @@ function _augment_chainrule!(s::_FwdStmt, call::CallParts, types::TypeRef)
     _warn_chainrule(ctx.config, fn, types)
     # The code before the call may need, in reverse, what the function overwrites
     _is_overwrite(s) && _save_rule_arrays!(ctx, s.b, s.block, s.am, s.idx, call.args)
-    tt = TypeRef(Tuple{IRDiffRuleConfig,Core.Typeof(fn.f),_params(types.type)...})
+    tt = TypeRef(Tuple{SIRGradRuleConfig,Core.Typeof(fn.f),_params(types.type)...})
     inferred = TypeRef(infer_return_type(FuncRef(chainrule_fwd), tt.type, ctx.world))
     R, P = TypeRef(_tuple_element_type(inferred, 1)),
     TypeRef(_tuple_element_type(inferred, 2))
     Y = s.typ.type === Any && R.type !== Any ? R : s.typ
     res = emit!(s,
-        Expr(:call, chainrule_fwd, IRDiffRuleConfig(ctx.config),
+        Expr(:call, chainrule_fwd, SIRGradRuleConfig(ctx.config),
             _raw(resolve_val(s, call.callee)), _raws(_resolve_all(s, call.args))...),
         TypeRef(Tuple{Y.type,P.type}))
     val = emit_getfield!(s, Operand(res), 1, Y)
@@ -729,7 +730,7 @@ function _augment_chainrule!(s::_FwdStmt, call::CallParts, types::TypeRef)
     return nothing
 end
 
-# By a rule of IRDiff (`rules/rule_system.jl`)
+# By a rule of SIRGrad (`rules/rule_system.jl`)
 function _augment_rule!(s::_FwdStmt, call::CallParts, types::TypeRef)
     ctx, fn = s.ctx, call.fn
     config = _rule_config(s, call)
@@ -803,13 +804,13 @@ function _augment_child!(s::_FwdStmt, call::CallParts, types::TypeRef)
     ctx, fn = s.ctx, call.fn
     callees = _called_values(fn, call.callee, call.args)
     if _calls_number_method(call, types, TypeRef(ctx.config.numbers.type), ctx.world)
-        throw(ArgumentError("IRDiff reverse mode has no rule for `$(fn.f)` with arguments \
+        throw(ArgumentError("SIRGrad reverse mode has no rule for `$(fn.f)` with arguments \
             $(types.type). Define a `ChainRulesCore.rrule` for it."))
     end
     callee_types = _call_types(s, callees)
     # The plan is that of the method found by dispatch
     if call.is_invoke && _invokes_other_method(call.mi, callee_types, ctx.world)
-        throw(ArgumentError("IRDiff reverse mode cannot differentiate `invoke` of `$(call.mi)`: another method of \
+        throw(ArgumentError("SIRGrad reverse mode cannot differentiate `invoke` of `$(call.mi)`: another method of \
             `$(fn.f)` is more specific. Define a `ChainRulesCore.rrule` for the function that contains it."))
     end
     plan = get_or_compile_plan_by_type(callee_types.type,
@@ -840,7 +841,7 @@ function _child_result_shadow!(
     shadow_call = if slot === nothing
         Expr(:call, s.act == ACT_DUPLICATED ? make_shadow : extract_fshadow, val)
     else
-        Expr(:call, GlobalRef(IRDiff, :_return_shadow), tape, Val(slot))
+        Expr(:call, GlobalRef(SIRGrad, :_return_shadow), tape, Val(slot))
     end
     sh = Operand(emit!(s, shadow_call, T))
     _set_shadow!(s, sh)

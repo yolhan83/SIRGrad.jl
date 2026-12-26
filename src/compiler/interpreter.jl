@@ -1,4 +1,4 @@
-# IRDiffInterpreter and IR capture pipeline
+# SIRGradInterpreter and IR capture pipeline
 
 # The code inferred for one configuration contains its inlining decisions: the owner holds every option that
 # `CC.src_inlining_policy` reads. Forward and reverse mode, for instance, keep different calls atomic.
@@ -19,7 +19,7 @@ function _BoxSearch()
         Dict{Method,Vector{Symbol}}(), false, false)
 end
 
-struct IRDiffCacheOwner
+struct SIRGradCacheOwner
     forward::Bool
     numbers::TypeRef
     chainrules_fallback::Bool
@@ -34,7 +34,7 @@ end
 const _InferenceCache = isdefined(CC, :InferenceCache) ? CC.InferenceCache :
                         Vector{CC.InferenceResult}
 
-struct IRDiffInterpreter <: CC.AbstractInterpreter
+struct SIRGradInterpreter <: CC.AbstractInterpreter
     world::UInt
     rule_world::UInt
     method_table::Union{CC.CachedMethodTable{CC.InternalMethodTable},
@@ -42,12 +42,12 @@ struct IRDiffInterpreter <: CC.AbstractInterpreter
     inf_cache::_InferenceCache
     inf_params::CC.InferenceParams
     opt_params::CC.OptimizationParams
-    config::IRDiffConfig
+    config::SIRGradConfig
     search::Union{Nothing,_BoxSearch}
 end
 
-function IRDiffInterpreter(
-        config::IRDiffConfig = IRDiffConfig(); world::UInt = get_world_counter(),
+function SIRGradInterpreter(
+        config::SIRGradConfig = SIRGradConfig(); world::UInt = get_world_counter(),
         search::Union{Nothing,_BoxSearch} = nothing)
     overlay = config.overlay
     mt = overlay === nothing ? CC.CachedMethodTable(CC.InternalMethodTable(world)) :
@@ -58,23 +58,23 @@ function IRDiffInterpreter(
         inlining = true,
         assume_fatal_throw = false
     )
-    return IRDiffInterpreter(
+    return SIRGradInterpreter(
         world, _latest_rule_world(world), mt, inf_cache, inf_params, opt_params, config, search)
 end
 
-CC.InferenceParams(i::IRDiffInterpreter) = i.inf_params
-CC.OptimizationParams(i::IRDiffInterpreter) = i.opt_params
-CC.get_inference_world(i::IRDiffInterpreter) = i.world
-CC.get_inference_cache(i::IRDiffInterpreter) = i.inf_cache
-function CC.cache_owner(i::IRDiffInterpreter)
-    IRDiffCacheOwner(
+CC.InferenceParams(i::SIRGradInterpreter) = i.inf_params
+CC.OptimizationParams(i::SIRGradInterpreter) = i.opt_params
+CC.get_inference_world(i::SIRGradInterpreter) = i.world
+CC.get_inference_cache(i::SIRGradInterpreter) = i.inf_cache
+function CC.cache_owner(i::SIRGradInterpreter)
+    SIRGradCacheOwner(
         i.config.forward, i.config.numbers, i.config.chainrules_fallback,
         i.config.enzyme_rules, i.rule_world, i.config.boxes, i.search, i.config.overlay)
 end
-CC.method_table(i::IRDiffInterpreter) = i.method_table
+CC.method_table(i::SIRGradInterpreter) = i.method_table
 
 function CC.src_inlining_policy(
-        interp::IRDiffInterpreter,
+        interp::SIRGradInterpreter,
         mi::Core.MethodInstance,
         @nospecialize(src),
         @nospecialize(info::CC.CallInfo),
@@ -90,7 +90,7 @@ end
 
 # Julia only keeps the code of the functions that this cost lets it inline
 function CC.compute_inlining_cost(
-        interp::IRDiffInterpreter, result::CC.InferenceResult, @nospecialize(optresult))
+        interp::SIRGradInterpreter, result::CC.InferenceResult, @nospecialize(optresult))
     !interp.config.forward && _is_threads_body(result.linfo) && return CC.MIN_INLINE_COST
     interp.config.overlay !== nothing && optresult.ir isa IRCode &&
         _needs_the_kernel(optresult.ir) && return CC.MIN_INLINE_COST
@@ -177,7 +177,7 @@ Forward-mode-only part of the inlining barrier: reductions called through `Core.
 vectors, and functions with an `EnzymeRules.forward` or `ChainRulesCore.frule` rule.
 """
 function _should_block_inlining_forward(
-        interp::IRDiffInterpreter, mi::MethodInstance,
+        interp::SIRGradInterpreter, mi::MethodInstance,
         f_val::FuncRef, arg_params::TypeList)::Bool
     if f_val.f === Core.kwcall && length(arg_params) >= 3
         _kw_enzyme_rule(
@@ -358,9 +358,9 @@ _is_nary_operation(f::FuncRef, n::Int) = n > 2 && (f.f === (+) || f.f === (*))
     should_block_inlining(interp, mi)::Bool
 
 Whether the call of `mi` must stay in the code that is differentiated, because its derivative is known as a whole: a rule,
-a primitive, or a function that IRDiff replaces.
+a primitive, or a function that SIRGrad replaces.
 """
-function should_block_inlining(interp::IRDiffInterpreter, mi::MethodInstance)::Bool
+function should_block_inlining(interp::SIRGradInterpreter, mi::MethodInstance)::Bool
     T = _unwrap_type(TypeRef(mi.specTypes))
     (T.type isa DataType && T.type <: Tuple) || return false
     params = _params_from(T.type, 1)
@@ -474,9 +474,9 @@ function _is_rewritten_operation(f::FuncRef, args::TypeList, types::TypeList)::B
            _is_object_copy(f, types)
 end
 
-# The rules of IRDiff, those of `EnzymeRules`, and those imported from ChainRules (`src/rules/`)
+# The rules of SIRGrad, those of `EnzymeRules`, and those imported from ChainRules (`src/rules/`)
 function _has_reverse_rule(
-        interp::IRDiffInterpreter, mi::MethodInstance, f::FuncRef, args::TypeList)::Bool
+        interp::SIRGradInterpreter, mi::MethodInstance, f::FuncRef, args::TypeList)::Bool
     config = interp.config
     tt = TypeRef(try
         Tuple{_raw_types(args)...}
@@ -519,7 +519,7 @@ end
 function capture_structured_ir(
         @nospecialize(f),
         @nospecialize(argtypes::Type{<:Tuple}),
-        config::IRDiffConfig = IRDiffConfig();
+        config::SIRGradConfig = SIRGradConfig();
         world::UInt = get_world_counter()
 )
     tt = Tuple{Core.Typeof(f),argtypes.parameters...}
@@ -570,7 +570,7 @@ function _resolve_static_parameters!(ir::CC.IRCode, m::Method)
         inst[:stmt] = if k !== nothing
             Expr(:call, GlobalRef(Core, :typeof), Argument(k))
         else
-            Expr(:call, GlobalRef(IRDiff, :_static_parameter), QuoteNode(m), n, m.isva,
+            Expr(:call, GlobalRef(SIRGrad, :_static_parameter), QuoteNode(m), n, m.isva,
                 Argument.(1:nargs)...)
         end
     end
@@ -603,10 +603,10 @@ end
 # of the recursive AD transforms. Pin only our own single-method entry points.
 # Loading a Method from a Ref prevents constant propagation through invoke,
 # while the calls inside each entry still use the caller's world.
-function _dependency_entry(interp::IRDiffInterpreter, mi::Core.MethodInstance)
+function _dependency_entry(interp::SIRGradInterpreter, mi::Core.MethodInstance)
     return CC.typeinf_ext_toplevel(interp, mi, CC.SOURCE_MODE_NOT_REQUIRED)
 end
-function _ir_entry(interp::IRDiffInterpreter, mi::Core.MethodInstance)
+function _ir_entry(interp::SIRGradInterpreter, mi::Core.MethodInstance)
     ir, R = CC.typeinf_ircode(interp, mi, nothing)
     return (ir isa IRCode ? _remove_handlers(_remove_disabled_checks(ir)) : ir, TypeRef(R))
 end
@@ -646,14 +646,14 @@ function _type_copies!(sci::StructuredIRCode)
     return sci
 end
 # The IR of `mi`, and the type of its result
-function _infer_ir(interp::IRDiffInterpreter,
+function _infer_ir(interp::SIRGradInterpreter,
         mi::Core.MethodInstance)::Tuple{Union{Nothing,IRCode},TypeRef}
     return invoke(_ir_entry, _IR_METHOD[], interp, mi)::Tuple{Union{Nothing,IRCode},TypeRef}
 end
 # The type of the result of a rule. In a kernel, the functions that it calls may only have code on the device, for which the table of
 # the kernels has stand-ins.
 function _rule_return_type(
-        f::FuncRef, tt::TypeRef, config::IRDiffConfig, world::UInt)::TypeRef
+        f::FuncRef, tt::TypeRef, config::SIRGradConfig, world::UInt)::TypeRef
     config.overlay === nothing && return TypeRef(infer_return_type(f, tt.type, world))
     signature = TypeRef(Tuple{Core.Typeof(f.f),_raw_types(_params_from(tt.type, 1))...})
     mi = try
@@ -662,7 +662,7 @@ function _rule_return_type(
         _rethrow_interrupt()
         return TypeRef(Any)
     end
-    return _infer_ir(IRDiffInterpreter(config; world), mi)[2]
+    return _infer_ir(SIRGradInterpreter(config; world), mi)[2]
 end
 const _DEPENDENCY_METHOD = Ref(only(methods(_dependency_entry)))
 const _IR_METHOD = Ref(only(methods(_ir_entry)))
@@ -675,9 +675,9 @@ const _warm_compiler = Base.OncePerProcess{Nothing}() do
     if Threads.nthreads() > 1
         @sync begin
             Threads.@spawn precompile(CC.typeinf_local,
-                (IRDiffInterpreter, CC.InferenceState, CC.CurrentState))
+                (SIRGradInterpreter, CC.InferenceState, CC.CurrentState))
             Threads.@spawn precompile(_struct_entry, (IRCode,))
-            precompile(_ir_entry, (IRDiffInterpreter, Core.MethodInstance))
+            precompile(_ir_entry, (SIRGradInterpreter, Core.MethodInstance))
         end
     end
     return nothing
@@ -685,14 +685,14 @@ end
 
 # SOURCE_MODE_NOT_REQUIRED needs only a dependency valid for this owner and
 # world. A cache hit needs no new compiler invocation or executable code.
-function _infer_dependency(interp::IRDiffInterpreter, mi::Core.MethodInstance)
+function _infer_dependency(interp::SIRGradInterpreter, mi::Core.MethodInstance)
     ci = CC.get(CC.code_cache(interp), mi, nothing)
     ci isa Core.CodeInstance && return ci
     return invoke(_dependency_entry, _DEPENDENCY_METHOD[],
         interp, mi)::Union{Nothing,Core.CodeInstance}
 end
 
-function _track_code_instance!(mi::Core.MethodInstance, interp::IRDiffInterpreter)
+function _track_code_instance!(mi::Core.MethodInstance, interp::SIRGradInterpreter)
     mi.def isa Method || return nothing
     ci = _infer_dependency(interp, mi)
     if ci isa Core.CodeInstance
@@ -728,7 +728,7 @@ Same as `capture_structured_ir`, for a full call signature `Tuple{typeof(f), arg
 """
 function capture_structured_ir_by_type(
         @nospecialize(tt::Type{<:Tuple}),
-        config::IRDiffConfig = IRDiffConfig();
+        config::SIRGradConfig = SIRGradConfig();
         world::UInt = get_world_counter(),
         f::FuncRef = FuncRef(_params(tt)[1]),
         @nospecialize(argtypes=_tuple_type(_params_from(tt, 2)))
@@ -739,7 +739,7 @@ end
 
 # As `capture_structured_ir_by_type`, with the configuration to use for the functions called: it holds the types found for the
 # boxed variables
-function _capture_with_boxes(@nospecialize(tt::Type{<:Tuple}), config::IRDiffConfig,
+function _capture_with_boxes(@nospecialize(tt::Type{<:Tuple}), config::SIRGradConfig,
         world::UInt, f::FuncRef, @nospecialize(argtypes))
     F = TypeRef(_params(tt)[1])
     _is_opaque_function(F) &&
@@ -767,7 +767,7 @@ function _capture_with_boxes(@nospecialize(tt::Type{<:Tuple}), config::IRDiffCon
             Tuple{Core.Typeof(serial.f),_raw_types(types)...}, config, world, serial, _tuple_type(types))
         return (mi, sci, R, config)
     end
-    interp = IRDiffInterpreter(config; world = world)
+    interp = SIRGradInterpreter(config; world = world)
     # Resolve once: the IR and the tracked dependency must use the same specialization.
     _warm_compiler()
     ir, inferred = _infer_ir(interp, mi)
@@ -776,12 +776,12 @@ function _capture_with_boxes(@nospecialize(tt::Type{<:Tuple}), config::IRDiffCon
         boxes = _find_boxes(mi, config, world)
         if boxes !== config.boxes
             config = _derived_config(config; boxes)
-            interp = IRDiffInterpreter(config; world)
+            interp = SIRGradInterpreter(config; world)
             ir, inferred = _infer_ir(interp, mi)
         end
     end
     if ir === nothing
-        throw(IRDiffStructurizationError(
+        throw(SIRGradStructurizationError(
             f.f, argtypes, "typeinf_ircode returned no IR", String[]))
     end
     _track_code_instance!(mi, interp)
@@ -795,13 +795,13 @@ function _capture_with_boxes(@nospecialize(tt::Type{<:Tuple}), config::IRDiffCon
         _structured_code!(ir, inferred, config)
     catch e
         locs = _collect_ir_locations(ir)
-        throw(IRDiffStructurizationError(
+        throw(SIRGradStructurizationError(
             f.f, argtypes, _error_string(e), locs))
     end
     return (mi, sci, inferred, config)
 end
 function _structured_code!(
-        ir::IRCode, inferred::TypeRef, config::IRDiffConfig)::StructuredIRCode
+        ir::IRCode, inferred::TypeRef, config::SIRGradConfig)::StructuredIRCode
     sci = invoke(_struct_entry, _STRUCT_METHOD[], ir)::StructuredIRCode
     _type_copies!(sci)
     config.forward || _count_array_loops!(sci, config.verify_ir)

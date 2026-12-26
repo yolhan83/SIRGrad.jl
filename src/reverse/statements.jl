@@ -96,7 +96,7 @@ function _annotated_argument!(annotate::A, s::_PassStmt, a::Operand)::_Annotated
         call = Expr(:call, EnzymeCore.Duplicated, _raw(x), _raw(sh))
         return _Annotated(Operand(emit!(s, call, D)), D, Operand(nothing))
     elseif act == ACT_MIXED && _raw(sh) !== nothing
-        ref = emit!(s, Expr(:call, GlobalRef(IRDiff, :_to_mixed_ref), _raw(x), _raw(sh)),
+        ref = emit!(s, Expr(:call, GlobalRef(SIRGrad, :_to_mixed_ref), _raw(x), _raw(sh)),
             TypeRef(Base.RefValue{T.type}))
         D = annotate(EnzymeCore.MixedDuplicated, T)
         call = Expr(:call, EnzymeCore.MixedDuplicated, _raw(x), ref)
@@ -111,7 +111,7 @@ function _annotated_argument!(annotate::A, s::_PassStmt, a::Operand)::_Annotated
         Operand(emit!(s, Expr(:call, EnzymeCore.Const, _raw(x)), D)), D, Operand(nothing))
 end
 
-# What a rule of IRDiff receives (`rules/rule_system.jl`), the same in both passes
+# What a rule of SIRGrad receives (`rules/rule_system.jl`), the same in both passes
 function _rule_config(s::_PassStmt, call::CallParts)::Operand
     result = _return_annotation(s.ctx, s.act, call.fn, call.args, s.typ) <:
              EnzymeCore.Active
@@ -141,7 +141,7 @@ function _rule_arguments!(
             T.type <: Base.Broadcast.Broadcasted || (sh = Operand(nothing))
         elseif act == ACT_MIXED && !(T.type <: Base.Broadcast.Broadcasted)
             sh = Operand(emit!(s,
-                Expr(:call, GlobalRef(IRDiff, :_to_mixed_ref), _raw(xs[k]), _raw(sh)),
+                Expr(:call, GlobalRef(SIRGrad, :_to_mixed_ref), _raw(xs[k]), _raw(sh)),
                 TypeRef(Base.RefValue{T.type})))
             refs[k] = sh
         elseif !(T.type <: Union{Base.Broadcast.Broadcasted,AbstractRange})

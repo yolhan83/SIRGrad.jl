@@ -3,7 +3,7 @@
 
  The analysis must know which arrays a call writes into, and whether the array that it returns is one of those that
  it received: their derivative flows through that memory. The rules
- of IRDiff answer for the functions of Base and LinearAlgebra; for any other function, its own code is read.
+ of SIRGrad answer for the functions of Base and LinearAlgebra; for any other function, its own code is read.
 =============================================================================#
 
 # `closed`: those of `mutated` that receive nothing of the other arguments. They hold a derivative only if they already did.
@@ -67,7 +67,7 @@ For each call (the known functions aside), the arguments that it may modify, tho
 those that it modifies without giving them anything of the other arguments.
 """
 function collect_call_effects(
-        sci::StructuredIRCode, arg_types::TypeList, config::IRDiffConfig, world::UInt,
+        sci::StructuredIRCode, arg_types::TypeList, config::SIRGradConfig, world::UInt,
         ssa_types::TypeMap = _collect_ssa_types(sci))
     out = (mutated_args = Dict{Int,Vector{Operand}}(),
         returned_args = Dict{Int,Vector{Operand}}(),
@@ -171,9 +171,9 @@ function _collect_call_effects!(
     return nothing
 end
 
-# The same for a function with a rule of IRDiff: positions among the function and its arguments
+# The same for a function with a rule of SIRGrad: positions among the function and its arguments
 function _declared_writes(
-        f::FuncRef, argtypes::TypeRef, like::SimilarCall, config::IRDiffConfig,
+        f::FuncRef, argtypes::TypeRef, like::SimilarCall, config::SIRGradConfig,
         world::UInt)::_CallParams
     like.signature.type === Union{} && return (
         mutated = _declared_positions(f, argtypes), returned = Int[], closed = Int[])
@@ -188,7 +188,7 @@ function _declared_writes(
 end
 
 # Positions of the arguments of the call `tt` that its code may modify, and of those that it may return
-function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallParams
+function _call_params(tt::TypeRef, config::SIRGradConfig, world::UInt)::_CallParams
     types = _params_from(tt.type, 1)
     every = findall(_reaches_memory, types)
     key = _Key((tt.type, world, config))
@@ -206,7 +206,7 @@ function _call_params(tt::TypeRef, config::IRDiffConfig, world::UInt)::_CallPara
         _rethrow_interrupt()
         false
     end
-    in_progress = get!(() -> _Key[], task_local_storage(), :IRDiff_reading)::Vector{_Key}
+    in_progress = get!(() -> _Key[], task_local_storage(), :SIRGrad_reading)::Vector{_Key}
     key in in_progress && return (
         mutated = effects ? Int[] : every, returned = every, closed = Int[])
     push!(in_progress, key)
@@ -530,7 +530,7 @@ function _collect_origins!(
             vals = stmt.head === :new ? _operands(stmt.args[2:end]) :
                    stmt.head === :foreigncall && _foreigncall_name(stmt) in _SAME_MEMORY ?
                    _operands(stmt.args[6:end]) : args
-            # The rules of IRDiff return new arrays
+            # The rules of SIRGrad return new arrays
             f.f === nothing || f.f isa Core.Builtin || _is_alias_call(f, args) ||
                 f.f === Base.getindex || _is_dict_read(f) ||
                 f.f === Core.tuple || _has_known_targets(f) ||
@@ -538,7 +538,7 @@ function _collect_origins!(
                     TypeRef(Tuple{_raw_types(_map_types(
                         (a) -> widen_type(_orig_type(a, arg_types, ssa_types).type),
                         args))...}),
-                    IRDiffConfig()) === :recurse || return nothing
+                    SIRGradConfig()) === :recurse || return nothing
             (f.f === Core.memorynew ||
              f.f !== nothing && _is_alloc_fn(f) && f.f !== Core.tuple) && return nothing
             for a in vals

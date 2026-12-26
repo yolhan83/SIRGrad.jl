@@ -3,7 +3,7 @@ module StructuredMatricesForwardTests
 include("helpers/structured.jl")
 
 @testset "Structured matrices: forward mode" begin
-    b = AutoIRDiffForward()
+    b = AutoSIRGradForward()
     @testset "$name" for (name, W) in WRAPPERS
         ops = name in ("Symmetric, upper", "Symmetric, lower", "Hermitian") ?
               [OPERATIONS; SYMMETRIC] : OPERATIONS

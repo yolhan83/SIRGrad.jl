@@ -46,7 +46,7 @@ function _forward_control_flow!(b::FwdBuilder, e::FwdEnv, idx::Int, op::ControlF
     elseif op isa LoopOp
         _forward_loop!(b, e, idx, op, typ, block)
     else
-        throw(ArgumentError("IRDiff forward mode does not support `try`/`catch`"))
+        throw(ArgumentError("SIRGrad forward mode does not support `try`/`catch`"))
     end
     return nothing
 end
@@ -236,7 +236,7 @@ function _check_foreigncall(e::FwdEnv, stmt::Expr, typ::TypeRef)
     sig_ok = stmt.args[3] isa Core.SimpleVector && _svec_sig_ok(stmt.args[3])
     _active_foreigncall_decision(_foreigncall_name(stmt), typ, flags, sig_ok) === :error &&
         throw(ArgumentError(
-            "IRDiff forward mode cannot differentiate the foreign call \`$(_foreigncall_name(stmt))\`. \\
+            "SIRGrad forward mode cannot differentiate the foreign call \`$(_foreigncall_name(stmt))\`. \\
                     Define an `EnzymeRules.forward` or `ChainRulesCore.frule` rule for the function that contains it."))
     return nothing
 end

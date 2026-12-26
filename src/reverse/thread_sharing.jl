@@ -24,7 +24,7 @@ struct _EntryAccess
 end
 
 struct _LoopAccesses
-    config::IRDiffConfig
+    config::SIRGradConfig
     world::UInt
     accesses::Vector{_EntryAccess}
     unknown::Set{Int}
@@ -279,7 +279,7 @@ end
 
 # How the tasks may use the shadow of each captured value, or `nothing` when they must run one after the other
 function _shared_shadows(sci::StructuredIRCode, activities::Vector{ActivityKind},
-        overwrites::Bool, config::IRDiffConfig, world::UInt)::Union{Nothing,Vector{Symbol}}
+        overwrites::Bool, config::SIRGradConfig, world::UInt)::Union{Nothing,Vector{Symbol}}
     first_captured = 4                          # after `_loop_task`, the body and `tid`
     n = length(sci.argtypes) - first_captured + 1
     types = _map_types(k -> widen_type(sci.argtypes[k + first_captured - 1]), 1:n)

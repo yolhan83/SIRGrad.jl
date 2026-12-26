@@ -4,7 +4,7 @@
 
 """
     compile_ad_plan(
-        f, argtypes::Type{<:Tuple}, activities::Tuple, config::IRDiffConfig=IRDiffConfig();
+        f, argtypes::Type{<:Tuple}, activities::Tuple, config::SIRGradConfig=SIRGradConfig();
         world::UInt=get_world_counter(),
     )::CompiledADPlan
 
@@ -15,7 +15,7 @@ function compile_ad_plan(
         @nospecialize(f),
         @nospecialize(argtypes::Type{<:Tuple}),
         activities::Tuple,
-        config::IRDiffConfig = IRDiffConfig();
+        config::SIRGradConfig = SIRGradConfig();
         world::UInt = get_world_counter()
 )::CompiledADPlan
     full_acts = _normalize_activities(f, argtypes, activities)
@@ -25,7 +25,7 @@ end
 
 # A function that has a rule or is rewritten before differentiation is wrapped as a single call,
 # also when it is the outermost one
-function _capture_reverse(tt::TypeRef, config::IRDiffConfig, world::UInt,
+function _capture_reverse(tt::TypeRef, config::SIRGradConfig, world::UInt,
         f::FuncRef, argtypes::TypeRef)
     F = TypeRef(_params(tt.type)[1])
     fn = F.type isa DataType && isdefined(F.type, :instance) ? FuncRef(F.type.instance) :
@@ -37,7 +37,7 @@ function _capture_reverse(tt::TypeRef, config::IRDiffConfig, world::UInt,
            _rounding_call(fn, arg_ts) !== nothing
             R = TypeRef(infer_return_type(fn, argtypes.type, world))
             mi = resolve_method_instance(tt.type, world)
-            _track_code_instance!(mi, IRDiffInterpreter(config; world = world))
+            _track_code_instance!(mi, SIRGradInterpreter(config; world = world))
             return mi, _single_call_sci(fn, tt, R), TypeRef(widen_type(R.type)), config
         elseif _is_dict_call(fn, F, arg_ts)
             R = TypeRef(infer_return_type(fn, argtypes.type, world))
@@ -45,7 +45,7 @@ function _capture_reverse(tt::TypeRef, config::IRDiffConfig, world::UInt,
             dummy_args = Any[Argument(i) for i in 2:length(_params(tt.type))]
             if _rewritten_dict_call(fn, _operands(dummy_args), arg_ts, wR) !== nothing
                 mi = resolve_method_instance(tt.type, world)
-                _track_code_instance!(mi, IRDiffInterpreter(config; world = world))
+                _track_code_instance!(mi, SIRGradInterpreter(config; world = world))
                 return mi, _single_call_sci(fn, tt, R), wR, config
             end
         end
@@ -65,7 +65,7 @@ end
 # A wrapper that passes its arguments straight through to an array producer
 # and reduces the result can share the producer's structured body. This keeps
 # the intermediate array local and avoids a second tape for each direction.
-function _fold_array_reduction(sci::StructuredIRCode, config::IRDiffConfig, world::UInt)
+function _fold_array_reduction(sci::StructuredIRCode, config::SIRGradConfig, world::UInt)
     body = sci.entry.body
     length(body.stmts) == 2 || return sci
     term = terminator(sci.entry)
@@ -119,11 +119,11 @@ Same as `compile_ad_plan`, for a full call signature `Tuple{typeof(f), argtypes.
 function compile_ad_plan_by_type(
         @nospecialize(tt::Type{<:Tuple}),
         @nospecialize(full_acts::Tuple),
-        config::IRDiffConfig = IRDiffConfig();
+        config::SIRGradConfig = SIRGradConfig();
         world::UInt = get_world_counter(),
         f::FuncRef = FuncRef(_params(tt)[1]),
         @nospecialize(argtypes=_tuple_type(_params_from(tt, 2))),
-        outer_config::IRDiffConfig = config
+        outer_config::SIRGradConfig = config
 )::CompiledADPlan
     discard = config.discard_result
     config = _with_discarded_result(config, false)
@@ -200,7 +200,7 @@ end
 
 """
     get_or_compile_plan(
-        f, argtypes::Type{<:Tuple}, activities::Tuple, config::IRDiffConfig=IRDiffConfig();
+        f, argtypes::Type{<:Tuple}, activities::Tuple, config::SIRGradConfig=SIRGradConfig();
         world::UInt=get_world_counter(),
     )::CompiledADPlan
 
@@ -210,7 +210,7 @@ function get_or_compile_plan(
         @nospecialize(f),
         @nospecialize(argtypes::Type{<:Tuple}),
         activities::Tuple,
-        config::IRDiffConfig = IRDiffConfig();
+        config::SIRGradConfig = SIRGradConfig();
         world::UInt = get_world_counter()
 )::CompiledADPlan
     full_acts = _normalize_activities(f, argtypes, activities)
@@ -232,7 +232,7 @@ end
 # `hcat(xs...)` may join nothing, which leaves the rest of the code without types. When this code cannot be differentiated,
 # the call is supposed to join something, and throws when it runs otherwise.
 function _compile_joined_splats(
-        tt::TypeRef, acts::Vector{ActivityKind}, config::IRDiffConfig,
+        tt::TypeRef, acts::Vector{ActivityKind}, config::SIRGradConfig,
         world::UInt, f::FuncRef, argtypes::TypeRef)::CompiledADPlan
     try
         return compile_ad_plan_by_type(
@@ -253,7 +253,7 @@ end
 function get_or_compile_plan_by_type(
         @nospecialize(tt::Type{<:Tuple}),
         @nospecialize(full_acts::Tuple),
-        config::IRDiffConfig = IRDiffConfig();
+        config::SIRGradConfig = SIRGradConfig();
         world::UInt = get_world_counter(),
         f::FuncRef = FuncRef(_params(tt)[1]),
         @nospecialize(argtypes=_tuple_type(_params_from(tt, 2)))
@@ -271,7 +271,7 @@ function get_or_compile_plan_by_type(
         tt, mi, full_acts, config, world, f, TypeRef(argtypes))
 end
 function _compile_and_store_plan(@nospecialize(tt::Type{<:Tuple}), mi::MethodInstance,
-        @nospecialize(full_acts::Tuple), config::IRDiffConfig, world::UInt, f::FuncRef,
+        @nospecialize(full_acts::Tuple), config::SIRGradConfig, world::UInt, f::FuncRef,
         argtypes::TypeRef)::CompiledADPlan
     stack = _start_compilation!(_Key((mi, full_acts)), mi)
     try
@@ -290,10 +290,10 @@ end
 const _MAX_CALL_DEPTH = 200
 
 function _start_compilation!(key::_Key, mi::MethodInstance)::Vector{_Key}
-    stack = get!(() -> _Key[], task_local_storage(), :IRDiff_compiling)::Vector{_Key}
+    stack = get!(() -> _Key[], task_local_storage(), :SIRGrad_compiling)::Vector{_Key}
     if key in stack || length(stack) >= _MAX_CALL_DEPTH
-        throw(ArgumentError("IRDiff reverse mode does not support recursive functions: `$(mi.def)` \
-            calls itself. Write it with a loop, define a rule for it, or use `AutoIRDiffForward()`."))
+        throw(ArgumentError("SIRGrad reverse mode does not support recursive functions: `$(mi.def)` \
+            calls itself. Write it with a loop, define a rule for it, or use `AutoSIRGradForward()`."))
     end
     return push!(stack, key)
 end

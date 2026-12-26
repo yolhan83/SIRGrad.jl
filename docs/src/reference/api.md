@@ -3,8 +3,8 @@
 ## Backends
 
 ```@docs
-AutoIRDiff
-AutoIRDiffForward
+AutoSIRGrad
+AutoSIRGradForward
 Revolve
 ```
 
@@ -49,8 +49,8 @@ CallRules
 AvailableRule
 @import_chainrule
 @ignore_rules
-IRDiffRuleConfig
-IRDiffRevConfig
+SIRGradRuleConfig
+SIRGradRevConfig
 ```
 
 `Const`, `Active`, `Duplicated` and `DuplicatedNoNeed` are the annotations of EnzymeCore, exported again for the rules.
@@ -68,8 +68,8 @@ ForwardADPlan
 StaticForwardADPlan
 static_prep
 clear_plan_cache!
-IRDiffStructurizationError
-IRDiffConfig
+SIRGradStructurizationError
+SIRGradConfig
 ```
 
 ## Activities and shadows

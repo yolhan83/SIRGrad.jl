@@ -2,7 +2,7 @@
 # and structs. Most of them once returned a wrong gradient.
 module ReverseTests
 
-using IRDiff, ForwardDiff, LinearAlgebra, StaticArrays, Test
+using SIRGrad, ForwardDiff, LinearAlgebra, StaticArrays, Test
 import DifferentiationInterface as DI, ChainRulesCore
 import JLArrays
 
@@ -384,47 +384,47 @@ const NESTED_WHILE = [
         "Numbers" => NUMBERS, "Static arrays" => STATIC_ARRAYS,
         "Nested `while`" => NESTED_WHILE)
         @testset "$name" for (name, f) in cases
-            @test DI.gradient(f, AutoIRDiff(), x0) ≈ ForwardDiff.gradient(f, x0)
+            @test DI.gradient(f, AutoSIRGrad(), x0) ≈ ForwardDiff.gradient(f, x0)
         end
     end
     @testset "Functions with a rule, called directly" begin
         for f in (sin, exp, log, tanh, sqrt, abs, abs2, inv, cbrt, identity)
-            @test DI.derivative(f, AutoIRDiff(), 0.7) ≈ ForwardDiff.derivative(f, 0.7)
+            @test DI.derivative(f, AutoSIRGrad(), 0.7) ≈ ForwardDiff.derivative(f, 0.7)
         end
         for f in (sum, prod, norm, maximum, first)
-            @test DI.gradient(f, AutoIRDiff(), x0) ≈ ForwardDiff.gradient(f, x0)
+            @test DI.gradient(f, AutoSIRGrad(), x0) ≈ ForwardDiff.gradient(f, x0)
         end
-        @test DI.gradient(det, AutoIRDiff(), A) ≈ ForwardDiff.gradient(det, A)
+        @test DI.gradient(det, AutoSIRGrad(), A) ≈ ForwardDiff.gradient(det, A)
         for f in (copy, cumsum, reverse, sort)
-            @test DI.jacobian(f, AutoIRDiff(), x0) ≈ ForwardDiff.jacobian(f, x0)
+            @test DI.jacobian(f, AutoSIRGrad(), x0) ≈ ForwardDiff.jacobian(f, x0)
         end
     end
     @testset "Arguments" begin
         @test DI.gradient(xs -> sum(abs2, xs[1]) + xs[2][1] * xs[1][2],
-            AutoIRDiff(), [[1.0, 2.0], [3.0]]) ==
+            AutoSIRGrad(), [[1.0, 2.0], [3.0]]) ==
               [[2.0, 7.0], [2.0]]
         f = (x, ys...) -> sum(x) * ys[1] + ys[2][1] * x[2]
-        @test DI.gradient(f, AutoIRDiff(), x0, DI.Constant(2.0), DI.Constant([3.0, 4.0])) ≈
+        @test DI.gradient(f, AutoSIRGrad(), x0, DI.Constant(2.0), DI.Constant([3.0, 4.0])) ≈
               [2, 5, 2]
-        g = DI.gradient(v -> sum(v .^ 2) * v[1], AutoIRDiff(), SVEC)
+        g = DI.gradient(v -> sum(v .^ 2) * v[1], AutoSIRGrad(), SVEC)
         @test g isa SVector{2,Float64} &&
               g ≈ ForwardDiff.gradient(v -> sum(v .^ 2) * v[1], SVEC)
     end
     @testset "rrule_via_ad" begin
         y, pullback = ChainRulesCore.rrule_via_ad(
-            IRDiff.IRDiffRuleConfig(), (x, a) -> a * sum(abs2, x), x0, 2.0)
+            SIRGrad.SIRGradRuleConfig(), (x, a) -> a * sum(abs2, x), x0, 2.0)
         @test y ≈ 2sum(abs2, x0)
         _, dx, da = pullback(1.0)
         @test dx ≈ 4x0 && da ≈ sum(abs2, x0)
     end
     @testset "Several cotangents, calls of other functions" begin
         f(x) = [sum(squares(x)), sum(squares(2x) .* x), first(both(x))]
-        @test DI.jacobian(f, AutoIRDiff(), x0) ≈ ForwardDiff.jacobian(f, x0)
-        tx = DI.pullback(f, AutoIRDiff(), x0, ([1.0, 0, 0], [1.0, 0, 0]))
+        @test DI.jacobian(f, AutoSIRGrad(), x0) ≈ ForwardDiff.jacobian(f, x0)
+        tx = DI.pullback(f, AutoSIRGrad(), x0, ([1.0, 0, 0], [1.0, 0, 0]))
         @test tx[1] ≈ tx[2] ≈ ForwardDiff.jacobian(f, x0)[1, :]
     end
     # Never a silent zero nor an endless compilation
-    @test_throws ArgumentError DI.gradient(x -> factorial_power(3, x[1]), AutoIRDiff(), x0)
+    @test_throws ArgumentError DI.gradient(x -> factorial_power(3, x[1]), AutoSIRGrad(), x0)
 end
 
 # Static arrays and the wrappers of static arrays, which are values: no shadow. Each one was a silent zero or an error.
@@ -442,11 +442,11 @@ const STATIC_VALUES = [
 ]
 
 @testset "Static arrays in every mode" begin
-    FR = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
+    FR = DI.SecondOrder(AutoSIRGradForward(), AutoSIRGrad())
     @testset "$name" for (name, f) in STATIC_VALUES
         g = ForwardDiff.gradient(f, x0)
-        @test DI.gradient(f, AutoIRDiff(), x0) ≈ g
-        @test DI.gradient(f, AutoIRDiffForward(), x0) ≈ g
+        @test DI.gradient(f, AutoSIRGrad(), x0) ≈ g
+        @test DI.gradient(f, AutoSIRGradForward(), x0) ≈ g
         @test DI.hessian(f, FR, x0) ≈ ForwardDiff.hessian(f, x0)
     end
 end
@@ -455,8 +455,8 @@ end
  Chantiers B1 / B2 / B3 (agent fix B) — tests de régression préfixés
 =============================================================================#
 
-const B_REV = AutoIRDiff(chainrules_fallback = false)
-const B_FWD = AutoIRDiffForward(chainrules_fallback = false)
+const B_REV = AutoSIRGrad(chainrules_fallback = false)
+const B_FWD = AutoSIRGradForward(chainrules_fallback = false)
 
 # --- Helpers B1 (formes de sortie) ---
 B_f_int(x::Int) = x == 1 ? 0 : 2 * (x - 1)
@@ -774,7 +774,7 @@ end
     # Recursion that does not depend on the input: supported in both modes
     @test DI.derivative(B_f_fibx, B_REV, 2.0) ≈ 8.0
     # Recursion with a ChainRules rule: supported in reverse (needs chainrules_fallback=true)
-    REV_CR = AutoIRDiff(chainrules_fallback = true, chainrules_warn = false)
+    REV_CR = AutoSIRGrad(chainrules_fallback = true, chainrules_warn = false)
     @test DI.derivative(B_f_rr, REV_CR, 2.0) ≈ 2.0
 end
 
@@ -811,9 +811,9 @@ end
 @testset "Foreign calls: error by default, known functions of Julia" begin
     # An active foreign call of unknown meaning gives a clear error, also for the `jl_*` functions of Julia: no name is exempt.
     # The few that the package knows are decided from the real activity of their arguments and result
-    # (`IRDiff._active_foreigncall_decision`, src/analysis/foreign_calls.jl).
-    D = IRDiff._active_foreigncall_decision
-    TR = IRDiff.TypeRef
+    # (`SIRGrad._active_foreigncall_decision`, src/analysis/foreign_calls.jl).
+    D = SIRGrad._active_foreigncall_decision
+    TR = SIRGrad.TypeRef
 
     # --- Decision from the activity of the arguments and of the result ---
     # In Julia 1.13 the result is a UInt64 (inactive index), only the table has a tangent, and the signature is the one of
@@ -830,10 +830,10 @@ end
     @test D(:jl_eqtable_put, TR(Any), Bool[1, 0, 0], true) === :error
     @test D(:sqrt, TR(Float64), Bool[1], true) === :error
     # The signature of Base 1.13 is checked by `_svec_sig_ok`, called on a `Core.SimpleVector` after an `isa` check
-    @test IRDiff._svec_sig_ok(Core.svec(Any, Csize_t)) === true
-    @test IRDiff._svec_sig_ok(Core.svec(Any, Any, UInt64)) === false  # number of arguments
-    @test IRDiff._svec_sig_ok(Core.svec(Any, Float64)) === false      # second argument is not an integer
-    @test IRDiff._svec_sig_ok(Core.svec(Any)) === false               # number of arguments
+    @test SIRGrad._svec_sig_ok(Core.svec(Any, Csize_t)) === true
+    @test SIRGrad._svec_sig_ok(Core.svec(Any, Any, UInt64)) === false  # number of arguments
+    @test SIRGrad._svec_sig_ok(Core.svec(Any, Float64)) === false      # second argument is not an integer
+    @test SIRGrad._svec_sig_ok(Core.svec(Any)) === false               # number of arguments
 
     # --- An active `jl_*` call that runs: a clear error in both modes ---
     # `sum(values(::IdDict))` iterates over an active table, so `jl_eqtable_nextind` runs. The error comes when compiling in
@@ -1069,8 +1069,8 @@ end
     end
 
     # --- Same results with chainrules_fallback = true ---
-    rev_fb = AutoIRDiff(chainrules_fallback = true)
-    fwd_fb = AutoIRDiffForward(chainrules_fallback = true)
+    rev_fb = AutoSIRGrad(chainrules_fallback = true)
+    fwd_fb = AutoSIRGradForward(chainrules_fallback = true)
     for backend in (rev_fb, fwd_fb), f in (B_mr_mwe, B_mr_gen)
         y, d = DI.value_and_derivative(f, backend, 2.0)
         @test y === 62.0
@@ -1078,14 +1078,14 @@ end
     end
 
     # --- Not replaced: GPU arrays, numbers, tuples and named tuples ---
-    @test !IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(JLArrays.JLArray{Float64,1}))
-    @test !IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(Float64))
-    @test !IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(Tuple{Float64,Float64}))
-    @test !IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(NamedTuple{
+    @test !SIRGrad._is_mapreduce_redirectable(SIRGrad.TypeRef(JLArrays.JLArray{Float64,1}))
+    @test !SIRGrad._is_mapreduce_redirectable(SIRGrad.TypeRef(Float64))
+    @test !SIRGrad._is_mapreduce_redirectable(SIRGrad.TypeRef(Tuple{Float64,Float64}))
+    @test !SIRGrad._is_mapreduce_redirectable(SIRGrad.TypeRef(NamedTuple{
         (:a,),Tuple{Float64}}))
-    @test IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(UnitRange{Int}))
-    @test IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(Vector{Float64}))
-    @test IRDiff._is_mapreduce_redirectable(IRDiff.TypeRef(B_MRIter))
+    @test SIRGrad._is_mapreduce_redirectable(SIRGrad.TypeRef(UnitRange{Int}))
+    @test SIRGrad._is_mapreduce_redirectable(SIRGrad.TypeRef(Vector{Float64}))
+    @test SIRGrad._is_mapreduce_redirectable(SIRGrad.TypeRef(B_MRIter))
     # Number: the method of Base is kept, in both modes
     for backend in (B_FWD, B_REV)
         y, d = DI.value_and_derivative(B_mr_num, backend, 2.0)
@@ -1097,9 +1097,9 @@ end
 end # module
 
 module KnownBounds
-using IRDiff, LinearAlgebra, SparseArrays, Test
+using SIRGrad, LinearAlgebra, SparseArrays, Test
 import DifferentiationInterface as DI
-const R, F = AutoIRDiff(), AutoIRDiffForward()
+const R, F = AutoSIRGrad(), AutoSIRGradForward()
 
 function by_index(x)
     s = 0.0
@@ -1204,7 +1204,7 @@ end
     @test DI.gradient(matrix, R, A) ≈ DI.gradient(matrix, F, A)
     for f in (by_index, downwards, x -> steps(x, 1, 2))
         x = collect(1.0:9) ./ 7
-        @test DI.gradient(f, AutoIRDiff(checkpointing = IRDiff.Revolve(2)), x) ≈
+        @test DI.gradient(f, AutoSIRGrad(checkpointing = SIRGrad.Revolve(2)), x) ≈
               DI.gradient(f, F, x)
     end
 end
@@ -1217,7 +1217,7 @@ gradient_bytes(f, g, p, b, x) = @allocated DI.gradient!(f, g, p, b, x)
 @testset "Preparation used for another size" begin
     x = [0.1, 0.4, 0.7]
     fs = (by_index, downwards, v -> sum(abs2, v), v -> sum(sin.(v) .* v))
-    for b in (R, F, AutoIRDiff(checkpointing = IRDiff.Revolve(2))), f in fs
+    for b in (R, F, AutoSIRGrad(checkpointing = SIRGrad.Revolve(2))), f in fs
         p = DI.prepare_gradient(f, b, x)
         for n in (1, 6, 0, 500, 3)
             z = collect(1.0:n) ./ 400
@@ -1321,16 +1321,16 @@ end
             [sparse([1, 2], [1, 2], a), sparse([2, 1], [1, 2], a),
                 sparse([1, 2, 2], [1, 1, 2], c)])]
     for (f, values) in cases, first in values
-        p = IRDiff.prepare_gradient(f, first)
+        p = SIRGrad.prepare_gradient(f, first)
         for x in values
             typeof(x) === typeof(first) || continue
-            @test flat(IRDiff.gradient(p, f, x)) ≈ flat(IRDiff.gradient(f, x))
+            @test flat(SIRGrad.gradient(p, f, x)) ≈ flat(SIRGrad.gradient(f, x))
         end
     end
     # A captured array
     scale(c) = x -> sum(abs2, c) * x^2
-    p = IRDiff.prepare_gradient(scale(a), 2.0)
-    @test IRDiff.gradient(p, scale(c), 2.0) ≈ 4 * sum(abs2, c)
+    p = SIRGrad.prepare_gradient(scale(a), 2.0)
+    @test SIRGrad.gradient(p, scale(c), 2.0) ≈ 4 * sum(abs2, c)
 end
 
 @testset "Sizes that the function changes" begin

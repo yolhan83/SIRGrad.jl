@@ -33,7 +33,7 @@ struct DiffContext
     arg_types::TypeList
     shadow_types::TypeList
     ssa_types::TypeMap
-    config::IRDiffConfig
+    config::SIRGradConfig
     world::UInt
     # Slots allocated per original SSA / BlockArg / ControlFlowOp
     tbr_slots::Dict{Int,TypedIndex}          # orig ssa_idx => (slot_id, eltype)

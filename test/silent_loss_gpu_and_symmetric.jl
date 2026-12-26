@@ -277,7 +277,7 @@ end
 # was replaced by the sum instead of receiving it
 @testset "Cotangent of a vector of tuples with an array" begin
     f(x) = [(x[i], x[1:i]) for i in 1:3]
-    @test IRDiff.pullback(f, [1.0, 2.0, 3.0], [(1.0, ones(i)) for i in 1:3]) ==
+    @test SIRGrad.pullback(f, [1.0, 2.0, 3.0], [(1.0, ones(i)) for i in 1:3]) ==
           [4.0, 3.0, 2.0]
 end
 

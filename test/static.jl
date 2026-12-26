@@ -1,14 +1,14 @@
-# The compiler part of IRDiff must be analysable like a program in a static language: the fields of its structs and the variables
+# The compiler part of SIRGrad must be analysable like a program in a static language: the fields of its structs and the variables
 # of its functions have concrete types, or unions of concrete types (tested with `isa` before any call: `test/jet`).
 # The exceptions are listed below, with their reason. Visited: every function reached from the entry points of the compiler, also
 # through a closure given to a function of Base; not the code that runs with the differentiated program.
 #     julia --project=test test/static.jl          # prints what is abstract and not listed
 module StaticTests
 
-using IRDiff, Test
-const D = IRDiff
+using SIRGrad, Test
+const D = SIRGrad
 const CC = Base.Compiler
-const SC, C = D.StructuredIRCode, D.IRDiffConfig
+const SC, C = D.StructuredIRCode, D.SIRGradConfig
 const ENTRIES = Any[
     (D.analyze_structured_ir, Tuple{SC,Vector{D.ActivityKind}}),
     (D.differentiate_structured_ir,
@@ -18,7 +18,7 @@ const ENTRIES = Any[
     (D.compile_ad_plan_by_type, Tuple{Type{<:Tuple},Tuple{Vararg{ActivityKind}},C}),
     (D.get_or_compile_plan_by_type, Tuple{Type{<:Tuple},Tuple{Vararg{ActivityKind}},C}),
     (D.lower_to_ir, Tuple{SC}),
-    (D.should_block_inlining, Tuple{D.IRDiffInterpreter,Core.MethodInstance})]
+    (D.should_block_inlining, Tuple{D.SIRGradInterpreter,Core.MethodInstance})]
 function closed(@nospecialize T)
     # Julia 1.14: `Type{X}` is a `Core.TypeEq`, no longer a `DataType`
     T === Union{} || T isa Union && closed(T.a) && closed(T.b) || Base.isType(T) ||
@@ -30,7 +30,7 @@ function inner(T)
     all(p -> !(p isa Type) || closed(p), T.parameters)
 end
 function short(T)
-    first(replace(string(T), "IRStructurizer." => "", "IRDiff." => "", "Core." => ""), 70)
+    first(replace(string(T), "IRStructurizer." => "", "SIRGrad." => "", "Core." => ""), 70)
 end
 fields = String[]
 for n in names(D; all = true)
@@ -170,7 +170,7 @@ function visit(@nospecialize(sig))
                     string(basename(string(m.file)), ":", m.line, " ",
                         m.name, " passes a bare value to ", short(F)))
             for mm in ms
-                # Also the functions of Base that receive a closure of IRDiff, such as `any(x -> ..., xs)`
+                # Also the functions of Base that receive a closure of SIRGrad, such as `any(x -> ..., xs)`
                 (mm.method.module === D || any(closure, ts)) && visit(mm.spec_types)
             end
         end
@@ -193,7 +193,7 @@ const ALLOWED = mergewith(union,
         "TypedIndex" => "T", "_resolve_callee" => "f", "_resolve_fn_obj" => "fn_expr", "_unwrap_quote" => "x",
         "_symbol_name" => "t", "_is_own_call" => "g", "_is_stored_field" => "name",
         "_rewritten_qr_call" => "name",
-        "IRDiffStructurizationError" => "argtypes func"),
+        "SIRGradStructurizationError" => "argtypes func"),
     # 2. Functions on types, which the code that runs also calls on types that are known
     allowed("cotangent_type" => "T names", "forward_tangent_type" => "T",
         "widen_type" => "T", "number_types" => "T found seen",
@@ -260,7 +260,7 @@ const ONLY_113 = NEW_LOWERING ?
     "_child_closure => tt", "_position_of_parameter => tv", "_valtype", "_field_types"] :
                  String[]
 # Calls with too many methods to visit them all, beyond `getproperty` and `isempty`: in Julia 1.14, on values of the
-# temporaries of lowering, calls of functions of Julia (which ones depends on the machine), never of IRDiff.
+# temporaries of lowering, calls of functions of Julia (which ones depends on the machine), never of SIRGrad.
 function escapes(f)
     NEW_LOWERING ? f isa Function && parentmodule(f) === D :
     !(f in (getproperty, isempty))
@@ -269,8 +269,8 @@ end
 const BOUNDARY = Set(split("_activity _among _check_strict _closure _construct _convert _eltype _error_string _extract_type _field_types _fieldnames \
     _has_inactive_rule _inactive _is_registered_chainrule _has_ignored_rules _has_inactive_kwarg _is_type_below _is_type_kind _keytype _known_global _map_types _params \
     _params_from _promote_op _raw_field_types _return_type _show_string _type_list _type_params _valtype _widenconst _wrapper _zero_of"))
-const ALLOWED_FIELDS = Set(split("Constant.value FuncRef.f TypeRef.type IRDiffStructurizationError.func \
-    IRDiffStructurizationError.argtypes DiffContext.sub_plan_cache ForwardADPlan.mc FwdBuilder.in_progress _CachedPlan.plan _Key.parts \
+const ALLOWED_FIELDS = Set(split("Constant.value FuncRef.f TypeRef.type SIRGradStructurizationError.func \
+    SIRGradStructurizationError.argtypes DiffContext.sub_plan_cache ForwardADPlan.mc FwdBuilder.in_progress _CachedPlan.plan _Key.parts \
     CallRules.f CallRules.argtypes"))    # the last two: the result of `find_rules`, for the user
 
 # `#f#12` (body of a function with keyword arguments) and `#f##0` (closure) are parts of `f`

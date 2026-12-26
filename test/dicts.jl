@@ -1,11 +1,11 @@
 # `Dict` and `IdDict` of differentiated values, against finite differences.
 module DictTests
 
-using IRDiff, LinearAlgebra, Test
+using SIRGrad, LinearAlgebra, Test
 import DifferentiationInterface as DI
 using DifferentiationInterface: SecondOrder
 
-const R, F = AutoIRDiff(), AutoIRDiffForward()
+const R, F = AutoSIRGrad(), AutoSIRGradForward()
 
 struct Model
     params::Dict{Symbol,Float64}

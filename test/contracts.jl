@@ -1,14 +1,14 @@
-# The contracts of IRDiff at the limits of the language and of its caches: the value of the function is that of Julia, and
+# The contracts of SIRGrad at the limits of the language and of its caches: the value of the function is that of Julia, and
 # the derivative is right or the call throws.
 using Test
-using IRDiff
+using SIRGrad
 using LinearAlgebra
 using JLArrays
 using ChainRulesCore
 import DifferentiationInterface as DI
 
-const _CT_R = AutoIRDiff(chainrules_warn = false)
-const _CT_F = AutoIRDiffForward(chainrules_warn = false)
+const _CT_R = AutoSIRGrad(chainrules_warn = false)
+const _CT_F = AutoSIRGradForward(chainrules_warn = false)
 const _CT_BOTH = (_CT_R, _CT_F)
 
 function _ct_fd(f, x)
@@ -399,7 +399,7 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
                 @test_throws DomainError DI.gradient(f, backend, [-3.0, 2.0])
             end
             # Made of the same instruction as a `try`: without it, the function would read another value
-            @test_throws IRDiffStructurizationError DI.gradient(
+            @test_throws SIRGradStructurizationError DI.gradient(
                 _with_scoped, backend, [3.0, 2.0])
         end
     end
@@ -409,31 +409,31 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
         E = TypeVar(:E)
         V = TypeVar(:V, AbstractVector{E})
         @testset "$T" for (T, closed, activity) in (
-            (open_type(Vector), Vector, IRDiff.ACT_DUPLICATED),
-            (open_type(Array{Float64}), Array{Float64}, IRDiff.ACT_DUPLICATED),
-            (open_type(Vector{<:Integer}), Vector{<:Integer}, IRDiff.ACT_DUPLICATED),
+            (open_type(Vector), Vector, SIRGrad.ACT_DUPLICATED),
+            (open_type(Array{Float64}), Array{Float64}, SIRGrad.ACT_DUPLICATED),
+            (open_type(Vector{<:Integer}), Vector{<:Integer}, SIRGrad.ACT_DUPLICATED),
             (open_type(Tuple{S,Vector{S}} where {S}), Tuple{S,Vector{S}} where {S},
-                IRDiff.ACT_ACTIVE),
+                SIRGrad.ACT_ACTIVE),
             (Union{Nothing,open_type(Vector)},
-                Union{Nothing,Vector}, IRDiff.ACT_DUPLICATED),
+                Union{Nothing,Vector}, SIRGrad.ACT_DUPLICATED),
             # A parameter whose bound has another one
             (Base.RefValue{V}, Base.RefValue{W} where {F,W<:AbstractVector{F}},
-                IRDiff.ACT_DUPLICATED),
+                SIRGrad.ACT_DUPLICATED),
             (Type{Base.RefValue{V}},
                 Type{Base.RefValue{W}} where {F,W<:AbstractVector{F}},
-                IRDiff.ACT_CONST),
-            (Vector{Float64}, Vector{Float64}, IRDiff.ACT_DUPLICATED))
-            found = IRDiff.close_type(IRDiff.TypeRef(T)).type
+                SIRGrad.ACT_CONST),
+            (Vector{Float64}, Vector{Float64}, SIRGrad.ACT_DUPLICATED))
+            found = SIRGrad.close_type(SIRGrad.TypeRef(T)).type
             @test found == closed
             @test !Base.has_free_typevars(found)
-            @test IRDiff._activity(T) == IRDiff._activity(closed) == activity
-            @test IRDiff._inactive(T) == IRDiff._inactive(closed)
-            types = IRDiff.TypeMap()
+            @test SIRGrad._activity(T) == SIRGrad._activity(closed) == activity
+            @test SIRGrad._inactive(T) == SIRGrad._inactive(closed)
+            types = SIRGrad.TypeMap()
             types[1] = T
             @test types[1] == closed
         end
-        @test IRDiff._eltype(open_type(Vector)) === Any
-        @test IRDiff._eltype(open_type(Array{Float64})) === Float64
+        @test SIRGrad._eltype(open_type(Vector)) === Any
+        @test SIRGrad._eltype(open_type(Array{Float64})) === Float64
     end
     @testset "Globals accessed by their name" begin
         x = [3.0, 2.0]
@@ -492,7 +492,7 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
     end
     @testset "Constant arrays written with their own numbers" begin
         gradient(f, x) = DI.gradient(
-            _with_remade, AutoIRDiff(), [0.5], DI.Constant(f), DI.Constant((x,)))
+            _with_remade, AutoSIRGrad(), [0.5], DI.Constant(f), DI.Constant((x,)))
         data = [1.5, 2.0, 2.5]
         @test gradient(_write_back!, copy(data)) ≈ [-9]
         @test gradient(_double!, copy(data)) ≈ [-9 + 12]
@@ -501,7 +501,7 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
         @test_throws ArgumentError gradient(_scale_by_active!, copy(data))
     end
     @testset "Derivatives exchanged by the parts of one argument" begin
-        for backend in (AutoIRDiff(), AutoIRDiffForward()),
+        for backend in (AutoSIRGrad(), AutoSIRGradForward()),
             f in (_struct_part, _struct_product, _struct_view, _tuple_arrays)
 
             @test DI.gradient(f, backend, [2.0, 1.0]) == [3, 0]
@@ -509,12 +509,12 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
     end
     @testset "rrule_via_ad runs the function once" begin
         x = [1.0]
-        y, pb = rrule_via_ad(IRDiffRuleConfig(IRDiffConfig()), _ct_mut!, x)
+        y, pb = rrule_via_ad(SIRGradRuleConfig(SIRGradConfig()), _ct_mut!, x)
         @test y === 4.0 && x == [2.0]
         @test pb(1.0)[2] == [4.0]
         @test x == [2.0]
         z = [1.0, 2.0]
-        _, pb = rrule_via_ad(IRDiffRuleConfig(IRDiffConfig()), v -> sum(abs2, v), z)
+        _, pb = rrule_via_ad(SIRGradRuleConfig(SIRGradConfig()), v -> sum(abs2, v), z)
         @test pb(1.0)[2] == [2.0, 4.0]
         @test pb(2.0)[2] == [4.0, 8.0]
     end
@@ -663,19 +663,20 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
                 (2:-1:1, [1, 1]), (Int[], :), (falses(2, 3),)), to in (identity, JLArray)
             f(x) = sum(abs2, x[inds...])
             dX = to(zero(X))
-            IRDiff.gpu_getindex_gather_rev!(dX, to(2 .* X[inds...]), inds...)
+            SIRGrad.gpu_getindex_gather_rev!(dX, to(2 .* X[inds...]), inds...)
             @test vec(Array(dX))≈_ct_fd(f, X) rtol=1e-6
             # Two real numbers for each complex one, and the products where no kernel adds these numbers
             for T in (ComplexF64, Float16)
                 Y = T.(X[inds...] ./ 8)
                 dZ, dW = to(zeros(T, 2, 3)), zeros(T, 2, 3)
-                IRDiff.gpu_getindex_gather_rev!(dZ, to(T <: Complex ? Y .* im : Y), inds...)
-                IRDiff.gpu_getindex_gather_rev!(dW, T <: Complex ? Y .* im : Y, inds...)
+                SIRGrad.gpu_getindex_gather_rev!(
+                    dZ, to(T <: Complex ? Y .* im : Y), inds...)
+                SIRGrad.gpu_getindex_gather_rev!(dW, T <: Complex ? Y .* im : Y, inds...)
                 @test Array(dZ) ≈ dW
             end
         end
-        @test IRDiff.has_scatter(JLArray(X), JLArray(X))
-        @test !IRDiff.has_scatter(JLArray(Float16.(X)), JLArray(Float16.(X)))
+        @test SIRGrad.has_scatter(JLArray(X), JLArray(X))
+        @test !SIRGrad.has_scatter(JLArray(Float16.(X)), JLArray(Float16.(X)))
         # The size of the indices times that of the array would be 80 GB here
         long = JLArray(ones(100_000))
         idx = JLArray(repeat(1:50_000, 2))
@@ -693,12 +694,12 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
 
             Y = A \ B
             dA, dB = zero(A), zero(B)
-            IRDiff.gpu_ldiv_rev!(dA, dB, A, B, Y, 2 .* Y)
+            SIRGrad.gpu_ldiv_rev!(dA, dB, A, B, Y, 2 .* Y)
             @test vec(dA)≈_ct_fd(a -> sum(abs2, a \ B), A) rtol=1e-5
             @test vec(dB)≈_ct_fd(b -> sum(abs2, A \ b), B) rtol=1e-5
         end
         A, b = [1.0 2; 2 4; 3 6], [1.0, 2, 4]
-        @test_throws ArgumentError IRDiff.gpu_ldiv_rev!(
+        @test_throws ArgumentError SIRGrad.gpu_ldiv_rev!(
             zero(A), zero(b), A, b, A \ b, [1.0, 0.0])
         x = [1.0, 2.0, 3.0]
         for f in (x -> sum(abs2, vcat(x[1:2], sum(x))),
@@ -710,10 +711,10 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
     @testset "Caches: options, redefinitions and worlds" begin
         m = Module()
         for (name, value) in (
-            (:IRDiff, IRDiff), (:DI, DI), (:ChainRulesCore, ChainRulesCore))
+            (:SIRGrad, SIRGrad), (:DI, DI), (:ChainRulesCore, ChainRulesCore))
             Core.eval(m, :(const $name = $value))
         end
-        Core.eval(m, :(using .IRDiff, .ChainRulesCore))
+        Core.eval(m, :(using .SIRGrad, .ChainRulesCore))
         @eval m begin
             r(x) = x^2
             ChainRulesCore.rrule(::typeof(r), x) = (x^2, dy -> (NoTangent(), 1000x * dy))
@@ -726,19 +727,19 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
             g(x) = x^2
             coef(x) = 2x
             ChainRulesCore.rrule(::typeof(g), x) = (g(x), dy -> (NoTangent(), coef(x) * dy))
-            IRDiff.@import_chainrule g(::Float64)
+            SIRGrad.@import_chainrule g(::Float64)
             with_rule(x) = 3 * g(x)
             h(x) = x^2
             old(x) = h(x) + 0.0
             function plan(world)
-                p = IRDiff.get_or_compile_plan(old, Tuple{Float64},
-                    (ACT_CONST, ACT_ACTIVE), IRDiffConfig(); world = world)
-                tape = IRDiff._empty_tape(p.tape_type.type)
+                p = SIRGrad.get_or_compile_plan(old, Tuple{Float64},
+                    (ACT_CONST, ACT_ACTIVE), SIRGradConfig(); world = world)
+                tape = SIRGrad._empty_tape(p.tape_type.type)
                 y = p.fwds_mc.oc(tape, old, 2.0, nothing, nothing)
                 return y, p.rev_mc.oc(tape, 1.0, old, 2.0, nothing, nothing)[2]
             end
         end
-        for B in (AutoIRDiff, AutoIRDiffForward)
+        for B in (AutoSIRGrad, AutoSIRGradForward)
             @test [@invokelatest(m.slope(B, on)) for on in (false, true, false)] ==
                   [6.0, 3000.0, 6.0]
         end
@@ -843,40 +844,40 @@ _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
         src = copy(only(code_lowered(sin, Tuple{Float64})))
         for node in (Core.PhiCNode(Any[1]), Core.EnterNode(1))
             src.code = Any[node, Core.ReturnNode(nothing)]
-            @test IRDiff._code_references_env_slot(src)
-            @test IRDiff._inline_constant_captures!(copy(src), (1.0,)) === nothing
-            @test_throws ArgumentError IRDiff._static_conv(node)
-            @test_throws ArgumentError IRDiff._rewrite_codeinfo_for_inference(node)
+            @test SIRGrad._code_references_env_slot(src)
+            @test SIRGrad._inline_constant_captures!(copy(src), (1.0,)) === nothing
+            @test_throws ArgumentError SIRGrad._static_conv(node)
+            @test_throws ArgumentError SIRGrad._rewrite_codeinfo_for_inference(node)
         end
         src.code = Any[Core.GotoNode(2), Core.ReturnNode(nothing)]
-        @test !IRDiff._code_references_env_slot(src)
+        @test !SIRGrad._code_references_env_slot(src)
         # A forbidden call that is not in an `Expr`
-        @test_throws ArgumentError IRDiff._static_conv(Core.ReturnNode(prepare_gradient))
+        @test_throws ArgumentError SIRGrad._static_conv(Core.ReturnNode(prepare_gradient))
     end
 
     @testset "The extensions keep to their interface" begin
         used = Set{Symbol}()
-        for (dir, _, files) in walkdir(joinpath(pkgdir(IRDiff), "ext")), file in files
+        for (dir, _, files) in walkdir(joinpath(pkgdir(SIRGrad), "ext")), file in files
             code = read(joinpath(dir, file), String)
-            for m in eachmatch(r"IRDiff\.@?([\w!]+)", code)
+            for m in eachmatch(r"SIRGrad\.@?([\w!]+)", code)
                 push!(used, Symbol(m[1]))
             end
-            # `using IRDiff: a, b`, on several lines
-            for m in eachmatch(r"using IRDiff:((?:[^\n]*,\n)*[^\n]*)", code),
+            # `using SIRGrad: a, b`, on several lines
+            for m in eachmatch(r"using SIRGrad:((?:[^\n]*,\n)*[^\n]*)", code),
                 n in split(m[1], ',')
 
                 push!(used, Symbol(strip(n)))
             end
         end
-        is_module(n) = getfield(IRDiff, n) isa Module &&
-                       parentmodule(getfield(IRDiff, n)) !== IRDiff
-        @test all(n -> isdefined(IRDiff, n), IRDiff._EXTENSION_INTERFACE)
-        # The macro `@ignore_rules` and the types of other packages are not parts of IRDiff that may change
+        is_module(n) = getfield(SIRGrad, n) isa Module &&
+                       parentmodule(getfield(SIRGrad, n)) !== SIRGrad
+        @test all(n -> isdefined(SIRGrad, n), SIRGrad._EXTENSION_INTERFACE)
+        # The macro `@ignore_rules` and the types of other packages are not parts of SIRGrad that may change
         internal = filter(used) do n
-            !Base.isexported(IRDiff, n) && !Base.isexported(IRDiff, Symbol('@', n)) &&
-                !is_module(n) && Base.binding_module(IRDiff, n) === IRDiff
+            !Base.isexported(SIRGrad, n) && !Base.isexported(SIRGrad, Symbol('@', n)) &&
+                !is_module(n) && Base.binding_module(SIRGrad, n) === SIRGrad
         end
-        @test internal == Set(IRDiff._EXTENSION_INTERFACE)
+        @test internal == Set(SIRGrad._EXTENSION_INTERFACE)
     end
 
     @testset "Calls on a dictionary that are replaced by their argument" begin
@@ -1018,8 +1019,8 @@ end
 
 @testset "OpaqueClosure, stored-and-returned objects & forward globals" begin
     x0 = [3.0, 2.0]
-    R_nw = AutoIRDiff(chainrules_warn = false, boxes_warn = false)
-    F_nw = AutoIRDiffForward(chainrules_warn = false, boxes_warn = false)
+    R_nw = AutoSIRGrad(chainrules_warn = false, boxes_warn = false)
+    F_nw = AutoSIRGradForward(chainrules_warn = false, boxes_warn = false)
 
     @testset "OpaqueClosure" begin
         f_pair(x, oc) = oc(x[1], x[2])
@@ -1112,7 +1113,7 @@ end
         # Global write inside const & arg opaque refused in reverse, forward & batch
         f_gw_const(x) = (_CT_OC_GWRITE(x[1]); _CT_G_REF[] + x[2])
         f_gw_arg(x, oc) = (oc(x[1]); _CT_G_REF[] + x[2])
-        for b in (R_nw, F_nw, AutoIRDiffForward(; chunksize = 2))
+        for b in (R_nw, F_nw, AutoSIRGradForward(; chunksize = 2))
             @test_throws ArgumentError DI.gradient(f_gw_const, b, x0)
             @test_throws ArgumentError DI.gradient(
                 f_gw_arg, b, x0, DI.Constant(_CT_OC_GWRITE))
@@ -1136,7 +1137,7 @@ end
         end
 
         # clear_plan_cache! resets opaque registry cleanly
-        IRDiff.clear_plan_cache!()
+        SIRGrad.clear_plan_cache!()
         for b in (R_nw, F_nw)
             @test DI.gradient(x -> _CT_OC_SQ(x[1]) * x[2], b, x0) ≈ [12.0, 9.0]
             @test DI.gradient(f_arg, b, x0, DI.Constant(_CT_OC_SQ)) ≈ [12.0, 9.0]
@@ -1308,7 +1309,7 @@ end
     @testset "Globals in forward mode" begin
         f_g1(x) = (_ct_ecrit_g(x[1]); _CT_G_FWD[] + x[2])
         f_gbox(x) = (_ct_run_box(_CtFnBox(_ct_ecrit_g), x[1]); _CT_G_FWD[] + x[2])
-        for b in (R_nw, F_nw, AutoIRDiffForward(; chunksize = 2))
+        for b in (R_nw, F_nw, AutoSIRGradForward(; chunksize = 2))
             @test_throws ArgumentError DI.gradient(f_g1, b, x0)
             @test_throws ArgumentError DI.gradient(f_gbox, b, x0)
         end
@@ -1398,11 +1399,11 @@ end
     end
 
     @testset "Primitive Enum inactivity and non-primitive Enum subtypes" begin
-        @test IRDiff.is_inactive_type(_CtEnum)
-        @test !IRDiff.is_inactive_type(_CtActiveEnumStruct)
-        @test IRDiff.zero_tangent(_CT_A) === nothing
-        @test IRDiff.zero_tangent(_CtWithEnum(3.0, _CT_A)) === _CtWithEnum(0.0, _CT_A)
-        @test IRDiff.zero_tangent(_CtActiveEnumStruct(3.0)) === _CtActiveEnumStruct(0.0)
+        @test SIRGrad.is_inactive_type(_CtEnum)
+        @test !SIRGrad.is_inactive_type(_CtActiveEnumStruct)
+        @test SIRGrad.zero_tangent(_CT_A) === nothing
+        @test SIRGrad.zero_tangent(_CtWithEnum(3.0, _CT_A)) === _CtWithEnum(0.0, _CT_A)
+        @test SIRGrad.zero_tangent(_CtActiveEnumStruct(3.0)) === _CtActiveEnumStruct(0.0)
         @test DI.pushforward(
             w -> w.mode == _CT_A ? w.x^2 : w.x^3, F_nw, _CtWithEnum(3.0, _CT_A),
             (_CtWithEnum(1.0, _CT_A),)) == (6.0,)
@@ -1415,15 +1416,15 @@ end
         f_shared(x::Float64) = begin
             v = [x, 2x]
             a = [(v, v)]
-            IRDiff.zero_shadow!(a)
+            SIRGrad.zero_shadow!(a)
             return a[1][1][1]
         end
-        @test DI.derivative(f_shared, AutoIRDiffForward(; chunksize = 1), 3.0) == 0.0
+        @test DI.derivative(f_shared, AutoSIRGradForward(; chunksize = 1), 3.0) == 0.0
         @test DI.gradient(
-            x -> f_shared(x[1]) + x[2]^2, AutoIRDiffForward(; chunksize = 2),
+            x -> f_shared(x[1]) + x[2]^2, AutoSIRGradForward(; chunksize = 2),
             [3.0, 4.0]) == [0.0, 8.0]
         @test DI.gradient(
-            x -> IRDiff.zero_shadow!((x[1], x[2]))[1] + x[2]^2,
-            AutoIRDiffForward(; chunksize = 2), [3.0, 4.0]) == [0.0, 8.0]
+            x -> SIRGrad.zero_shadow!((x[1], x[2]))[1] + x[2]^2,
+            AutoSIRGradForward(; chunksize = 2), [3.0, 4.0]) == [0.0, 8.0]
     end
 end

@@ -98,7 +98,7 @@ end
 @inline _of_type(::Type{T}, d) where {T} = convert(T, d)
 @inline _of_type(::Type{T}, d::Complex) where {T<:Real} = convert(T, real(d))
 @noinline _throw_active_init(x) = throw(ArgumentError(
-    "IRDiff forward mode cannot differentiate a reduction whose `init`, a `$(typeof(x))`, depends on the \
+    "SIRGrad forward mode cannot differentiate a reduction whose `init`, a `$(typeof(x))`, depends on the \
     differentiated arguments. Add it to the result of the reduction instead."))
 
 const _NumArray = AbstractArray{<:Union{AbstractFloat,Complex{<:AbstractFloat}}}

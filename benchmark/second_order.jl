@@ -1,4 +1,4 @@
-# Second order: Hessian-vector products and Hessians, IRDiff vs Enzyme, Mooncake and ForwardDiff
+# Second order: Hessian-vector products and Hessians, SIRGrad vs Enzyme, Mooncake and ForwardDiff
 #     julia --project=benchmark benchmark/second_order.jl
 #
 # Every backend goes through DifferentiationInterface with a prepared object, and its result is checked against
@@ -8,7 +8,7 @@ using BenchmarkTools
 using Printf
 using Random
 using LinearAlgebra
-using IRDiff: AutoIRDiff, AutoIRDiffForward
+using SIRGrad: AutoSIRGrad, AutoSIRGradForward
 import DifferentiationInterface as DI
 import Enzyme, ForwardDiff, Mooncake
 
@@ -21,10 +21,10 @@ const ENZ_R = DI.AutoEnzyme(; mode = Enzyme.Reverse)
 const MOON_F = DI.AutoMooncakeForward(; config = nothing)
 const MOON_R = DI.AutoMooncake(; config = nothing)
 const BACKENDS = (
-    "IRDiff F/R" => DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff()),
+    "SIRGrad F/R" => DI.SecondOrder(AutoSIRGradForward(), AutoSIRGrad()),
     "Enzyme F/R" => DI.SecondOrder(ENZ_F, ENZ_R),
     "Mooncake F/R" => DI.SecondOrder(MOON_F, MOON_R),
-    "FwdDiff/IRDiff" => DI.SecondOrder(DI.AutoForwardDiff(), AutoIRDiff()),
+    "FwdDiff/SIRGrad" => DI.SecondOrder(DI.AutoForwardDiff(), AutoSIRGrad()),
     "FwdDiff/Mooncake" => DI.SecondOrder(DI.AutoForwardDiff(), MOON_R),
     "FwdDiff/FwdDiff" => DI.SecondOrder(DI.AutoForwardDiff(), DI.AutoForwardDiff())
 )
@@ -131,7 +131,7 @@ for (name, f, n) in (("stencil", stencil_loss, 1024), ("early exit", early_exit_
         dirs = ntuple(i -> cos.(i .* eachindex(x)), width)
         # Compare all lanes to directional differences of the reverse gradient.
         h = 1e-5
-        grad(y) = DI.gradient(f, AutoIRDiff(), y)
+        grad(y) = DI.gradient(f, AutoSIRGrad(), y)
         ref = stack(v -> (grad(x + h * v) - grad(x - h * v)) / (2h), dirs)
         compare("$name, HVP ×$width, N=$n",
             backend -> begin

@@ -4,9 +4,9 @@
  Apart from the extension of the kernels, which needs KernelInterface: this one is loaded with any version of KernelAbstractions,
  and so with the older versions of GPUArrays.
 =============================================================================#
-module IRDiffScatterExt
+module SIRGradScatterExt
 
-import IRDiff
+import SIRGrad
 import KernelAbstractions as KA
 import Adapt, Atomix
 using KernelAbstractions: @kernel, @index, @Const
@@ -15,11 +15,11 @@ using GPUArraysCore: AbstractGPUArray
 const _Real = Union{Float32,Float64}
 
 # The numbers that every back end adds atomically. A complex number is added as two real numbers.
-function IRDiff.has_scatter(::AbstractGPUArray{<:_Real}, dy)
-    IRDiff.is_gpu_array(dy) &&
+function SIRGrad.has_scatter(::AbstractGPUArray{<:_Real}, dy)
+    SIRGrad.is_gpu_array(dy) &&
         eltype(dy) <: Real
 end
-IRDiff.has_scatter(::AbstractGPUArray{<:Complex{<:_Real}}, dy) = IRDiff.is_gpu_array(dy)
+SIRGrad.has_scatter(::AbstractGPUArray{<:Complex{<:_Real}}, dy) = SIRGrad.is_gpu_array(dy)
 
 @kernel function _scatter!(dx, @Const(dy), dims, idx)
     k = @index(Global, Linear)
@@ -51,7 +51,7 @@ _positions(::Colon, axis) = axis
 _positions(i::AbstractArray, axis) = vec(i)
 _positions(i::AbstractRange, axis) = i
 
-function IRDiff.scatter!(dx::AbstractGPUArray, dy, idx::Tuple)
+function SIRGrad.scatter!(dx::AbstractGPUArray, dy, idx::Tuple)
     # `x[idx]` with one index reads a matrix as a vector
     to = length(idx) == 1 ? vec(dx) : dx
     inds = map(_positions, idx, axes(to))

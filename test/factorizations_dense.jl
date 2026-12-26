@@ -2,7 +2,7 @@
 module FactorizationsDenseTests
 include("helpers/solve.jl")
 
-# `cholesky` of a dense real matrix: IRDiff's own rules in every mode, without ChainRules, and code without dynamic call
+# `cholesky` of a dense real matrix: SIRGrad's own rules in every mode, without ChainRules, and code without dynamic call
 const NC = 3
 spd(x) = (A = reshape(x, NC, NC); A * A' + NC * I)
 const CHOLESKY = [
@@ -16,15 +16,15 @@ const CHOLESKY = [
 
 @testset "Native dense factorizations: Cholesky" begin
     x = [0.9, -0.3, 0.4, 0.2, 1.1, -0.5, 0.6, 0.1, 0.8]
-    own = AutoIRDiff(chainrules_fallback = false)
+    own = AutoSIRGrad(chainrules_fallback = false)
     @testset "$name" for (name, f) in CHOLESKY
         ref = Float64.(fd_gradient(f, big.(x)))
-        for b in (R, own, F, AutoIRDiffForward(chunksize = 2))
+        for b in (R, own, F, AutoSIRGradForward(chunksize = 2))
             @test DI.gradient(f, b, x)≈ref rtol=1e-8
         end
-        p = IRDiff.prepare_gradient(f, x)
-        @test isempty(IRDiff.strict_report(p.plan.fwds_mc.oc))
-        @test isempty(IRDiff.strict_report(p.plan.rev_mc.oc))
+        p = SIRGrad.prepare_gradient(f, x)
+        @test isempty(SIRGrad.strict_report(p.plan.fwds_mc.oc))
+        @test isempty(SIRGrad.strict_report(p.plan.rev_mc.oc))
         # The second order of `sum(abs2, ::LowerTriangular)` goes through a rule of ChainRules that fails
         name == "L" && continue
         @test DI.hessian(f, FR, x)≈Float64.(fd_hessian(f, big.(x))) rtol=1e-6
@@ -35,7 +35,7 @@ end
 # in the pullback therefore changes the answer.
 const LU_INPUT = [0.1 2.0 0.4; 0.2 0.3 3.0; 4.0 0.6 0.7]
 @testset "Native dense factorizations: LU, inv, logdet" begin
-    own = AutoIRDiff(chainrules_fallback = false)
+    own = AutoSIRGrad(chainrules_fallback = false)
     for (m, n) in ((3, 3), (3, 2), (2, 3))
         x = vec(LU_INPUT[1:m, 1:n])
         unpack = y -> reshape(y, m, n)
@@ -56,12 +56,12 @@ const LU_INPUT = [0.1 2.0 0.4; 0.2 0.3 3.0; 4.0 0.6 0.7]
         @testset "$name $m x $n" for (name, loss) in cases
             f = loss ∘ unpack
             ref = Float64.(fd_gradient(f, big.(x)))
-            for b in (R, own, F, AutoIRDiffForward(chunksize = 2))
+            for b in (R, own, F, AutoSIRGradForward(chunksize = 2))
                 @test DI.gradient(f, b, x)≈ref rtol=1e-8
             end
-            p = IRDiff.prepare_gradient(f, x)
-            @test isempty(IRDiff.strict_report(p.plan.fwds_mc.oc))
-            @test isempty(IRDiff.strict_report(p.plan.rev_mc.oc))
+            p = SIRGrad.prepare_gradient(f, x)
+            @test isempty(SIRGrad.strict_report(p.plan.fwds_mc.oc))
+            @test isempty(SIRGrad.strict_report(p.plan.rev_mc.oc))
             @test DI.hessian(f, FR, x)≈Float64.(fd_hessian(f, big.(x))) rtol=1e-6
         end
     end

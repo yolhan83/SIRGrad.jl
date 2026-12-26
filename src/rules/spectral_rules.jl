@@ -172,7 +172,7 @@ end
 function _matrix_sqrt(A::_RealSymmetric)
     Y = sqrt(A)
     eltype(Y) <: Real ||
-        throw(DomainError(A, "IRDiff requires a real symmetric square root"))
+        throw(DomainError(A, "SIRGrad requires a real symmetric square root"))
     T = eltype(A)
     return A isa Symmetric ? Y::Symmetric{T,Matrix{T}} : Y::Hermitian{T,Matrix{T}}
 end

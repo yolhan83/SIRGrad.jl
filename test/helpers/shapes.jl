@@ -1,9 +1,9 @@
 # Shared setup for program-shape matrix tests (every shape × mode × number type).
-using IRDiff, LinearAlgebra, Test
+using SIRGrad, LinearAlgebra, Test
 import DifferentiationInterface as DI
 using DifferentiationInterface: SecondOrder
 
-const R, F = AutoIRDiff(), AutoIRDiffForward()
+const R, F = AutoSIRGrad(), AutoSIRGradForward()
 const FIRST = ["reverse" => R, "forward" => F]
 const SECOND = ["forward over reverse" => SecondOrder(F, R),
     "reverse over forward" => SecondOrder(R, F),

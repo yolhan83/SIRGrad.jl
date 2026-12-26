@@ -59,24 +59,24 @@ function _is_immutable_array_call(f::FuncRef, argtypes::TypeRef)::Bool
 end
 
 """
-    resolve_call_rule(f, argtypes, config::IRDiffConfig)::Symbol
+    resolve_call_rule(f, argtypes, config::SIRGradConfig)::Symbol
 
 Select the AD rule strategy for calling `f` with `argtypes` in strict priority:
 1. `:inactive`
-2. `:rule`, those of IRDiff (`rules/rule_system.jl`)
+2. `:rule`, those of SIRGrad (`rules/rule_system.jl`)
 3. `:primitive`
 4. `:enzyme`
 5. `:chainrule`
 6. `:recurse`
 
 Exceptions to this order:
-- a rule named with [`@import_chainrule`](@ref) comes before those of IRDiff for functions of packages, and before those of
+- a rule named with [`@import_chainrule`](@ref) comes before those of SIRGrad for functions of packages, and before those of
   `EnzymeRules`;
 - [`@ignore_rules`](@ref) skips the rules of other packages, not the primitives;
 - calls on immutable arrays and on dual numbers of another package only take an imported or an `EnzymeRules` rule.
 """
 function resolve_call_rule(
-        f::FuncRef, argtypes::TypeRef, config::IRDiffConfig)::Symbol
+        f::FuncRef, argtypes::TypeRef, config::SIRGradConfig)::Symbol
     is_enzyme_inactive(f, argtypes) && return :inactive
     if has_rule(f, argtypes)
         return !_is_supported_gpu_op(f) && is_imported_chainrule(f, argtypes) ? :chainrule :

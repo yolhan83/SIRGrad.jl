@@ -3,7 +3,7 @@
 
  The format of ChainRules has no place for a modified argument. Packages write such rules all the same (`bias_act!` of
  NNlib, `tensorcontract!` of TensorOperations): they are right for `y = f!(x)` when the code only uses `y`, as if `x` had
- been given away. In reverse mode, IRDiff keeps such a rule for the calls where this holds, and differentiates the code
+ been given away. In reverse mode, SIRGrad keeps such a rule for the calls where this holds, and differentiates the code
  of the function for the others. In forward mode, the rule runs once for each direction, and the arguments get their
  first values back in between (`chainrule_forward_restored`).
 =============================================================================#
@@ -11,7 +11,7 @@
 # Positions of the arguments that a function is proven to write into, 0 for the function itself: by its code, or by the
 # functions of LAPACK and BLAS that it calls. What another foreign library does is unknown.
 function _modified_arguments(
-        f::FuncRef, argtypes::TypeRef, config::IRDiffConfig, world::UInt)::Vector{Int}
+        f::FuncRef, argtypes::TypeRef, config::SIRGradConfig, world::UInt)::Vector{Int}
     types = _type_list(argtypes.type)
     F = TypeRef(Core.Typeof(f.f))
     _is_memory_arg(F) || any(_is_memory_arg, types) || return Int[]
@@ -25,9 +25,9 @@ function _modified_arguments(
 end
 
 # Same for a call that takes a rule of ChainRules in reverse mode. ChainRules.jl itself only has such rules for `rand!`,
-# `randn!` and `randexp!`, which IRDiff replaces before (`_random_fill!`), and for arrays without derivative.
+# `randn!` and `randexp!`, which SIRGrad replaces before (`_random_fill!`), and for arrays without derivative.
 function _modified_by_rule(
-        f::FuncRef, argtypes::TypeRef, config::IRDiffConfig, world::UInt)::Vector{Int}
+        f::FuncRef, argtypes::TypeRef, config::SIRGradConfig, world::UInt)::Vector{Int}
     is_imported_chainrule(f, argtypes) ||
         has_chainrule(f, argtypes, config; user_only = true) || return Int[]
     return _modified_arguments(f, argtypes, config, world)
@@ -39,7 +39,7 @@ function _call_signature(f::FuncRef, argtypes::TypeRef)
 end
 
 # The configuration in which the calls of `f` with these arguments do not take their rule
-function _without_rule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig)
+function _without_rule(f::FuncRef, argtypes::TypeRef, config::SIRGradConfig)
     config.chainrules_warn && _warn_rule(f, argtypes, config.forward, false)
     return _derived_config(config;
         ignored_rules = TypeRef(Union{
@@ -48,7 +48,7 @@ end
 
 # The function differentiated belongs to nobody that could give its arguments away
 function _without_own_rule(
-        f::FuncRef, argtypes::TypeRef, config::IRDiffConfig, world::UInt)::IRDiffConfig
+        f::FuncRef, argtypes::TypeRef, config::SIRGradConfig, world::UInt)::SIRGradConfig
     (f.f === nothing || f.f isa Core.Builtin) && return config
     resolve_call_rule(f, argtypes, config) === :chainrule || return config
     isempty(_modified_by_rule(f, argtypes, config, world)) && return config
@@ -57,11 +57,11 @@ end
 
 # The configuration in which the rules that the calls of `sci` cannot take are ignored
 function _without_unsafe_rules(sci::StructuredIRCode, arg_types::TypeList,
-        ssa_types::TypeMap, config::IRDiffConfig, world::UInt)::IRDiffConfig
+        ssa_types::TypeMap, config::SIRGradConfig, world::UInt)::SIRGradConfig
     return _without_unsafe_rules(sci.entry, sci.entry, arg_types, ssa_types, config, world)
 end
 function _without_unsafe_rules(block::Block, entry::Block, arg_types::TypeList,
-        ssa_types::TypeMap, config::IRDiffConfig, world::UInt)::IRDiffConfig
+        ssa_types::TypeMap, config::SIRGradConfig, world::UInt)::SIRGradConfig
     for (at, inst) in enumerate(instructions(block))
         stmt = _statement(inst)
         if stmt isa ControlFlowOp
@@ -111,10 +111,10 @@ function _count_fills(block::Block, before::Int, key::IRKey, entry::Block)::Int
 end
 
 # Whether `a`, used by the statement `at` of the block, is a new object, made in this block, that nothing else uses. It may
-# have been filled before: IRDiff saves what the call overwrites.
+# have been filled before: SIRGrad saves what the call overwrites.
 function _is_given_away(
         block::Block, at::Int, entry::Block, a::Operand, arg_types::TypeList,
-        ssa_types::TypeMap, config::IRDiffConfig, world::UInt)::Bool
+        ssa_types::TypeMap, config::SIRGradConfig, world::UInt)::Bool
     _is_memory_arg(_orig_type(a, arg_types, ssa_types)) || return true
     key = _ir_key(a)
     key !== nothing && _is_ssa_key(key) || return false
@@ -140,7 +140,7 @@ function _is_given_away(
     (_is_dict_read(fn) || fn.f === convert ||
      fn.f === getindex && !isempty(types) &&
                           _is_memory_arg(TypeRef(_eltype(types[1].type)))) && return false
-    # The rules of IRDiff return new arrays
+    # The rules of SIRGrad return new arrays
     resolve_call_rule(fn, argtypes, config) === :primitive && return true
     callees = _called_values(fn, callee, args)
     returned = _call_params(_call_signature(fn, argtypes), config, world).returned

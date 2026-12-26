@@ -5,24 +5,25 @@
  made here for each number that it holds, and the gradient is an object of the same type, as in reverse mode.
 =============================================================================#
 
-struct IRDiffObjectGradientPrep{SIG,P} <: DI.GradientPrep{SIG}
+struct SIRGradObjectGradientPrep{SIG,P} <: DI.GradientPrep{SIG}
     _sig::Val{SIG}
     pushforward_prep::P
 end
 
 const _PlainArgument = Union{Number,AbstractArray{<:Number}}
 
-function DI.prepare_gradient_nokwarg(strict::Val, f::F, backend::IRDiff.AutoIRDiffForward,
+function DI.prepare_gradient_nokwarg(
+        strict::Val, f::F, backend::SIRGrad.AutoSIRGradForward,
         x, contexts::Vararg{DI.Context,C}) where {F,C}
-    IRDiff._check_input(x)
+    SIRGrad._check_input(x)
     x isa _PlainArgument &&
         return invoke(DI.prepare_gradient_nokwarg,
-            Tuple{Val,F,IRDiff.ADTypes.AbstractADType,typeof(x),Vararg{DI.Context,C}},
+            Tuple{Val,F,SIRGrad.ADTypes.AbstractADType,typeof(x),Vararg{DI.Context,C}},
             strict, f, backend, x, contexts...)
     sig = DI.signature(f, backend, x, contexts...; strict)
     direction = _object_direction(x, 1)
     p = DI.prepare_pushforward_nokwarg(strict, f, backend, x, (direction,), contexts...)
-    return IRDiffObjectGradientPrep(sig, p)
+    return SIRGradObjectGradientPrep(sig, p)
 end
 
 """
@@ -35,14 +36,14 @@ _map_numbers(f::F, x::AbstractFloat) where {F} = f(x)
 _map_numbers(f::F, x::Complex{<:AbstractFloat}) where {F} = Complex(f(real(x)), f(imag(x)))
 _map_numbers(f::F, x::Union{Tuple,NamedTuple}) where {F} = map(a -> _map_numbers(f, a), x)
 function _map_numbers(f::F, x::AbstractArray) where {F}
-    IRDiff._is_fwd_inactive(typeof(x)) && return x
+    SIRGrad._is_fwd_inactive(typeof(x)) && return x
     y = map(a -> _map_numbers(f, a), x)
     return y isa typeof(x) ? y : convert(typeof(x), y)
 end
 function _map_numbers(f::F, x::T) where {F,T}
-    IRDiff._is_fwd_inactive(T) && return x
+    SIRGrad._is_fwd_inactive(T) && return x
     fields = ntuple(i -> _map_numbers(f, getfield(x, i)), Val(fieldcount(T)))
-    return IRDiff._new_from_components(x, fields)
+    return SIRGrad._new_from_components(x, fields)
 end
 
 # The direction of the number `k`
@@ -58,16 +59,16 @@ end
 
 # The form that the reverse mode gives: `nothing` for a part without derivative, and then a `NamedTuple` for a struct
 function _as_gradient(dx::T) where {T}
-    IRDiff._is_fwd_inactive(T) && return nothing
-    IRDiff.cotangent_type(T) === T && return dx
+    SIRGrad._is_fwd_inactive(T) && return nothing
+    SIRGrad.cotangent_type(T) === T && return dx
     dx isa Union{Tuple,NamedTuple} && return map(_as_gradient, dx)
     dx isa AbstractArray && return dx
     return NamedTuple{fieldnames(T)}(ntuple(
         i -> _as_gradient(getfield(dx, i)), Val(fieldcount(T))))
 end
 
-function DI.value_and_gradient(f::F, prep::IRDiffObjectGradientPrep,
-        backend::IRDiff.AutoIRDiffForward, x, contexts::Vararg{DI.Context,C}) where {F,C}
+function DI.value_and_gradient(f::F, prep::SIRGradObjectGradientPrep,
+        backend::SIRGrad.AutoSIRGradForward, x, contexts::Vararg{DI.Context,C}) where {F,C}
     DI.check_prep(f, prep, backend, x, contexts...)
     n = _count_numbers(x)
     n == 0 && return (f(x, _unwrap_contexts(contexts...)...), nothing)
@@ -84,7 +85,7 @@ function DI.value_and_gradient(f::F, prep::IRDiffObjectGradientPrep,
     return (y, _as_gradient(_map_numbers(a -> convert(typeof(a), slopes[k[] += 1]), x)))
 end
 function DI.gradient(
-        f::F, prep::IRDiffObjectGradientPrep, backend::IRDiff.AutoIRDiffForward,
+        f::F, prep::SIRGradObjectGradientPrep, backend::SIRGrad.AutoSIRGradForward,
         x, contexts::Vararg{DI.Context,C}) where {F,C}
     return DI.value_and_gradient(f, prep, backend, x, contexts...)[2]
 end
@@ -103,12 +104,12 @@ function _store_object!(grad::Union{Tuple,NamedTuple}, dx::Union{Tuple,NamedTupl
     map(
         _store_object!, grad, dx)
 end
-function DI.value_and_gradient!(f::F, grad, prep::IRDiffObjectGradientPrep,
-        backend::IRDiff.AutoIRDiffForward, x, contexts::Vararg{DI.Context,C}) where {F,C}
+function DI.value_and_gradient!(f::F, grad, prep::SIRGradObjectGradientPrep,
+        backend::SIRGrad.AutoSIRGradForward, x, contexts::Vararg{DI.Context,C}) where {F,C}
     y, dx = DI.value_and_gradient(f, prep, backend, x, contexts...)
     return (y, _store_object!(grad, dx))
 end
-function DI.gradient!(f::F, grad, prep::IRDiffObjectGradientPrep,
-        backend::IRDiff.AutoIRDiffForward, x, contexts::Vararg{DI.Context,C}) where {F,C}
+function DI.gradient!(f::F, grad, prep::SIRGradObjectGradientPrep,
+        backend::SIRGrad.AutoSIRGradForward, x, contexts::Vararg{DI.Context,C}) where {F,C}
     return DI.value_and_gradient!(f, grad, prep, backend, x, contexts...)[2]
 end

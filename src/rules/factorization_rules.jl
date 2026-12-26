@@ -88,7 +88,7 @@ end
 # leaves the other triangle of `factors` as it was in `A`: its derivative is that of `A`, which a direct read of
 # `F.factors` sees
 _cholesky(A::StridedMatrix) = cholesky(A)
-# `F.U`, `F.L`: a read of `factors` in a triangular wrapper, which IRDiff differentiates. The rule of ChainRules gives a
+# `F.U`, `F.L`: a read of `factors` in a triangular wrapper, which SIRGrad differentiates. The rule of ChainRules gives a
 # `Tangent` of an abstract type, which makes the generated code dynamic
 @ignore_rules getproperty(::_RealCholesky, ::Symbol)
 

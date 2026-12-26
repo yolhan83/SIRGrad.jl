@@ -1,11 +1,11 @@
 # `BigFloat` differentiation, `setprecision`, and broadcast conversions.
 module BigFloatTests
 
-using IRDiff, LinearAlgebra, Test
+using SIRGrad, LinearAlgebra, Test
 import DifferentiationInterface as DI
 using DifferentiationInterface: SecondOrder
 
-const R, F = AutoIRDiff(), AutoIRDiffForward()
+const R, F = AutoSIRGrad(), AutoSIRGradForward()
 
 const NUMBERS = [
     "elementary" => x -> sinpi(x) * cot(x) + exp(x) / x^3 + atan(x, 2) * hypot(x, 1) +
@@ -76,11 +76,11 @@ end
     g = [cos(1.0) + sin(1.0), 2cos(2.0) + sin(2.0)]
     for f in (
         x -> Float64(sum(sin.(big.(x)) .* x)), x -> Float64(sum(sin.(BigFloat.(x)) .* x)))
-        @test DI.gradient(f, AutoIRDiff(), x) ≈ g
-        @test DI.gradient(f, AutoIRDiffForward(), x) ≈ g
+        @test DI.gradient(f, AutoSIRGrad(), x) ≈ g
+        @test DI.gradient(f, AutoSIRGradForward(), x) ≈ g
     end
     h = x -> sum(sin.(big.(x)) .* x)
-    @test DI.gradient(h, AutoIRDiff(), big.(x)) ≈
+    @test DI.gradient(h, AutoSIRGrad(), big.(x)) ≈
           [cos(big(1.0)) + sin(big(1.0)), 2cos(big(2.0)) + sin(big(2.0))]
 end
 

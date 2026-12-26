@@ -90,7 +90,7 @@ end
     return (y, TangentBatch(ntuple(b -> _acquire_shadow!(_lane(dxs[1], b), xs[2]), Val(B))))
 end
 
-# Stack & Tape operations (SecondOrder: AutoIRDiffForward over AutoIRDiff!)
+# Stack & Tape operations (SecondOrder: AutoSIRGradForward over AutoSIRGrad!)
 for read in (get_stack, _return_shadow)
     @eval @inline function forward_rule(
             ::Val{B}, ::typeof($read), xs::Tuple{Tape,Val}, dxs::Tuple) where {B}
@@ -364,7 +364,7 @@ end
     d, v, key = xs
     dd, dv, dkey = dxs
     dkey === nothing ||
-        throw(ArgumentError("IRDiff forward mode cannot differentiate the keys of a `Dict`"))
+        throw(ArgumentError("SIRGrad forward mode cannot differentiate the keys of a `Dict`"))
     if dd === nothing
         dv === nothing || _throw_const_write()
         _dict_set!(d, v, key)

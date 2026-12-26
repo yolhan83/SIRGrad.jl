@@ -1,7 +1,7 @@
 # Loop bounds, array-entry loops, constant-divisor loops, and complex-number derivatives.
 module LoopsAndComplexTests
 using Test
-using IRDiff
+using SIRGrad
 using LinearAlgebra
 using JLArrays
 using FiniteDifferences
@@ -12,8 +12,8 @@ import DifferentiationInterface as DI
 
 const _AUDIT_FDM = central_fdm(5, 1)
 # These tests check rules of ChainRules on purpose: no warning for them
-const _AUDIT_R = AutoIRDiff(chainrules_warn = false)
-const _AUDIT_F = AutoIRDiffForward(chainrules_warn = false)
+const _AUDIT_R = AutoSIRGrad(chainrules_warn = false)
+const _AUDIT_F = AutoSIRGradForward(chainrules_warn = false)
 
 # The numerator of a division by a constant is not recorded on the tape: the rule must not read it
 @testset "Division by a constant in a loop" begin
@@ -29,12 +29,12 @@ const _AUDIT_F = AutoIRDiffForward(chainrules_warn = false)
     s)
     x = [0.3, 0.7, -0.2]
     for f in (over, under)
-        @test DI.gradient(x -> f(x, 4), AutoIRDiff(), x) ≈ [0.25, 0.75, 0.5]
+        @test DI.gradient(x -> f(x, 4), AutoSIRGrad(), x) ≈ [0.25, 0.75, 0.5]
         z = complex.(x, 1.0)
-        @test DI.gradient(z -> real(f(z, 4.0 + 0im)), AutoIRDiff(), z) ≈ [0.25, 0.75, 0.5]
-        # ForwardDiff over the reverse mode of IRDiff
+        @test DI.gradient(z -> real(f(z, 4.0 + 0im)), AutoSIRGrad(), z) ≈ [0.25, 0.75, 0.5]
+        # ForwardDiff over the reverse mode of SIRGrad
         H = DI.hessian(
-            x -> f(x, 4)^2, DI.SecondOrder(DI.AutoForwardDiff(), AutoIRDiff()), x)
+            x -> f(x, 4)^2, DI.SecondOrder(DI.AutoForwardDiff(), AutoSIRGrad()), x)
         g = [0.25, 0.75, 0.5]
         @test H ≈ 2 .* g .* g'
     end
@@ -78,17 +78,17 @@ end
         down, nested, carried)
     for f in fs
         g = ForwardDiff.gradient(f, x)
-        @test DI.gradient(f, AutoIRDiff(), x) ≈ g
-        @test DI.gradient(f, AutoIRDiff(checkpointing = Revolve(2)), x) ≈ g
-        @test DI.hessian(f, AutoIRDiff(), x) ≈ ForwardDiff.hessian(f, x)
-        @test DI.gradient(f, AutoIRDiff(), view([x; x], 1:7)) ≈ g
+        @test DI.gradient(f, AutoSIRGrad(), x) ≈ g
+        @test DI.gradient(f, AutoSIRGrad(checkpointing = Revolve(2)), x) ≈ g
+        @test DI.hessian(f, AutoSIRGrad(), x) ≈ ForwardDiff.hessian(f, x)
+        @test DI.gradient(f, AutoSIRGrad(), view([x; x], 1:7)) ≈ g
     end
     # The vector loses entries after the loop
     for shrink! in (x -> resize!(x, 1), empty!, pop!, popfirst!)
-        @test DI.gradient(x -> (s = down(x); shrink!(x); s), AutoIRDiff(), copy(x)) ≈
+        @test DI.gradient(x -> (s = down(x); shrink!(x); s), AutoSIRGrad(), copy(x)) ≈
               ForwardDiff.gradient(down, x)
     end
-    @test_throws BoundsError DI.gradient(x -> up(x, 0, 1), AutoIRDiff(), x)
+    @test_throws BoundsError DI.gradient(x -> up(x, 0, 1), AutoSIRGrad(), x)
 end
 
 # `for v in x` over an array becomes a loop on the indices (`src/compiler/array_loops.jl`), unless the body may change the size
@@ -216,25 +216,25 @@ end
         again, two, ahead, first_written, grows, shrinks,
         shrinks_in_call, numbered, paired, weights, nested_arrays, reduced)
         g = ForwardDiff.gradient(f, x)
-        @test DI.gradient(f, AutoIRDiff(), x) ≈ g
-        @test DI.gradient(f, AutoIRDiff(checkpointing = Revolve(2)), x) ≈ g
-        @test DI.hessian(f, AutoIRDiff(), x) ≈ ForwardDiff.hessian(f, x)
+        @test DI.gradient(f, AutoSIRGrad(), x) ≈ g
+        @test DI.gradient(f, AutoSIRGrad(checkpointing = Revolve(2)), x) ≈ g
+        @test DI.hessian(f, AutoSIRGrad(), x) ≈ ForwardDiff.hessian(f, x)
     end
     for f in (simple, branch, kept, squares, two)
         g = ForwardDiff.gradient(f, x)
-        @test DI.gradient(f, AutoIRDiff(), reshape(x, 2, 3)) ≈ reshape(g, 2, 3)
-        @test DI.gradient(f, AutoIRDiff(), reshape(x, 1, 2, 3)) ≈ reshape(g, 1, 2, 3)
-        @test DI.gradient(f, AutoIRDiff(), view([x; x], 1:6)) ≈ g
-        @test DI.gradient(f, AutoIRDiff(), Float32.(x))≈g rtol=1e-4
-        @test DI.gradient(f, AutoIRDiff(), big.(x)) ≈ g
-        @test DI.gradient(f, AutoIRDiff(), x[1:1]) ≈ ForwardDiff.gradient(f, x[1:1])
+        @test DI.gradient(f, AutoSIRGrad(), reshape(x, 2, 3)) ≈ reshape(g, 2, 3)
+        @test DI.gradient(f, AutoSIRGrad(), reshape(x, 1, 2, 3)) ≈ reshape(g, 1, 2, 3)
+        @test DI.gradient(f, AutoSIRGrad(), view([x; x], 1:6)) ≈ g
+        @test DI.gradient(f, AutoSIRGrad(), Float32.(x))≈g rtol=1e-4
+        @test DI.gradient(f, AutoSIRGrad(), big.(x)) ≈ g
+        @test DI.gradient(f, AutoSIRGrad(), x[1:1]) ≈ ForwardDiff.gradient(f, x[1:1])
     end
-    @test DI.gradient(simple, AutoIRDiff(), Float64[]) == Float64[]
+    @test DI.gradient(simple, AutoSIRGrad(), Float64[]) == Float64[]
     z = [1.0 + 2im, 0.5im]
-    @test DI.gradient(z -> abs2(simple(z)), AutoIRDiff(), z) ≈
+    @test DI.gradient(z -> abs2(simple(z)), AutoSIRGrad(), z) ≈
           2 .* simple(z) .* conj.(3 .* z .^ 2)
     # One record per iteration at most, as with the indices
-    slots(f) = length(IRDiff.prepare_gradient(f, x).plan.tape_layout.slots)
+    slots(f) = length(SIRGrad.prepare_gradient(f, x).plan.tape_layout.slots)
     @test slots(simple) < slots(shrinks)
     by_index(x) = (s = zero(eltype(x));
     for i in eachindex(x)
@@ -249,7 +249,7 @@ end
     z = [1.0 + 2im, 0.2 + 0.5im, -0.3 + 0.1im]
     dz = [0.3 - 0.2im, 1.0 + 0.1im, -0.5 + 0.7im]
     dz2 = [1.0im, 0.4 + 0im, 0.2 - 0.3im]
-    R, F = AutoIRDiff(), AutoIRDiffForward()
+    R, F = AutoSIRGrad(), AutoSIRGradForward()
     inner(a, b) = sum(real.(conj.(a) .* b))
     function check(f, x, dx, dx2)
         loss(y) = real(y) + 2 * imag(y) + abs2(y)
@@ -304,7 +304,7 @@ end
             x -> abs2(sum(map(t -> complex(t, 1.0)^3, x))), loop_cubes)
             H = ForwardDiff.hessian(f, x)
             for (outer, backend) in ((F, R), (F, F), (DI.AutoForwardDiff(), R),
-                (AutoIRDiffForward(chunksize = 1), R))
+                (AutoSIRGradForward(chunksize = 1), R))
                 @test DI.hessian(f, DI.SecondOrder(outer, backend), x) ≈ H
             end
         end

@@ -1,9 +1,9 @@
 # Shared setup for container storage & element-type matrix tests.
-using IRDiff, LinearAlgebra, Test, FiniteDifferences, ForwardDiff, JLArrays
+using SIRGrad, LinearAlgebra, Test, FiniteDifferences, ForwardDiff, JLArrays
 import DifferentiationInterface as DI
 import Random
 
-const R, F = AutoIRDiff(), AutoIRDiffForward()
+const R, F = AutoSIRGrad(), AutoSIRGradForward()
 const FR, RF = DI.SecondOrder(F, R), DI.SecondOrder(R, F)
 const FDM = central_fdm(5, 1)
 

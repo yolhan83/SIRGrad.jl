@@ -12,7 +12,7 @@ function _is_fwd_rewritable_dict(
 end
 
 function _rewrite_forward_calls!(
-        sci::StructuredIRCode, arg_types::TypeList, config::IRDiffConfig)
+        sci::StructuredIRCode, arg_types::TypeList, config::SIRGradConfig)
     config.overlay === nothing || _take_memory!(sci, arg_types)
     verify = config.verify_ir
     _rewrite_splats!(sci, arg_types)
@@ -25,7 +25,7 @@ function _rewrite_forward_calls!(
 end
 
 function _rewrite_forward_block!(
-        block::Block, arg_types::TypeList, ssa_types::TypeMap, config::IRDiffConfig)
+        block::Block, arg_types::TypeList, ssa_types::TypeMap, config::SIRGradConfig)
     for inst in collect(instructions(block))
         stmt = _statement(inst)
         if stmt isa ControlFlowOp

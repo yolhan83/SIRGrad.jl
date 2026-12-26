@@ -1,4 +1,4 @@
-# The kernels of KernelInterface and KernelAbstractions (`ext/IRDiffKernelInterfaceExt.jl`, `ext/IRDiffKernelAbstractionsExt.jl`).
+# The kernels of KernelInterface and KernelAbstractions (`ext/SIRGradKernelInterfaceExt.jl`, `ext/SIRGradKernelAbstractionsExt.jl`).
 #
 #     julia --project=test/kernels test/kernels/runtests.jl
 #
@@ -7,7 +7,7 @@
 # the same tools as for a GPU, and run by POCL on the processor. The references are finite differences of the kernels themselves.
 module KernelTests
 
-using IRDiff, Test
+using SIRGrad, Test
 import Adapt, Aqua, Atomix, JET
 import DifferentiationInterface as DI
 using JLArrays: JLArray
@@ -16,8 +16,8 @@ using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, @private,
                           @synchronize, @atomic, @ndrange, @groupsize
 import KernelInterface as KI
 
-const FWD = AutoIRDiffForward()
-const REV = AutoIRDiff()
+const FWD = AutoSIRGradForward()
+const REV = AutoSIRGrad()
 const N = 12
 const X = [0.3 + 0.1i + 0.01i^2 for i in 1:N]
 const ARRAYS = (Array, JLArray)
@@ -62,8 +62,8 @@ end
     # Before, the kernels of KernelAbstractions did not go through KernelInterface: these tests would show nothing
     @test pkgversion(KernelAbstractions) >= v"0.10.9"
     @test KI.get_backend(JLArray(X)) isa KI.Backend
-    for ext in (:IRDiffKernelInterfaceExt, :IRDiffKernelAbstractionsExt)
-        @test Base.get_extension(IRDiff, ext) !== nothing
+    for ext in (:SIRGradKernelInterfaceExt, :SIRGradKernelAbstractionsExt)
+        @test Base.get_extension(SIRGrad, ext) !== nothing
     end
 end
 
@@ -433,7 +433,7 @@ end
 # The rule of `x[idx]` launches a kernel. `test/contracts.jl` checks it with the older versions of these packages.
 @testset "Reads of an array with repeated indices" begin
     X = [0.3 0.7 1.1; 0.9 0.4 1.3]
-    @test IRDiff.has_scatter(JLArray(X), JLArray(X))
+    @test SIRGrad.has_scatter(JLArray(X), JLArray(X))
     for inds in (
         ([6, 1, 1],), (:, [3, 3]), ([1, 1], :), ([1, 1], [3, 3, 1]), (2:-1:1, [1, 1]))
         on = map(i -> i isa Vector ? JLArray(i) : i, inds)
@@ -448,8 +448,8 @@ end
               expected
         dZ, dW = JLArray(zeros(ComplexF64, 2, 3)), zeros(ComplexF64, 2, 3)
         dy = (1 + 2im) .* X[inds...]
-        IRDiff.gpu_getindex_gather_rev!(dZ, JLArray(dy), on...)
-        IRDiff.gpu_getindex_gather_rev!(dW, dy, inds...)
+        SIRGrad.gpu_getindex_gather_rev!(dZ, JLArray(dy), on...)
+        SIRGrad.gpu_getindex_gather_rev!(dW, dy, inds...)
         @test Array(dZ) ≈ dW
     end
 end
@@ -763,15 +763,15 @@ end
 @testset "Shared overflow flag for single and bulk writes" begin
     n = 256
     counts = zeros(Int32, n + 1)
-    stack = IRDiff.KernelStack(zeros(n), counts, 0, n + 1, 0, n, 1)
+    stack = SIRGrad.KernelStack(zeros(n), counts, 0, n + 1, 0, n, 1)
     for bulk in (false, true)
         fill!(counts, 0)
         Threads.@threads for i in 1:n
-            item = IRDiff._of_item(stack, i)
+            item = SIRGrad._of_item(stack, i)
             if bulk
-                IRDiff._advance_tape!(item, 2)
+                SIRGrad._advance_tape!(item, 2)
             else
-                IRDiff._write_entry!(item, 2, 1.0)
+                SIRGrad._write_entry!(item, 2, 1.0)
             end
         end
         @test counts[end] == 1
@@ -815,20 +815,21 @@ end
 
 include("../jet/extensions.jl")
 @testset "Quality of the extensions" begin
-    rules = [IRDiff.forward_rule, IRDiff.reverse_rule, IRDiff.augmented_rule,
-        IRDiff.modifies, IRDiff.is_opaque, IRDiff.behaves_like,
-        IRDiff.depends_on_groups, IRDiff.is_of_the_item, IRDiff.reads_back]
+    rules = [SIRGrad.forward_rule, SIRGrad.reverse_rule, SIRGrad.augmented_rule,
+        SIRGrad.modifies, SIRGrad.is_opaque, SIRGrad.behaves_like,
+        SIRGrad.depends_on_groups, SIRGrad.is_of_the_item, SIRGrad.reads_back]
     for (name, own) in (
-        :IRDiffKernelInterfaceExt => [rules; IRDiff.device_derivative; IRDiff.device_passes;
-                                      IRDiff.device_array; IRDiff.device_atomic_add!;
-                                      IRDiff.device_overflow!; IRDiff.device_item;
-                                      IRDiff.device_group;
-                                      IRDiff.classify_type;
-                                      IRDiff.is_inactive_type; IRDiff.KernelArray],
-        :IRDiffKernelAbstractionsExt => [rules; IRDiff._is_ignored_rule;
-                                         IRDiff.is_inactive_type],
-        :IRDiffScatterExt => [IRDiff.scatter!, IRDiff.has_scatter])
-        ext = Base.get_extension(IRDiff, name)
+        :SIRGradKernelInterfaceExt => [rules; SIRGrad.device_derivative;
+                                       SIRGrad.device_passes;
+                                       SIRGrad.device_array; SIRGrad.device_atomic_add!;
+                                       SIRGrad.device_overflow!; SIRGrad.device_item;
+                                       SIRGrad.device_group;
+                                       SIRGrad.classify_type;
+                                       SIRGrad.is_inactive_type; SIRGrad.KernelArray],
+        :SIRGradKernelAbstractionsExt => [rules; SIRGrad._is_ignored_rule;
+                                          SIRGrad.is_inactive_type],
+        :SIRGradScatterExt => [SIRGrad.scatter!, SIRGrad.has_scatter])
+        ext = Base.get_extension(SIRGrad, name)
         Aqua.test_piracies(ext; treat_as_own = own)
         Aqua.test_ambiguities(ext)
         (; reports, checked) = extension_reports(name, KI, KernelAbstractions, Atomix)

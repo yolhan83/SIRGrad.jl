@@ -4,7 +4,7 @@
 #     SO=1 julia --project=test test/fuzz_vectors.jl 1 100   # Hessians too
 #     julia --project=test test/fuzz_vectors.jl 7            # only print the program of seed 7
 # Programs that throw by themselves are skipped (about one half).
-using IRDiff, ForwardDiff, Random;
+using SIRGrad, ForwardDiff, Random;
 import DifferentiationInterface as DI
 struct Cell{T}
     a::T
@@ -86,7 +86,7 @@ function main(a, b, so)
             continue
         end
         (all(isfinite, ref) && maximum(abs, ref) < 1e8) || continue
-        for (m, bk) in (("R", AutoIRDiff()), ("F", AutoIRDiffForward()))
+        for (m, bk) in (("R", AutoSIRGrad()), ("F", AutoSIRGradForward()))
             st = try
                 p = Base.invokelatest(DI.prepare_gradient, f, bk, x)
                 Base.invokelatest(DI.gradient, f, p, bk, x .+ 0.01)
@@ -104,7 +104,7 @@ function main(a, b, so)
             st = try
                 isapprox(
                     Base.invokelatest(DI.hessian, f,
-                        DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff()), x),
+                        DI.SecondOrder(AutoSIRGradForward(), AutoSIRGrad()), x),
                     H;
                     rtol = 1e-6,
                     atol = 1e-8) ? "ok" : "WRONG"

@@ -54,7 +54,7 @@ struct ForwardADPlan{C<:_ForwardClosure,Mask<:Tuple} <: AbstractForwardADPlan
     tt::TypeRef
     world_age::UInt
     mask::Mask
-    config::IRDiffConfig
+    config::SIRGradConfig
     closure::C
     tangent_closure::C
     mc::MistyClosure          # `closure` with its IR, for inspection

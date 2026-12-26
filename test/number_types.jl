@@ -2,11 +2,11 @@
 # calls for the numbers of the user, and not of the one that it would call for numbers carrying a derivative.
 module NumberTypes
 using Test
-using IRDiff
+using SIRGrad
 using LinearAlgebra
 import DifferentiationInterface as DI
-const R = AutoIRDiff()
-const F = AutoIRDiffForward()
+const R = AutoSIRGrad()
+const F = AutoSIRGradForward()
 const X = [2.0, 3.0]
 const Y = [1.5, 0.5]
 const M = [1.0 2.0; 3.0 4.0]

@@ -1,10 +1,10 @@
 # The reverse of `y = x .* c` reads the constant array `c`: the program may have overwritten it in the meantime
 module OverwrittenConstantTests
 
-using IRDiff, LinearAlgebra, Test
+using SIRGrad, LinearAlgebra, Test
 import DifferentiationInterface as DI
 
-const F, R = AutoIRDiffForward(), AutoIRDiff()
+const F, R = AutoSIRGradForward(), AutoSIRGrad()
 
 struct W{K,T}
     k::K
@@ -212,7 +212,7 @@ const CASES = ["copy in a function" => V(broadcast_copy, C),
     @testset "$name" for (name, f) in CASES
         g = DI.gradient(f, F, x)
         @test DI.gradient(f, R, x) ≈ g
-        @test DI.gradient(f, AutoIRDiff(checkpointing = Revolve(2)), x) ≈ g
+        @test DI.gradient(f, AutoSIRGrad(checkpointing = Revolve(2)), x) ≈ g
         # Two reverse passes for one forward pass
         @test DI.jacobian(z -> [f(z), 2f(z)], R, x) ≈ [g'; 2g']
         H = DI.hessian(f, F, x)

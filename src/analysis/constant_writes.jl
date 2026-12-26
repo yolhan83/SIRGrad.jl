@@ -110,7 +110,7 @@ _Value() = _Value(BitSet(), Set{_Site}())
 struct _MemoryFlow
     index::_AnalysisIndex
     arg_types::TypeList
-    config::IRDiffConfig
+    config::SIRGradConfig
     world::UInt
     active::BitSet                            # arguments known to have a derivative, hence a shadow
     deep::Bool                                # also look for reads in the calls without effect
@@ -549,7 +549,7 @@ function _reading_call!(s::_MemoryFlow, out::_Value, id::Int, args::Vector{Opera
     return nothing
 end
 
-function _is_effect_free_call(types::TypeList, config::IRDiffConfig, world::UInt)::Bool
+function _is_effect_free_call(types::TypeList, config::SIRGradConfig, world::UInt)::Bool
     # As in `_call_params`
     config.boxes.type === Union{} && config.overlay === nothing || return false
     key = _Key((_raw_types(types)..., world))
@@ -921,7 +921,7 @@ function _constant_edges!(out::Vector{Tuple{Operand,_FlowKey}}, index::_Analysis
 end
 
 function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
-        config::IRDiffConfig, world::UInt, deep::Bool, active::BitSet = BitSet(),
+        config::SIRGradConfig, world::UInt, deep::Bool, active::BitSet = BitSet(),
         any_memory::Bool = false, suppose::Bool = true)::_MemorySummary
     s = _MemoryFlow(
         index, arg_types, config, world, active, deep,
@@ -980,7 +980,7 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
 end
 # Forward mode does not differentiate the code of such a function, so it makes no copy of what this code stores: a rule
 # looks at the derivatives that it writes into constant memory
-function _has_forward_rule(types::TypeList, config::IRDiffConfig, world::UInt)::Bool
+function _has_forward_rule(types::TypeList, config::SIRGradConfig, world::UInt)::Bool
     F = types[1]
     config.forward && F.type isa DataType && isdefined(F.type, :instance) || return false
     argtypes = TypeRef(Tuple{_raw_types(types[2:end])...})
@@ -1059,7 +1059,7 @@ function _for_callers!(summary::_MemorySummary)::_MemorySummary
     return summary
 end
 
-function _memory_summary(tt::TypeRef, config::IRDiffConfig, world::UInt,
+function _memory_summary(tt::TypeRef, config::SIRGradConfig, world::UInt,
         any_memory::Bool = false, suppose::Bool = true)::_MemorySummary
     key = _Key((tt.type, world, config, any_memory, suppose))
     cached = lock(() -> get(_MEMORY_SUMMARIES, key, nothing), _PLAN_CACHE_LOCK)
@@ -1072,7 +1072,7 @@ function _memory_summary(tt::TypeRef, config::IRDiffConfig, world::UInt,
            FuncRef(F.type.instance), TypeRef(Tuple{_raw_types(types[2:end])...}))
         return _unknown_summary(types, any_memory, any_memory)
     end
-    in_progress = get!(() -> _Key[], task_local_storage(), :IRDiff_summaries)::Vector{_Key}
+    in_progress = get!(() -> _Key[], task_local_storage(), :SIRGrad_summaries)::Vector{_Key}
     key in in_progress && return _unknown_summary(types, any_memory, suppose)
     push!(in_progress, key)
     summary = try
@@ -1096,10 +1096,10 @@ end
 #
 # `rewrite_calls!` asks for it, and the summary of a function rewrites its calls: the method is not known to inference, which
 # gives up on such a recursion.
-function _modifies_memory(tt::TypeRef, config::IRDiffConfig, world::UInt)::Bool
+function _modifies_memory(tt::TypeRef, config::SIRGradConfig, world::UInt)::Bool
     return invoke(_modifies_memory_entry, _MODIFIES_METHOD[], tt, config, world)::Bool
 end
-function _modifies_memory_entry(tt::TypeRef, config::IRDiffConfig, world::UInt)::Bool
+function _modifies_memory_entry(tt::TypeRef, config::SIRGradConfig, world::UInt)::Bool
     return any(a -> a.write && a.site.kind != _SITE_LOCAL,
         _memory_summary(tt, config, world, true).accesses)
 end
@@ -1208,7 +1208,7 @@ end
 # variable), or when a variable is either this memory or another one, the tangent holds a copy of it: a read of the memory
 # itself would miss what is written in this copy.
 function _check_forward_writes(sci::StructuredIRCode, active::BitSet, arg_types::TypeList,
-        config::IRDiffConfig, world::UInt)
+        config::SIRGradConfig, world::UInt)
     isempty(active) && return nothing
     index = _analysis_index(sci)
     # A write that is only supposed is not a reason to refuse: the rest of forward mode does not need this analysis
@@ -1226,7 +1226,7 @@ end
 
 # Returns the writes and the reads found, or `nothing` when no argument is active
 function _check_constant_writes(sci::StructuredIRCode, activities, arg_types::TypeList,
-        config::IRDiffConfig, world::UInt, index::_AnalysisIndex)::Union{
+        config::SIRGradConfig, world::UInt, index::_AnalysisIndex)::Union{
         Nothing,_MemorySummary}
     active = BitSet(k for k in eachindex(arg_types) if activities[k] != ACT_CONST)
     isempty(active) && return nothing
@@ -1246,7 +1246,7 @@ end
 # Forward mode finds the writes into constant memory when the code runs, except through an array that has a tangent and is
 # stored there: whether a function may write a derivative into such an array, or gives it to its caller, which may.
 function _loses_stored_memory(entry::Block, active::BitSet, arg_types::TypeList,
-        config::IRDiffConfig, world::UInt, index::_AnalysisIndex)::Bool
+        config::SIRGradConfig, world::UInt, index::_AnalysisIndex)::Bool
     flow = _memory_flow(entry, index, arg_types, config, world, true, active)
     kept = Set{_Site}(_whole(x) for x in flow.kept)
     for w in flow.accesses
@@ -1268,11 +1268,11 @@ end
     g = x.kind == _SITE_GLOBAL ? _global_of(Operand(objects[x.id].value)) : nothing
     if g !== nothing && !isconst(g.mod, g.name) &&
        !Base.isconcretetype(TypeRef(Core.get_binding_type(g.mod, g.name)).type)
-        throw(ArgumentError("IRDiff $mode mode cannot differentiate `$label`: the type of the global \
+        throw(ArgumentError("SIRGrad $mode mode cannot differentiate `$label`: the type of the global \
             `$(_show_string(g))` is not known at compile time, so neither is the function that receives it. Declare it \
             `const`, or pass it as an argument."))
     end
-    throw(ArgumentError("IRDiff $mode mode cannot differentiate `$label`: a value that depends on the \
+    throw(ArgumentError("SIRGrad $mode mode cannot differentiate `$label`: a value that depends on the \
         differentiated arguments is written into memory without derivative, and may be read afterwards. This memory is \
         $(_site_description(x, objects, arg_types)). Give this buffer to the function as an argument and pass it as \
         `DI.Cache`, instead of a global, a captured variable or a `DI.Constant`. If you cannot change the arguments, \

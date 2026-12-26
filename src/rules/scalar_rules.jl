@@ -1,4 +1,4 @@
-# Single source of truth for scalar derivatives in IRDiff.jl.
+# Single source of truth for scalar derivatives in SIRGrad.jl.
 # Used by:
 #   - `src/rules/primitives.jl` (`prim_unary_rev`, `prim_binary_rev`, `has_primitive_rule`)
 #   - `src/rules/forward/scalars.jl` (`value_and_deriv`, `forward_rule` unary & binary)

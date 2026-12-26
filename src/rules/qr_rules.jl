@@ -29,9 +29,9 @@ const _RealAdjQ = LinearAlgebra.AdjointQ{<:AbstractFloat,<:_RealQ}
 @inline _first_rows(X::AbstractMatrix, n::Int) = X[1:n, :]
 
 @noinline _throw_wide_qr() = throw(ArgumentError(
-    "IRDiff can only differentiate the `qr` of a matrix with at least as many rows as columns"))
+    "SIRGrad can only differentiate the `qr` of a matrix with at least as many rows as columns"))
 @noinline _throw_full_q() = throw(ArgumentError(
-    "IRDiff: the last columns of the square `Q` of a `qr` have no derivative. Use `Matrix(F.Q)`, which only " *
+    "SIRGrad: the last columns of the square `Q` of a `qr` have no derivative. Use `Matrix(F.Q)`, which only " *
     "has the first ones, instead of `F.Q`"))
 
 function _qr(A::StridedMatrix)
@@ -181,7 +181,7 @@ function _rewritten_qr_call(
         end
     end
     if f.f === LinearAlgebra.cholesky
-        # Real dense matrices: the rules of IRDiff (`src/rules/factorization_rules.jl`)
+        # Real dense matrices: the rules of SIRGrad (`src/rules/factorization_rules.jl`)
         return n >= 1 && types[1].type isa DataType && types[1].type <: _RealMat &&
                (n == 1 || n == 2 && types[2].type === LinearAlgebra.NoPivot) ?
                Expr(:call, _cholesky, _raw(args[1])) : nothing
@@ -199,7 +199,7 @@ function _rewritten_qr_call(
         name === :Q && return Expr(:call, _qr_q, _raw(args[1]))
         name === :R && return Expr(:call, _qr_r, _raw(args[1]))
         throw(ArgumentError(
-            "IRDiff can only differentiate the fields `Q` and `R` of a `qr`"))
+            "SIRGrad can only differentiate the fields `Q` and `R` of a `qr`"))
     elseif f.f === Matrix || f.f === Array
         return n == 1 && types[1].type <: _RealQ ? Expr(:call, _qr_thin, _raw(args[1])) :
                nothing

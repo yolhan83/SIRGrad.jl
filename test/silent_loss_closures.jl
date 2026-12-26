@@ -11,7 +11,7 @@ s)
 mutable struct WithContents
     contents::Float64
 end
-# Julia does not know the type of a variable that a closure assigns: IRDiff finds it (`boxes.jl`)
+# Julia does not know the type of a variable that a closure assigns: SIRGrad finds it (`boxes.jl`)
 @testset "Variables that a closure assigns" begin
     @testset "$name" for (name, f) in (
             "counter" => x -> (n = 0; sum(map(v -> (n += 1; n * v), x))),

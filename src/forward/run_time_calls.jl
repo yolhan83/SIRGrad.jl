@@ -5,21 +5,21 @@
 @inline _entry_rule(f::F, xs::Tuple, dxs::Tuple) where {F} = forward_rule(
     f, xs, _entry_tangents(f, dxs))
 
-const _FWD_RULE_CACHE = Dict{Tuple{Type,IRDiffConfig},Tuple{Symbol,UInt}}()
+const _FWD_RULE_CACHE = Dict{Tuple{Type,SIRGradConfig},Tuple{Symbol,UInt}}()
 _clear_forward_rules!() = (empty!(_FWD_RULE_CACHE); nothing)
 
 @inline _to_tangent_or_nothing_batch(::Val{B}, x, ::Nothing) where {B} = nothing
 @inline _to_tangent_or_nothing_batch(w::Val{B}, x, dx) where {B} = to_tangent_batch(
     w, x, dx)
 
-function _forward_call_rule(config::IRDiffConfig, f, xs::Tuple, d::Tuple)
+function _forward_call_rule(config::SIRGradConfig, f, xs::Tuple, d::Tuple)
     _forward_rule_takes_config(FuncRef(f), TypeRef(Tuple{map(Core.Typeof, xs)...})) &&
         return forward_rule(config, f, xs, d)
     config.width == 1 ? forward_rule(f, xs, _entry_tangents(f, d)) :
     _entry_rule_batch(Val(config.width), f, xs, d)
 end
 function _forward_call_enzyme(
-        config::IRDiffConfig, f, dfm, R, xs::Tuple, d::Tuple, world::UInt)
+        config::SIRGradConfig, f, dfm, R, xs::Tuple, d::Tuple, world::UInt)
     rule = _select_enzyme_forward(f, Tuple{map(Core.Typeof, xs)...},
         R, (dfm !== nothing, map(!isnothing, d)...), config.width, world)
     rule === :enzyme_scalar &&
@@ -27,8 +27,8 @@ function _forward_call_enzyme(
     config.width == 1 ? enzyme_forward(f, dfm, R, xs, d) :
     enzyme_forward_batch(Val(config.width), f, dfm, R, xs, d)
 end
-function _forward_call_chainrule(config::IRDiffConfig, f, dfm, xs::Tuple, d::Tuple)
-    rcfg = IRDiffForwardRuleConfig(config)
+function _forward_call_chainrule(config::SIRGradConfig, f, dfm, xs::Tuple, d::Tuple)
+    rcfg = SIRGradForwardRuleConfig(config)
     modified = _modified_arguments(FuncRef(f), TypeRef(Tuple{map(Core.Typeof, xs)...}),
         config, get_world_counter())
     if !isempty(modified)
@@ -59,7 +59,7 @@ function _split_plans(
 end
 
 @noinline _throw_split() = throw(ArgumentError(
-    "IRDiff: the run-time types of a call are none of those it was compiled for"))
+    "SIRGrad: the run-time types of a call are none of those it was compiled for"))
 
 @inline _split_tangent(::Val{false}, w, x, d) = nothing
 @inline _split_tangent(::Val{true}, ::Val{1}, x, d) = to_tangent(x, d)
@@ -90,7 +90,7 @@ end
 Differentiate `f(xs...)` with the rule or plan selected from the run-time types. Used when the argument types
 are not known at compile time.
 """
-function forward_call(config::IRDiffConfig, f, df, xs::Tuple, dxs::Tuple)
+function forward_call(config::SIRGradConfig, f, df, xs::Tuple, dxs::Tuple)
     B = config.width
     d = B == 1 ? map(to_tangent_or_nothing, xs, dxs) :
         map((x, dx) -> _to_tangent_or_nothing_batch(Val(B), x, dx), xs, dxs)
@@ -188,7 +188,7 @@ for f in (forward_call, _call_opaque)
 end
 
 # `f(conts[1]..., conts[2]..., ...)`
-function forward_apply(config::IRDiffConfig, f, df, conts::Tuple, dconts::Tuple)
+function forward_apply(config::SIRGradConfig, f, df, conts::Tuple, dconts::Tuple)
     xs, dxs = (), ()
     B = config.width
     for (c, dc) in zip(conts, dconts)

@@ -1,9 +1,9 @@
-# Forward mode (`AutoIRDiffForward`). Included by `runtests.jl`.
+# Forward mode (`AutoSIRGradForward`). Included by `runtests.jl`.
 
 module ForwardModeTests
 
 using Test, LinearAlgebra, Random
-using IRDiff
+using SIRGrad
 import ADTypes, ChainRulesCore, EnzymeCore
 import DifferentiationInterface as DI
 import DifferentiationInterfaceTest as DIT
@@ -245,7 +245,7 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
     @testset "Mapped sums of strided views" begin
         odds(z) = sum(abs2, view(z, 1:2:length(z)))
         backwards(z) = mapreduce(abs2, +, view(z, length(z):-3:1))
-        b = AutoIRDiffForward()
+        b = AutoSIRGradForward()
         for T in (Float32, Float64), n in (0, 1, 17, 1024, 16384)
             z = T.(1:n) ./ max(n, 1)
             dz = reverse(z)
@@ -288,13 +288,13 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
 
     @testset "rules" begin
         # These tests check rules of ChainRules on purpose: no warning for them
-        quiet = AutoIRDiffForward(chainrules_warn = false)
+        quiet = AutoSIRGradForward(chainrules_warn = false)
         @test value_and_pushforward(enzyme_scalar, 2.0, 1.0) == (8.0, 100.0)
         @test value_and_pushforward(z -> 2 * enzyme_scalar(z), 2.0, 1.0) == (16.0, 200.0)
         @test value_and_pushforward(frule_scalar, 2.0, 1.0; backend = quiet) == (8.0, 100.0)
         @test value_and_pushforward(z -> 2 * frule_scalar(z), 2.0, 1.0; backend = quiet) ==
               (16.0, 200.0)
-        nofallback = AutoIRDiffForward(chainrules_fallback = false)
+        nofallback = AutoSIRGradForward(chainrules_fallback = false)
         @test pushforward(z -> 2 * frule_scalar(z), 2.0, 1.0; backend = nofallback) == 24.0
     end
 
@@ -315,10 +315,10 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
         p = prepare_pushforward_inplace(view_inplace!, zeros(8), x)
         @test run(p, view_inplace!, zeros(8), x, dx)[2] ≈ [dx; 2dx]
         # Same in reverse mode, with an empty tape
-        rev(p, w, f::F, args::Vararg{Any,N}) where {F,N} = IRDiff.execute_ad!(
+        rev(p, w, f::F, args::Vararg{Any,N}) where {F,N} = SIRGrad.execute_ad!(
             p, w, f, args...)
         y, _, shadows = rev(
-            IRDiff.prepare_ad(keep_first, x, dx), copy(dx), keep_first, x, dx)
+            SIRGrad.prepare_ad(keep_first, x, dx), copy(dx), keep_first, x, dx)
         @test y == x && shadows[2] == dx && iszero(shadows[3])
     end
 
@@ -369,7 +369,7 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
     end
 
     @testset "DifferentiationInterface" begin
-        backend = AutoIRDiffForward()
+        backend = AutoSIRGradForward()
         @test ADTypes.mode(backend) == ADTypes.ForwardMode()
         @test DI.check_available(backend)
         @test DI.inplace_support(backend) == DI.InPlaceSupported()
@@ -411,7 +411,7 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
 end
 
 @testset "Forward: integer inputs and tuple results" begin
-    B1F = AutoIRDiffForward(chainrules_fallback = false)
+    B1F = AutoSIRGradForward(chainrules_fallback = false)
 
     # Integers have no derivative: a clear error, whatever the result
     f_crash(x::Int) = x == 0 ? 0 : (x,)
@@ -456,9 +456,9 @@ end
 end # module
 
 module TangentSums
-using IRDiff, LinearAlgebra, Test
+using SIRGrad, LinearAlgebra, Test
 import DifferentiationInterface as DI
-const F, R = AutoIRDiffForward(), AutoIRDiff()
+const F, R = AutoSIRGradForward(), AutoSIRGrad()
 
 function rosenbrock(x)
     s = zero(eltype(x))
@@ -555,7 +555,7 @@ end
 end # module
 
 module StoredMemory
-using IRDiff, Test
+using SIRGrad, Test
 import DifferentiationInterface as DI
 
 # A variable that a closure assigns: the read of its tangent has a type, and stays an operation on the box of the value
@@ -564,7 +564,7 @@ import DifferentiationInterface as DI
     mixed(x) = (s = 0; foreach(v -> (s = v > 0.5 ? v * s + v : 1), x); s * x[1])
     arrays(x) = (a = zeros(2); foreach(v -> (a = a .+ v .* [1.0, 2.0]), x); sum(abs2, a))
     x = [0.3, 0.7, 0.55]
-    backend = AutoIRDiffForward()
+    backend = AutoSIRGradForward()
     for f in (total, mixed, arrays)
         reference = map(eachindex(x)) do i
             h = 1e-6 .* (eachindex(x) .== i)
@@ -576,16 +576,16 @@ import DifferentiationInterface as DI
             @test DI.pushforward(f, backend, x, (dx,))[1]≈reference[i] atol=1e-7
         end
     end
-    plan = IRDiff._forward_plan(Tuple{typeof(total),Vector{Float64}}, (false, true),
-        IRDiff.IRDiffConfig(forward = true, width = 8))
-    code = split(string(IRDiff.closure_source(getfield(plan.closure, 1))), '\n')
+    plan = SIRGrad._forward_plan(Tuple{typeof(total),Vector{Float64}}, (false, true),
+        SIRGrad.SIRGradConfig(forward = true, width = 8))
+    code = split(string(SIRGrad.closure_source(getfield(plan.closure, 1))), '\n')
     reads = filter(contains("tangent_getfield_batch"), code)
     @test !isempty(reads)
     @test all(endswith("TangentBatch{8, Float64}"), rstrip.(reads))
     # The constant buffer that the variable holds is still seen as constant
     buffer(x, c) = (b = c; g = () -> (b = b; b .= x .^ 2; nothing); g(); sum(c))
     @test_throws "constant" DI.gradient(
-        buffer, AutoIRDiffForward(), x, DI.Constant(zeros(3)))
+        buffer, AutoSIRGradForward(), x, DI.Constant(zeros(3)))
 end
 
 # A constant buffer stored in an object that has a derivative: the tangent of the object holds a copy of the buffer, so
@@ -610,7 +610,7 @@ const GLOBAL_BUFFER = zeros(2)
 
 @testset "constant buffer stored in an object" begin
     x = [0.3, 0.7]
-    gradient_of(f, context) = DI.gradient(f, AutoIRDiffForward(), x, context)
+    gradient_of(f, context) = DI.gradient(f, AutoSIRGradForward(), x, context)
     lost = (
         (x, c) -> (w = Work(c, x[1]); fill_squares!(w, x); sum(c)),
         (x, c) -> (w = FixedWork(c, x[1]); fill_squares!(w, x); sum(c)),
@@ -627,7 +627,7 @@ const GLOBAL_BUFFER = zeros(2)
     end
     @test_throws "a global or captured object" DI.gradient(
         x -> (w = Work(GLOBAL_BUFFER, x[1]); fill_squares!(w, x); sum(GLOBAL_BUFFER)),
-        AutoIRDiffForward(), x)
+        AutoSIRGradForward(), x)
     # Nothing is lost: the buffer is only read, receives constants, or is a copy
     c = [2.0, 3.0]
     @test gradient_of((x, c) -> (w = Work(c, x[1]); sum(w.buffer) * w.t), DI.Constant(c)) ≈
@@ -652,7 +652,7 @@ own_box(x) = (z = 0.0; foreach(v -> (z += v), x); z)
 end
 @testset "warning for the variables kept in a box" begin
     x = [0.3, 0.7]
-    forward, reverse = AutoIRDiffForward(), AutoIRDiff()
+    forward, reverse = AutoSIRGradForward(), AutoSIRGrad()
     in_forward(x) = (s = 0.0; foreach(v -> (s += v^2), x); s)
     in_reverse(x) = (s = 0.0; foreach(v -> (s += v^2), x); s)
     @test_logs (:warn, r"`s`.*forward_core\.jl:\d+.*box.*boxes_warn = false") DI.gradient(
@@ -667,12 +667,12 @@ end
     quiet(x) = (s = 0.0; foreach(v -> (s += v^3), x); s)
     @test_logs DI.gradient(with_ref, reverse, x)
     @test_logs DI.gradient(with_ref, forward, x)
-    @test_logs DI.gradient(quiet, AutoIRDiff(boxes_warn = false), x)
-    @test_logs DI.gradient(quiet, AutoIRDiffForward(boxes_warn = false), x)
+    @test_logs DI.gradient(quiet, AutoSIRGrad(boxes_warn = false), x)
+    @test_logs DI.gradient(quiet, AutoSIRGradForward(boxes_warn = false), x)
     # The user cannot change the code of a package
-    modules = IRDiff._user_modules()
-    code(f) = IRDiff.capture_structured_ir_by_type(Tuple{typeof(f),Vector{Float64}})
-    push!(modules, IRDiff)
+    modules = SIRGrad._user_modules()
+    code(f) = SIRGrad.capture_structured_ir_by_type(Tuple{typeof(f),Vector{Float64}})
+    push!(modules, SIRGrad)
     @test_logs code(OtherPackage.own_box)
     pop!(modules)
     push!(modules, OtherPackage)
@@ -704,7 +704,7 @@ end
     d = det(A)
     ref = d * inv(A)'
     for cs in (1, 2, 4)
-        bk = AutoIRDiffForward(; chunksize = cs)
+        bk = AutoSIRGradForward(; chunksize = cs)
         prep = DI.prepare_gradient(_rec_det_minor, bk, A)
         @test DI.gradient(_rec_det_minor, prep, bk, A) ≈ ref
         y, g = DI.value_and_gradient(_rec_det_minor, prep, bk, A)
@@ -713,7 +713,7 @@ end
     end
     # Direct single-direction pushforward (`width == 1`)
     dA = ones(size(A))
-    y, dy = IRDiff.value_and_pushforward(_rec_det_minor, A, dA)
+    y, dy = SIRGrad.value_and_pushforward(_rec_det_minor, A, dA)
     @test y ≈ d
     @test dy ≈ sum(ref .* dA)
 end

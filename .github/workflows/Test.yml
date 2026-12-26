@@ -32,7 +32,7 @@ jobs:
           - "1.13"
         allow_failure: [false]
         include:
-          # IRDiff works on the internals of the compiler: the next version may break it
+          # SIRGrad works on the internals of the compiler: the next version may break it
           - os: ubuntu-latest
             arch: default
             version: "pre"

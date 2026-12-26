@@ -26,7 +26,7 @@ function _may_be_active(T::TypeRef)::Bool
 end
 
 @noinline _throw_lost_shadow(T::TypeRef, place::String) = throw(ArgumentError(
-    "IRDiff reverse mode lost track of the derivative of an argument of type $(T.type) in $place. Was it read from a \
+    "SIRGrad reverse mode lost track of the derivative of an argument of type $(T.type) in $place. Was it read from a \
      container that does not know its type, such as a `Vector{Any}`, a `Dict{Symbol,Any}` or a field without a concrete \
      type? Use a tuple, a `NamedTuple` or a struct with concrete fields instead. Otherwise, please report it as a bug."))
 
@@ -70,13 +70,13 @@ function _check_result_type(
     argtypes = TypeRef(Tuple{_raw_types(_map_types(
         (a) -> _orig_type(a, ctx.arg_types, ctx.ssa_types).type, args))...})
     (!_may_be_active(typ) || is_enzyme_inactive(fn, argtypes)) && return nothing
-    throw(ArgumentError("IRDiff reverse mode needs type-stable code: the call of `$(fn.f)` with arguments \
+    throw(ArgumentError("SIRGrad reverse mode needs type-stable code: the call of `$(fn.f)` with arguments \
         $(argtypes.type) returns a value of type `$(typ.type)`. `@code_warntype` shows where the types are lost."))
 end
 
 function _check_rrule_type(ctx, fn::FuncRef, call_argtypes::TypeRef, typ::TypeRef)::Nothing
     cr_tt = TypeRef(Tuple{
-        IRDiffRuleConfig,Core.Typeof(fn.f),_params(call_argtypes.type)...})
+        SIRGradRuleConfig,Core.Typeof(fn.f),_params(call_argtypes.type)...})
     inferred = TypeRef(infer_return_type(FuncRef(chainrule_fwd), cr_tt.type, ctx.world))
     inferred.type isa DataType && inferred.type <: Tuple &&
         length(_params(inferred.type)) == 2 ||
@@ -236,7 +236,7 @@ function _save_rule_arrays!(ctx::DiffContext, b::SCIBuilder, block::Block, am::A
         FuncRef(_save_arrays), Tuple{ts...}, ctx.world)))
     (T.type === Any || T.type === Union{}) && (T = TypeRef(Tuple))
     saved = emit!(
-        b, block, Expr(:call, GlobalRef(IRDiff, :_save_arrays), _raws(vals)...), T)
+        b, block, Expr(:call, GlobalRef(SIRGrad, :_save_arrays), _raws(vals)...), T)
     b.has_overwrites = true
     slot = add_slot!(b.tape_layout, T, :overwrite)
     ctx.ow_slots[idx] = TypedIndex(slot, T.type)
@@ -249,7 +249,7 @@ function _restore_rule_arrays!(
     saved = emit_pop!(b, block, ctx.ow_slots[idx]...)
     vals = Operand[resolve_val(am, args[k]) for k in _rule_arrays(ctx, args)]
     emit!(b, block,
-        Expr(:call, GlobalRef(IRDiff, :_restore_arrays!), saved, _raws(vals)...),
+        Expr(:call, GlobalRef(SIRGrad, :_restore_arrays!), saved, _raws(vals)...),
         TypeRef(Nothing))
     return nothing
 end
@@ -276,7 +276,8 @@ function _seed_return!(
         # The function may return values of several types: the cotangent of this one may come as `nothing`
         C = TypeRef(cotangent_type(T.type))
         dret = emit!(
-            rev_b, block, Expr(:call, GlobalRef(IRDiff, :_nothing_cotangent), C.type, dret), C)
+            rev_b, block, Expr(
+                :call, GlobalRef(SIRGrad, :_nothing_cotangent), C.type, dret), C)
         accum_adj!(rev_b, block, am, ret_v, Operand(dret), T)
     end
     act == ACT_ACTIVE && return nothing
@@ -292,11 +293,11 @@ function _seed_return!(
         # left it for the caller
         S = TypeRef(shadow_type_for_arg(T, act))
         sh = Operand(emit!(rev_b, block,
-            Expr(:call, GlobalRef(IRDiff, :_return_shadow), Argument(2), Val(slot)), S))
+            Expr(:call, GlobalRef(SIRGrad, :_return_shadow), Argument(2), Val(slot)), S))
     end
     _raw(sh) === nothing ||
         emit!(
-            rev_b, block, Expr(:call, GlobalRef(IRDiff, :_seed_shadow!), _raw(sh), dsh),
+            rev_b, block, Expr(:call, GlobalRef(SIRGrad, :_seed_shadow!), _raw(sh), dsh),
             TypeRef(Nothing))
     return nothing
 end

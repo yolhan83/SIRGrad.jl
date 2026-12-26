@@ -8,7 +8,7 @@
 @inline _default_dret(y) = nothing
 
 @noinline _throw_no_default_dret(::Type{T}) where {T} = throw(ArgumentError(
-    "IRDiff reverse mode: no default output cotangent seed is defined for a primal result of type $T. " *
+    "SIRGrad reverse mode: no default output cotangent seed is defined for a primal result of type $T. " *
     "Reverse-mode `derivative`/`gradient` seed the output cotangent with one for scalar (Number) results " *
     "only. For a non-scalar active result, provide an explicit output cotangent (e.g. via `pullback`/" *
     "`value_and_pullback` or `jacobian`) or define a rule for this function."))
@@ -45,7 +45,7 @@ end
 @inline _fit_dret(::Type{BigFloat}, ::Nothing) = zero(BigFloat)
 
 @noinline _throw_dret_mismatch(::Type{D}) where {D} = throw(ArgumentError(
-    "IRDiff reverse mode: the reverse pass expects an output cotangent of type $D, but none was " *
+    "SIRGrad reverse mode: the reverse pass expects an output cotangent of type $D, but none was " *
     "provided and no default seed exists for that type. Provide an explicit output cotangent " *
     "(e.g. via `pullback`/`value_and_pullback`) or define a rule for this function."))
 
@@ -79,7 +79,7 @@ function _renewed_shadow(sh::S, x, act::ActivityKind) where {S}
     _fits(sh, x) && return sh
     new = _new_shadow(sh, x, act)
     new isa S || throw(ArgumentError(
-        "IRDiff reverse mode: the preparation was made for another argument than this $(typeof(x)). " *
+        "SIRGrad reverse mode: the preparation was made for another argument than this $(typeof(x)). " *
         "Prepare the derivative again."))
     return new
 end

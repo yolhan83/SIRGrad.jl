@@ -1,7 +1,7 @@
 # Limitations
 
 ```@setup limits
-using IRDiff
+using SIRGrad
 import DifferentiationInterface as DI
 import ADTypes
 message(f, backend, x) =
@@ -13,14 +13,14 @@ message(f, backend, x) =
     end
 ```
 
-IRDiff aims at a right derivative or an error. This page lists what throws, then the few cases that are up to you.
+SIRGrad aims at a right derivative or an error. This page lists what throws, then the few cases that are up to you.
 
 | Construct | Reverse | Forward | Instead |
 | :--- | :--- | :--- | :--- |
 | `try`/`catch`/`finally` | yes when no error happens in the `try`, error otherwise, see [Exceptions](@ref) | same | a branch, or a rule |
 | Scope of a `ScopedValue` (`with(v => 1) do`) | error | error | an argument, or a scope around the differentiation |
 | `Threads.@threads` | yes. The reverse pass is parallel too when the captured arrays are used by their indices (`x[i]`, `x[a:b]`), and runs the tasks one after the other otherwise: views, buffers by `threadid()`, light loops over large arrays, second order | yes | see [Multithreading](@ref) |
-| `Threads.@threads` loop with a lock, or that waits for another task | error | yes for a `SpinLock` | `AutoIRDiffForward()`, or one element of an array for each group of iterations |
+| `Threads.@threads` loop with a lock, or that waits for another task | error | yes for a `SpinLock` | `AutoSIRGradForward()`, or one element of an array for each group of iterations |
 | `Threads.@threads :greedy` | error | yes | `:dynamic` or `:static` |
 | `Threads.@threads` loop that assigns a variable of the function (`s += x[i]`) | error | error | one element of an array for each group of iterations |
 | `Threads.@spawn`, other tasks | error | error | `tmap`, `tmapreduce` of OhMyThreads, or parallelize around the differentiation |
@@ -49,16 +49,16 @@ IRDiff aims at a right derivative or an error. This page lists what throws, then
 | Array of structs with a field of abstract type, built by a comprehension | error | yes | a concrete type of field |
 | `A \ b` where `A` has more rows than columns, or fewer, and not a full rank | error | error | a full rank |
 | Local `Core.OpaqueClosure` (`@opaque`) capturing an active value | error if the closure creation remains in the IR | same | a regular closure |
-| `Threads.@threads` or OhMyThreads with reverse over forward or reverse over reverse | error | | `AutoIRDiff()` (`SecondOrder(AutoIRDiffForward(), AutoIRDiff())`) |
+| `Threads.@threads` or OhMyThreads with reverse over forward or reverse over reverse | error | | `AutoSIRGrad()` (`SecondOrder(AutoSIRGradForward(), AutoSIRGrad())`) |
 
-Julia can inline a direct call to a local `@opaque` and eliminate the closure before IRDiff sees it.
+Julia can inline a direct call to a local `@opaque` and eliminate the closure before SIRGrad sees it.
 Passing the same closure through an `@noinline` helper can therefore turn a working example into an error in both modes.
 
 `Dict`s and `IdDict`s of active values, `BigFloat` with all its digits, `setprecision(f, n)`, `deepcopy`, lists and trees, `@goto`, comprehensions, generators, `while`, keyword arguments, `sort`, `Core.OpaqueClosure` (constant or passed as an argument), reverse mode inside reverse mode (see [Combinations](@ref)),
 arrays and dictionaries of structs or of arrays, vectors whose length changes (`push!`, `pop!`, `append!`, `insert!`, `filter!`...), complex numbers, and
 the factorizations `cholesky`, `lu`, `qr`, thin `svd`, and `eigen` and `eigvals` of symmetric matrices work.
 
-IRDiff has native rules for dense real `Float32` and `Float64` matrices for thin `svd`, `svdvals`, the spectral
+SIRGrad has native rules for dense real `Float32` and `Float64` matrices for thin `svd`, `svdvals`, the spectral
 norm (`opnorm(A)`), and the matrix exponential. Use a real `Symmetric` or `Hermitian` wrapper for `eigen` and
 `eigvals`, for `A^2.5`, `exp`, `cos`, `cbrt`... of a symmetric matrix, whose eigenvalues may be equal, and a positive
 definite matrix in such a wrapper for the principal matrix square root. The derivatives
@@ -72,7 +72,7 @@ pointer. The calls that only see constants are kept.
 
 ```@example limits
 c_sin(x) = ccall(:sin, Float64, (Float64,), x[1])
-message(c_sin, AutoIRDiff(), [0.5])
+message(c_sin, AutoSIRGrad(), [0.5])
 ```
 
 See [Rules](../tutorials/rules.md).
@@ -88,13 +88,13 @@ safe_log(x) = try
 catch
     0.0
 end
-DI.gradient(safe_log, AutoIRDiff(), [0.5])
+DI.gradient(safe_log, AutoSIRGrad(), [0.5])
 ```
 
 When an error happens, the `catch` does not run, and the error leaves the function. You get this error, never a wrong derivative:
 
 ```@example limits
-message(safe_log, AutoIRDiff(), [-0.5])
+message(safe_log, AutoSIRGrad(), [-0.5])
 ```
 
 The code of a `finally` runs when all goes well, but not after an error: a lock taken by `lock(l) do` then stays taken, and a
@@ -112,14 +112,14 @@ function with_buffer(x)
     BUFFER .= x .^ 2
     return sum(BUFFER)
 end
-message(with_buffer, AutoIRDiff(), [1.0, 2.0])
+message(with_buffer, AutoSIRGrad(), [1.0, 2.0])
 ```
 
 Give the buffer to the function as an argument, and pass it as a `DI.Cache`:
 
 ```@example limits
 with_buffer(x, buffer) = (buffer .= x .^ 2; sum(buffer))
-DI.gradient(with_buffer, AutoIRDiff(), [1.0, 2.0], DI.Cache(zeros(2)))
+DI.gradient(with_buffer, AutoSIRGrad(), [1.0, 2.0], DI.Cache(zeros(2)))
 ```
 
 When the arguments cannot change, write a [rule](../tutorials/rules.md) for the function that writes and reads the buffer.
@@ -135,7 +135,7 @@ Julia does not promise that `map`, `sum`, `mapreduce` or `g.(A)` call the functi
 `sum(g, A)` calls `g` once for all the zeros. For a `Diagonal`, `g.(A)` first calls `g` with a zero, to know whether the
 zeros stay zero. The result of a function that counts its calls is then a detail of the type of the array.
 
-IRDiff differentiates such functions over an `Array`. Over other arrays it does so when it makes the same calls as Julia, and
+SIRGrad differentiates such functions over an `Array`. Over other arrays it does so when it makes the same calls as Julia, and
 throws otherwise. In reverse mode, a broadcast over a matrix with a structure (`Diagonal`, `UpperTriangular`...) throws when
 these three conditions are met:
 
@@ -150,7 +150,7 @@ function counted(x)
     g = v -> (n[] += 1; n[] * v * a)
     return sum(g.(Diagonal(x)))
 end
-message(counted, AutoIRDiff(), [1.0, 2.0])
+message(counted, AutoSIRGrad(), [1.0, 2.0])
 ```
 
 The other cases that throw, for a function that modifies memory:
@@ -160,7 +160,7 @@ The other cases that throw, for a function that modifies memory:
 - `g.(A)` over a sparse matrix in both modes, or over some arrays of packages in forward mode, when `g` also captures an active
   value.
 
-IRDiff does not know whether the result depends on the number of calls: it also refuses a buffer that each call fills again.
+SIRGrad does not know whether the result depends on the number of calls: it also refuses a buffer that each call fills again.
 
 Instead, write the loop, which says how many times the function is called:
 
@@ -172,14 +172,14 @@ function counted_loop(x)
     end
     return s
 end
-DI.gradient(counted_loop, AutoIRDiff(), [1.0, 2.0])
+DI.gradient(counted_loop, AutoSIRGrad(), [1.0, 2.0])
 ```
 
 Or convert to a `Matrix`. The function is then called for the zeros too, and a counter gives another value.
 
 ## Types that are not inferred
 
-Julia keeps a variable that a closure modifies in a box, without its type. IRDiff finds the type and differentiates such
+Julia keeps a variable that a closure modifies in a box, without its type. SIRGrad finds the type and differentiates such
 code, in both modes:
 
 ```@example limits
@@ -188,10 +188,10 @@ function boxed(x)
     foreach(v -> (s += v^2), x)
     return s
 end
-DI.gradient(boxed, AutoIRDiff(), [1.0, 2.0])
+DI.gradient(boxed, AutoSIRGrad(), [1.0, 2.0])
 ```
 
-The function itself is slow, and so is its derivative. IRDiff warns once for each such variable of your code, with its name
+The function itself is slow, and so is its derivative. SIRGrad warns once for each such variable of your code, with its name
 and the line of the closure; `boxes_warn = false` in the backend removes this warning. A `Ref` keeps the type, and is
 much faster:
 
@@ -201,7 +201,7 @@ function with_ref(x)
     foreach(v -> (s[] += v^2), x)
     return s[]
 end
-DI.gradient(with_ref, AutoIRDiff(), [1.0, 2.0])
+DI.gradient(with_ref, AutoSIRGrad(), [1.0, 2.0])
 ```
 
 ## What does not throw

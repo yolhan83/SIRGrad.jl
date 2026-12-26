@@ -1,5 +1,5 @@
 
-using IRDiff, ForwardDiff, LinearAlgebra, Test
+using SIRGrad, ForwardDiff, LinearAlgebra, Test
 import DifferentiationInterface as DI
 using DifferentiationInterface: SecondOrder, AutoForwardDiff
 
@@ -44,7 +44,7 @@ const FUNCTIONS = [
     "nested arrays, push!" => x -> (v = [x .* 2]; push!(v, v[1] .* x[1]); sum(sum, v))
 ]
 
-const F, R, D = AutoIRDiffForward(), AutoIRDiff(), AutoForwardDiff()
+const F, R, D = AutoSIRGradForward(), AutoSIRGrad(), AutoForwardDiff()
 const BACKENDS = [
     "reverse" => R, "forward" => F,
     "forward over reverse" => SecondOrder(F, R), "forward over forward" => SecondOrder(F, F),

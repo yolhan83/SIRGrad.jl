@@ -1,11 +1,11 @@
 # Base array, range, reduction, splat, and scalar helper rules (`src/rules/base_functions.jl`).
 module BaseArraysAndRangesTests
 
-using IRDiff, LinearAlgebra, StaticArrays, Statistics, Test
+using SIRGrad, LinearAlgebra, StaticArrays, Statistics, Test
 import DifferentiationInterface as DI
 
-const REV = AutoIRDiff(chainrules_warn = false, boxes_warn = false)
-const FWD = AutoIRDiffForward(chainrules_warn = false, boxes_warn = false)
+const REV = AutoSIRGrad(chainrules_warn = false, boxes_warn = false)
+const FWD = AutoSIRGradForward(chainrules_warn = false, boxes_warn = false)
 const X = [0.6, 1.5, 2.0, -0.7]
 const w = [1.0, 2.0, 3.0, 4.0]
 const W = reshape(collect(1.0:16), 4, 4)
@@ -18,7 +18,7 @@ const W = reshape(collect(1.0:16), 4, 4)
         n = min(length(x), length(y))
         expected = zeros(size(x))
         expected[1:n] .= y[1:n]
-        @test IRDiff._map_loop(*, x, y) == map(*, x, y)
+        @test SIRGrad._map_loop(*, x, y) == map(*, x, y)
         @test DI.value_and_gradient(loss, REV, x, DI.Constant(y)) == (loss(x, y), expected)
     end
     @test_throws DimensionMismatch DI.gradient(loss, REV, reshape(X, 2, 2),

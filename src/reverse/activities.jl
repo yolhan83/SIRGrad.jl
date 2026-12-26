@@ -16,7 +16,7 @@ _check_input(x) = nothing
 function _check_input(x::Union{
         Integer,Complex{<:Integer},AbstractArray{<:Union{Integer,Complex{<:Integer}}}})
     throw(ArgumentError(
-        "IRDiff cannot differentiate with respect to an argument of type `$(typeof(x))`: integers have no derivative. \
+        "SIRGrad cannot differentiate with respect to an argument of type `$(typeof(x))`: integers have no derivative. \
         Pass floating point numbers, such as `3.0` or `float(x)`."))
 end
 
@@ -25,7 +25,7 @@ function _input_activity(@nospecialize(x))::ActivityKind
     _check_input(x)
     T = Core.Typeof(x)
     _hides_activity(TypeRef(T)) &&
-        throw(ArgumentError("IRDiff reverse mode cannot differentiate \
+        throw(ArgumentError("SIRGrad reverse mode cannot differentiate \
 $(_hidden_message(TypeRef(T))). Give concrete types to the fields of the argument, for example with type parameters."))
     return classify_type(T)
 end

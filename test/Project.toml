@@ -11,7 +11,7 @@ FiniteDifferences = "26cc04aa-876d-5657-8c51-4c34ba976000"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 GPUArrays = "0c68f7d7-f131-5f86-a1c3-88cf8149b2d7"
 GPUArraysCore = "46192b85-c4d5-4398-a991-12ede77f4527"
-IRDiff = "92d21c81-0b52-4009-8238-f3f47393780a"
+SIRGrad = "92d21c81-0b52-4009-8238-f3f47393780a"
 IRStructurizer = "93e32bba-5bb8-402b-805d-ffb066edee93"
 JLArrays = "27aeb0d3-9eb9-45fb-866b-73c2ecf80fcb"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
@@ -25,4 +25,4 @@ Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [sources]
-IRDiff = {path = ".."}
+SIRGrad = {path = ".."}

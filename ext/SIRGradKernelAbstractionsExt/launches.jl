@@ -3,24 +3,24 @@
 
  A kernel of `@kernel` is an ordinary function too, that receives the place of its item in a context. Its launch hides types
  from the compiler on purpose, to save compilation time: the rule is on the whole launch, instead of `KI.call_kernel` (see
- `IRDiffKernelInterfaceExt.jl`).
+ `SIRGradKernelInterfaceExt.jl`).
 =============================================================================#
 # KernelAbstractions has rules of `EnzymeRules` for its launches, which need the compiler of Enzyme
-IRDiff._is_ignored_rule(::KA.Kernel, @nospecialize(argtypes)) = true
+SIRGrad._is_ignored_rule(::KA.Kernel, @nospecialize(argtypes)) = true
 # A kernel has a derivative through what its function captures. The size of its groups, in its type, may not be known.
-function IRDiff.is_inactive_type(::Type{T}) where {T<:KA.Kernel}
+function SIRGrad.is_inactive_type(::Type{T}) where {T<:KA.Kernel}
     T === Union{} && return true
     F = Base.unwrap_unionall(T).parameters[4]
-    return F isa Type && IRDiff.is_inactive_type(F)
+    return F isa Type && SIRGrad.is_inactive_type(F)
 end
 
 # `@private`, a memory of each item, only exists here: see `src/compiler/kernel_memory.jl`
-const _KernelInterfaceExt = Base.get_extension(IRDiff, :IRDiffKernelInterfaceExt)
+const _KernelInterfaceExt = Base.get_extension(SIRGrad, :SIRGradKernelInterfaceExt)
 Base.Experimental.@overlay _KernelInterfaceExt.DEVICE @inline function KA.Scratchpad(
         ctx, ::Type{T}, ::Val{S}) where {T,S}
-    return IRDiff.private_array(T, Val((S...,)))
+    return SIRGrad.private_array(T, Val((S...,)))
 end
-function _memory(config::IRDiffConfig, kernel::KA.Kernel, context, args::Tuple)
+function _memory(config::SIRGradConfig, kernel::KA.Kernel, context, args::Tuple)
     return kernel_memory(
         config, _KernelInterfaceExt.DEVICE, _signature(kernel, context, args))
 end
@@ -48,7 +48,7 @@ end
 struct ContextKernel{K}
     kernel::K
 end
-IRDiff.Adapt.@adapt_structure ContextKernel
+SIRGrad.Adapt.@adapt_structure ContextKernel
 Base.nameof(k::ContextKernel) = nameof(k.kernel)
 @inline function (k::ContextKernel)(ctx, args::Tuple, dargs::Tuple)
     # KernelAbstractions asks which arguments are `@Const`
@@ -62,7 +62,7 @@ end
 end
 
 function _launch(
-        config::IRDiffConfig, kw::NamedTuple, kernel::KA.Kernel, args::Tuple, dkernel, dargs)
+        config::SIRGradConfig, kw::NamedTuple, kernel::KA.Kernel, args::Tuple, dkernel, dargs)
     f = kernel.f
     df = dkernel === nothing ? nothing :
          from_directions(
@@ -81,7 +81,7 @@ function _launch(
 end
 # The arguments of a launch, followed by the memory that the kernel makes
 function _with_memory(
-        config::IRDiffConfig, kw::NamedTuple, kernel::KA.Kernel, args::Tuple, df, ds::Tuple)
+        config::SIRGradConfig, kw::NamedTuple, kernel::KA.Kernel, args::Tuple, df, ds::Tuple)
     unchanged = (kernel.f, args, df, ds, kw)
     context = _context(kernel, kw)
     context === nothing && return unchanged
@@ -90,16 +90,16 @@ function _with_memory(
     kw = _with_groups(kernel, kw, context, args)
     isempty(sites) && return kernel.f, args, df, ds, kw
     backend = KA.backend(kernel)
-    arrays = new_memory((E, n) -> IRDiff.device_array(backend, E, n), sites,
+    arrays = new_memory((E, n) -> SIRGrad.device_array(backend, E, n), sites,
         _counts(_context(kernel, kw)::KA.CompilerMetadata)...)
     return KernelWithMemory(kernel.f), (args..., arrays),
     wrapped_tangent(KernelWithMemory, config, df), (ds..., new_tangents(config, arrays)), kw
 end
 function _derivative(
-        config::IRDiffConfig, kw::NamedTuple, kernel::KA.Kernel, args::Tuple, dxs::Tuple)
+        config::SIRGradConfig, kw::NamedTuple, kernel::KA.Kernel, args::Tuple, dxs::Tuple)
     context = _context(kernel, kw)
     context === nothing && return nothing
-    return IRDiff.device_derivative(
+    return SIRGrad.device_derivative(
         config, _signature(kernel, context, args), map(!isnothing, dxs))
 end
 # The context of a launch, `nothing` when no item is asked
@@ -116,24 +116,24 @@ function _signature(kernel::KA.Kernel, context, args::Tuple)
 end
 # Without derivative
 for f in (_derivative, _context, _memory, _with_groups, _counts)
-    @eval IRDiff.forward_rule(::typeof($f), xs::Tuple, dxs::Tuple) = ($f(xs...), nothing)
-    @eval IRDiff.is_opaque(::typeof($f), ::Type{<:Tuple}) = true
+    @eval SIRGrad.forward_rule(::typeof($f), xs::Tuple, dxs::Tuple) = ($f(xs...), nothing)
+    @eval SIRGrad.is_opaque(::typeof($f), ::Type{<:Tuple}) = true
 end
 const _Launch = Tuple{KA.Kernel,Tuple}
 const _KwLaunch = Tuple{NamedTuple,typeof(KA.launch_tuple),KA.Kernel,Tuple}
-function IRDiff.forward_rule(
-        config::IRDiffConfig, ::typeof(KA.launch_tuple), xs::_Launch, dxs::Tuple)
+function SIRGrad.forward_rule(
+        config::SIRGradConfig, ::typeof(KA.launch_tuple), xs::_Launch, dxs::Tuple)
     return _launch(config, (;), xs..., dxs...)
 end
-function IRDiff.forward_rule(
-        config::IRDiffConfig, ::typeof(Core.kwcall), xs::_KwLaunch, dxs::Tuple)
+function SIRGrad.forward_rule(
+        config::SIRGradConfig, ::typeof(Core.kwcall), xs::_KwLaunch, dxs::Tuple)
     return _launch(config, xs[1], xs[3], xs[4], dxs[3], dxs[4])
 end
 # What a launch writes: the arrays of its arguments, and those that the function captures
-IRDiff.modifies(::typeof(KA.launch_tuple)) = (1, 2)
-IRDiff.modifies(::typeof(Core.kwcall), ::Type{<:_KwLaunch}) = (3, 4)
-IRDiff.is_opaque(::typeof(KA.launch_tuple), ::Type{<:_Launch}) = true
-IRDiff.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwLaunch}) = true
+SIRGrad.modifies(::typeof(KA.launch_tuple)) = (1, 2)
+SIRGrad.modifies(::typeof(Core.kwcall), ::Type{<:_KwLaunch}) = (3, 4)
+SIRGrad.is_opaque(::typeof(KA.launch_tuple), ::Type{<:_Launch}) = true
+SIRGrad.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwLaunch}) = true
 
 #=
  Reverse mode. The rule is on the call of the kernel itself, `kernel(args...; kw...)`: it receives the shadow of each argument.
@@ -144,19 +144,19 @@ IRDiff.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwLaunch}) = true
 struct ContextPass{P}
     pass::P
 end
-IRDiff.Adapt.@adapt_structure ContextPass
+SIRGrad.Adapt.@adapt_structure ContextPass
 Base.nameof(k::ContextPass) = nameof(k.pass)
 @inline function (k::ContextPass)(ctx, args::Vararg{Any,N}) where {N}
     ctx isa KA.ConstArgs && return nothing
-    return k.pass((_checked(ctx),), IRDiff.device_item(), args...)
+    return k.pass((_checked(ctx),), SIRGrad.device_item(), args...)
 end
 
 const _KwCall = Tuple{NamedTuple,KA.Kernel,Vararg}
 function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple, outer...)
     shadows[2] isa Union{Nothing,KA.Kernel} && !by_value(config, 2) || throw(ArgumentError(
-        "IRDiff reverse mode cannot differentiate a kernel whose function captures a number that depends on the differentiated arguments. Pass this number as an argument of the kernel."))
+        "SIRGrad reverse mode cannot differentiate a kernel whose function captures a number that depends on the differentiated arguments. Pass this number as an argument of the kernel."))
     kernel = args[2]
-    return IRDiff.kernel_call(
+    return SIRGrad.kernel_call(
         _launcher(kernel, args[1]), KA.backend(kernel), k -> k.f, config, args, shadows, outer...)
 end
 function _launcher(kernel::KA.Kernel, kw::NamedTuple)
@@ -182,16 +182,16 @@ function _record(config::ReverseConfig, args::Tuple, call)
     items, groups = _counts(context)
     call = call_with_memory(
         with_launch(call, _launcher(kernel, kw)), sites, items, groups)
-    passes = IRDiff.device_passes(
+    passes = SIRGrad.device_passes(
         config, _signature(similar(kernel, call.f), context, call.xs),
         (call.df === nothing ? ACT_CONST : ACT_DUPLICATED, ACT_CONST, call.activities...);
-        aliased = IRDiff._may_alias((call.f, call.xs...)))
+        aliased = SIRGrad._may_alias((call.f, call.xs...)))
     return record_kernel(call, config, passes, items, 1)
 end
 @kernel_rules _KwCall _reverse_call _record
-function IRDiff.modifies(::typeof(Core.kwcall), T::Type{<:_KwCall})
+function SIRGrad.modifies(::typeof(Core.kwcall), T::Type{<:_KwCall})
     ntuple(
         k -> k + 1, fieldcount(T) - 1)
 end
-IRDiff.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwCall}) = true
-IRDiff.reads_back(::typeof(Core.kwcall), ::Type{<:_KwCall}) = false
+SIRGrad.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwCall}) = true
+SIRGrad.reads_back(::typeof(Core.kwcall), ::Type{<:_KwCall}) = false

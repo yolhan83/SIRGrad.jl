@@ -536,7 +536,7 @@ function DiffContext(
         analysis::AnalysisResult,
         arg_types::TypeList,
         shadow_types::TypeList,
-        config::IRDiffConfig,
+        config::SIRGradConfig,
         world::UInt, index::_AnalysisIndex
 )
     ssa_types = index.types

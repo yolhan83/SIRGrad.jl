@@ -98,7 +98,7 @@ function emit_get_stack!(
     stk = emit!(
         b,
         block,
-        Expr(:call, GlobalRef(IRDiff, :get_stack), b.tape_arg, Val(slot_id)),
+        Expr(:call, GlobalRef(SIRGrad, :get_stack), b.tape_arg, Val(slot_id)),
         TypeRef(Stack{eltype.type})
     )
     b.stack_cache[key] = stk
@@ -116,7 +116,7 @@ end
 function emit_push!(b::SCIBuilder, block::Block, slot_id::Int,
         eltype::TypeRef, val::Operand)::SSAValue
     stk = emit_get_stack!(b, block, slot_id, eltype)
-    call = Expr(:call, GlobalRef(IRDiff, :push_tape!), stk, _raw(val))
+    call = Expr(:call, GlobalRef(SIRGrad, :push_tape!), stk, _raw(val))
     _mark_record!(call, eltype)
     return emit!(b, block, call, TypeRef(Nothing))
 end
@@ -124,7 +124,7 @@ end
 function emit_pop!(
         b::SCIBuilder, block::Block, slot_id::Int, eltype::TypeRef)::SSAValue
     stk = emit_get_stack!(b, block, slot_id, eltype)
-    call = Expr(:call, GlobalRef(IRDiff, :pop_tape!), stk)
+    call = Expr(:call, GlobalRef(SIRGrad, :pop_tape!), stk)
     _mark_record!(call, eltype)
     return emit!(b, block, call, eltype)
 end
@@ -133,13 +133,13 @@ function emit_sizehint!(
         b::SCIBuilder, block::Block, slot_id::Int, eltype::TypeRef, n_iter)::SSAValue
     stk = emit_get_stack!(b, block, slot_id, eltype)
     return emit!(
-        b, block, Expr(:call, GlobalRef(IRDiff, :sizehint_tape!), stk, n_iter),
+        b, block, Expr(:call, GlobalRef(SIRGrad, :sizehint_tape!), stk, n_iter),
         TypeRef(Nothing))
 end
 
 function _is_own_call(call::Expr, name::Symbol)::Bool
     g = call.args[1]
-    return g isa GlobalRef && g.mod === IRDiff && g.name === name
+    return g isa GlobalRef && g.mod === SIRGrad && g.name === name
 end
 # Slot of `get_stack(tape, Val(slot))`
 _slot_of(call::Expr)::Int = _params(typeof(call.args[3]))[1]::Int
@@ -194,13 +194,13 @@ function _lift_tape_block!(b::SCIBuilder, block::Block, body::Block, slot::Int,
     count = _fixed_width(block, Operand(n))
     total = count > 0 ? Base.Checked.checked_mul(count, width) :
             emit!(b, block, Expr(:call, Base.checked_mul, n, width), TypeRef(Int))
-    reserve = _mark_record!(Expr(:call, GlobalRef(IRDiff, move), stk, total), et)
+    reserve = _mark_record!(Expr(:call, GlobalRef(SIRGrad, move), stk, total), et)
     base = emit!(b, block, reserve, TypeRef(Int))
-    data = emit!(b, block, Expr(:call, GlobalRef(IRDiff, :_tape_data), stk),
+    data = emit!(b, block, Expr(:call, GlobalRef(SIRGrad, :_tape_data), stk),
         TypeRef(Vector{et.type}))
     offset = forward ? :_forward_base : :_reverse_base
     body.body[ids[end - 1]] = (;
-        stmt = Expr(:call, GlobalRef(IRDiff, offset),
+        stmt = Expr(:call, GlobalRef(SIRGrad, offset),
             base, width, _raws(extra)...))
     body.body[last(ids)] = (; stmt = data)
     forward && delete!(body.body, first(ids))
@@ -244,12 +244,12 @@ function _index_tape!(
         et = TypeRef(b.tape_layout.slots[stacks[id]].eltype.type)
         stk = emit_get_stack!(b, block, stacks[id], et)
         move = op === :push_tape! ? :_advance_tape! : :_retreat_tape!
-        cursor = _mark_record!(Expr(:call, GlobalRef(IRDiff, move), stk, n_iter), et)
+        cursor = _mark_record!(Expr(:call, GlobalRef(SIRGrad, move), stk, n_iter), et)
         base = emit!(b, block, cursor, TypeRef(Int))
-        data = emit!(b, block, Expr(:call, GlobalRef(IRDiff, :_tape_data), stk),
+        data = emit!(b, block, Expr(:call, GlobalRef(SIRGrad, :_tape_data), stk),
             TypeRef(Vector{et.type}))
         body.body[uses[id][1]] = (;
-            stmt = Expr(:call, GlobalRef(IRDiff, access),
+            stmt = Expr(:call, GlobalRef(SIRGrad, access),
                 data, base, _raws(extra)..., call.args[3:end]...))
         delete!(body.body, id)
         delete!(b.stack_cache, (body, stacks[id]))
@@ -318,7 +318,7 @@ function accum_adj!(
             TypeRef(Nothing)
         if C.type isa Union && Nothing <: C.type && !(C.type <: ct.type)
             contrib = Operand(emit!(rev_b, rev_block,
-                Expr(:call, GlobalRef(IRDiff, :_union_cotangent), ct.type, _raw(contrib)), ct))
+                Expr(:call, GlobalRef(SIRGrad, :_union_cotangent), ct.type, _raw(contrib)), ct))
         end
         cur = get_adj(am, target)
         if _raw(cur) === nothing
@@ -333,7 +333,7 @@ function accum_adj!(
             res = emit!(
                 rev_b,
                 rev_block,
-                Expr(:call, GlobalRef(IRDiff, :accumulate_tangent),
+                Expr(:call, GlobalRef(SIRGrad, :accumulate_tangent),
                     _raw(cur), _raw(contrib)),
                 TypeRef(cotangent_type(wt.type))
             )
@@ -350,7 +350,7 @@ function _full_shadow!(b::SCIBuilder, block::Block, x::Operand, sh::Operand, T::
     # Mixed shadows omit scalar fields, which start at zero in storage.
     _activity(T.type) != ACT_MIXED && _duplicated_shadow_type(T) === T.type && return sh
     return Operand(emit!(b, block,
-        Expr(:call, GlobalRef(IRDiff, :_shadow_like), _raw(x), _raw(sh)), T))
+        Expr(:call, GlobalRef(SIRGrad, :_shadow_like), _raw(x), _raw(sh)), T))
 end
 # The other way
 function _partial_shadow!(b::SCIBuilder, block::Block, sh::Operand, T::TypeRef)
@@ -358,5 +358,5 @@ function _partial_shadow!(b::SCIBuilder, block::Block, sh::Operand, T::TypeRef)
     S = TypeRef(_duplicated_shadow_type(T))
     S.type === T.type && return sh
     return Operand(emit!(b, block,
-        Expr(:call, GlobalRef(IRDiff, :_as_shadow), _raw(sh), Val(ACT_DUPLICATED)), S))
+        Expr(:call, GlobalRef(SIRGrad, :_as_shadow), _raw(sh), Val(ACT_DUPLICATED)), S))
 end

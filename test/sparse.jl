@@ -1,7 +1,7 @@
 # Sparse Jacobians and Hessians through `AutoSparse`
 module SparseTests
 
-using IRDiff, ForwardDiff, SparseArrays, Test
+using SIRGrad, ForwardDiff, SparseArrays, Test
 using SparseConnectivityTracer: TracerSparsityDetector
 using SparseMatrixColorings: GreedyColoringAlgorithm
 import DifferentiationInterface as DI
@@ -36,7 +36,7 @@ end
 const x = [0.1 * i + sin(i) for i in 1:12]
 
 @testset "AutoSparse" begin
-    @testset "Jacobian, $(nameof(typeof(b)))" for b in (AutoIRDiff(), AutoIRDiffForward())
+    @testset "Jacobian, $(nameof(typeof(b)))" for b in (AutoSIRGrad(), AutoSIRGradForward())
         backend = sparse_backend(b)
         for f in (differences, broadcasted)
             J = ForwardDiff.jacobian(f, x)
@@ -57,8 +57,8 @@ const x = [0.1 * i + sin(i) for i in 1:12]
         @test y ≈ differences(x)
     end
     @testset "Hessian" begin
-        for b in (SecondOrder(AutoIRDiffForward(), AutoIRDiff()), AutoIRDiff(),
-            SecondOrder(AutoIRDiff(), AutoIRDiffForward()))
+        for b in (SecondOrder(AutoSIRGradForward(), AutoSIRGrad()), AutoSIRGrad(),
+            SecondOrder(AutoSIRGrad(), AutoSIRGradForward()))
             backend = sparse_backend(b)
             H = ForwardDiff.hessian(energy, x)
             @test DI.hessian(energy, backend, x) isa SparseMatrixCSC

@@ -84,7 +84,7 @@ end
 @inline @generated function _arbitrary_value(::Type{T}) where {T}
     ex = _placeholder(TypeRef(T))
     ex === nothing || return ex
-    msg = "IRDiff does not support a variable of type $T that is first assigned inside a loop or a branch: \
+    msg = "SIRGrad does not support a variable of type $T that is first assigned inside a loop or a branch: \
         assign it before"
     return :(throw(ArgumentError($msg)))
 end

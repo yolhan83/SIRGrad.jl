@@ -41,14 +41,14 @@ Same as `chainrule_forward` and `enzyme_forward`, with the rule of the reverse m
 `augmented_primal` and `reverse` of `EnzymeRules`), for a function of numbers.
 """
 @inline function transposed_chainrule(
-        rcfg::IRDiffRuleConfig, f::F, df, xs::Tuple, dxs::Tuple) where {F}
+        rcfg::SIRGradRuleConfig, f::F, df, xs::Tuple, dxs::Tuple) where {F}
     res = ChainRulesCore.rrule(rcfg, f, xs...)
     res === nothing && _throw_unsupported_forward("`$f` (its `rrule` returned `nothing`)")
     y, pullback = res
     return (y, _transposed(ybar -> Base.tail(pullback(ybar)), y, dxs))
 end
 @inline function transposed_enzyme(
-        cfg::IRDiffRevConfig, ::Type{R}, f::F, df, xs::Tuple, dxs::Tuple) where {R,F}
+        cfg::SIRGradRevConfig, ::Type{R}, f::F, df, xs::Tuple, dxs::Tuple) where {R,F}
     anns = map(_transposed_annotation, xs, dxs)
     A = EnzymeCore.Active{R}
     y, _, tape = enzyme_augmented_primal(cfg, A, EnzymeCore.Const(f), anns...)

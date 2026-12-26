@@ -1,5 +1,5 @@
-# Shared setup for OhMyThreads extension tests (`ext/IRDiffOhMyThreadsExt.jl`).
-using IRDiff, LinearAlgebra, Test
+# Shared setup for OhMyThreads extension tests (`ext/SIRGradOhMyThreadsExt.jl`).
+using SIRGrad, LinearAlgebra, Test
 import DifferentiationInterface as DI
 import ForwardDiff
 using StaticArrays: SVector
@@ -9,8 +9,8 @@ using OhMyThreads: OhMyThreads, tmap, tmap!, tmapreduce, treduce, treducemap, tc
                    StaticScheduler,
                    GreedyScheduler, RoundRobin, TeamScheduler
 
-const FWD = AutoIRDiffForward(chainrules_warn = false, boxes_warn = false)
-const REV = AutoIRDiff(chainrules_warn = false, boxes_warn = false)
+const FWD = AutoSIRGradForward(chainrules_warn = false, boxes_warn = false)
+const REV = AutoSIRGrad(chainrules_warn = false, boxes_warn = false)
 const X = [0.3 + 0.1i + 0.01i^2 for i in 1:12]
 const W = [1.0 + i / 7 for i in 1:12]
 

@@ -3,12 +3,12 @@ module ThreadsTests
 # `Threads.@threads` in both modes, and what is refused. The loops have a wrong derivative, or a race, only when
 # several tasks run at the same time: start Julia with several threads. Each check is repeated.
 
-using IRDiff, Test
+using SIRGrad, Test
 using Base.Threads
 import DifferentiationInterface as DI
 
-const FWD = AutoIRDiffForward()
-const REV = AutoIRDiff()
+const FWD = AutoSIRGradForward()
+const REV = AutoSIRGrad()
 
 function shared_read(x)
     y = similar(x)

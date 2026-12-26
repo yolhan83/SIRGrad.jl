@@ -1,4 +1,4 @@
-# Core IRDiff modules: shadows, activity, tape, interpreter, control flow, rules bridge, and GPU rules.
+# Core SIRGrad modules: shadows, activity, tape, interpreter, control flow, rules bridge, and GPU rules.
 @testset "Module 1 & 7: Shadows, Activity, Tape & Cache" begin
     # Activity classification
     @test is_inactive_type(Int)
@@ -27,7 +27,7 @@
     dx = @inferred make_shadow(x)
     @test dx == zeros(4)
     v = view(x, 2:3)
-    dv = @inferred IRDiff.make_shadow_for_view(dx, v)
+    dv = @inferred SIRGrad.make_shadow_for_view(dx, v)
     dv[1] = 7.5
     @test dx[2] == 7.5
     @inferred zero_shadow!(dx)
@@ -44,15 +44,15 @@
     s = Stack{Float64}(4)
     push_tape!(s, 1.5)
     push_tape!(s, 2.5)
-    @test IRDiff.length_tape(s) == 2
+    @test SIRGrad.length_tape(s) == 2
     @test pop_tape!(s) == 2.5
     @test pop_tape!(s) == 1.5
-    @test IRDiff.isempty_tape(s)
+    @test SIRGrad.isempty_tape(s)
 
     layout = TapeLayout()
-    id1 = IRDiff.add_slot!(layout, IRDiff.TypeRef(Float64), :value)
-    id2 = IRDiff.add_slot!(layout, IRDiff.TypeRef(Bool), :cond)
-    tape = IRDiff.allocate_tape(layout; initial_capacity = 8)
+    id1 = SIRGrad.add_slot!(layout, SIRGrad.TypeRef(Float64), :value)
+    id2 = SIRGrad.add_slot!(layout, SIRGrad.TypeRef(Bool), :cond)
+    tape = SIRGrad.allocate_tape(layout; initial_capacity = 8)
     function _test_tape_zero_alloc(t)
         reset!(t)
         s1 = get_stack(t, Val(1))
@@ -73,20 +73,20 @@
     clear_plan_cache!()
     f_cache_test(v::Vector{Float64}) = sum(v)
     p_small = prepare_gradient(f_cache_test, randn(4))
-    n1 = IRDiff.plan_cache_size()
+    n1 = SIRGrad.plan_cache_size()
     p_large = prepare_gradient(f_cache_test, randn(32))
-    n2 = IRDiff.plan_cache_size()
+    n2 = SIRGrad.plan_cache_size()
     @test n1 == n2
     @test p_small.plan === p_large.plan
-    @test IRDiff.is_plan_valid(p_small.plan)
+    @test SIRGrad.is_plan_valid(p_small.plan)
     @test p_small.tape !== p_large.tape || isempty(p_small.plan.tape_layout.slots)
     tt = Tuple{Vector{CacheTestNumber}}
     world = Base.get_world_counter()
-    @test IRDiff._cached_number_types(tt, world).type === CacheTestNumber
+    @test SIRGrad._cached_number_types(tt, world).type === CacheTestNumber
     @eval EnzymeCore.EnzymeRules.inactive_type(::Type{CacheTestNumber}) = true
-    @test IRDiff._cached_number_types(tt, Base.get_world_counter()).type === Union{}
+    @test SIRGrad._cached_number_types(tt, Base.get_world_counter()).type === Union{}
     clear_plan_cache!()
-    @test isempty(IRDiff._NUMBER_TYPES)
+    @test isempty(SIRGrad._NUMBER_TYPES)
 
     # Thread-safety: share immutable CompiledADPlan across separate ADPreps
     function f_ts(v::Vector{Float64})
@@ -109,7 +109,7 @@
     end
 end
 
-@testset "Module 2 & 3: IRDiffInterpreter, ForOp Preservation, Analyses & Diagnostics" begin
+@testset "Module 2 & 3: SIRGradInterpreter, ForOp Preservation, Analyses & Diagnostics" begin
     # ForOp preservation non-regression (AUDIT §4)
     function f_for_check(x::Vector{Float64})
         s = 0.0
@@ -118,9 +118,9 @@ end
         end
         return s
     end
-    _, sci_for, _ = IRDiff.capture_structured_ir(
+    _, sci_for, _ = SIRGrad.capture_structured_ir(
         f_for_check, Tuple{Vector{Float64}})
-    @test length(IRDiff.find_for_ops(sci_for)) >= 1
+    @test length(SIRGrad.find_for_ops(sci_for)) >= 1
 
     # Read-only vs mutating overwrite detection
     p_ro = prepare_gradient(f_for_check, randn(5))
@@ -128,13 +128,13 @@ end
 
     # TBR minimality: linear f(x, y) = x + y does not need x or y recorded
     f_lin(x::Float64, y::Float64) = x + y
-    _, sci_lin, _ = IRDiff.capture_structured_ir(f_lin, Tuple{Float64,Float64})
-    an_lin = IRDiff.analyze_structured_ir(
+    _, sci_lin, _ = SIRGrad.capture_structured_ir(f_lin, Tuple{Float64,Float64})
+    an_lin = SIRGrad.analyze_structured_ir(
         sci_lin, [ACT_CONST, ACT_ACTIVE, ACT_ACTIVE])
     @test isempty(an_lin.tbr_ssas)
 
     # Unstructured control flow diagnostic (the scope of a `ScopedValue`)
-    @test_throws IRDiffStructurizationError IRDiff.capture_structured_ir(
+    @test_throws SIRGradStructurizationError SIRGrad.capture_structured_ir(
         _unstructured_scope, Tuple{Float64}
     )
 end
@@ -297,7 +297,7 @@ end
 
     # Revolve binomial checkpointing on ForOp
     for n_steps in (1, 5, 12, 25), c in (1, 2, 4, 0)
-        sched = IRDiff.revolve_schedule(n_steps, c)
+        sched = SIRGrad.revolve_schedule(n_steps, c)
         rev_steps = [a for (op, a, _) in sched if op === :reverse]
         @test rev_steps == collect((n_steps - 1):-1:0)
         max_slot = maximum((a for (op, a, _) in sched if op === :store); init = 0)
@@ -312,10 +312,10 @@ end
         end
         return s
     end
-    y_std, g_std = value_and_gradient(f_revolve, 0.7; backend = AutoIRDiff())
+    y_std, g_std = value_and_gradient(f_revolve, 0.7; backend = AutoSIRGrad())
     for ckpt in (Revolve(2), Revolve(4), Revolve())
         y_ck, g_ck = value_and_gradient(
-            f_revolve, 0.7; backend = AutoIRDiff(checkpointing = ckpt))
+            f_revolve, 0.7; backend = AutoSIRGrad(checkpointing = ckpt))
         @test y_ck ≈ y_std
         @test g_ck≈g_std rtol=1e-12
     end
@@ -388,7 +388,7 @@ end
     end
     yg_ip = jl(zeros(Float32, 4))
     ty_gpu = (jl(Float32[1.0, 2.0, -1.0, 0.5]),)
-    _, tx_gpu = DI.value_and_pullback(f_bcast_ip!, yg_ip, AutoIRDiff(), xg, ty_gpu)
+    _, tx_gpu = DI.value_and_pullback(f_bcast_ip!, yg_ip, AutoSIRGrad(), xg, ty_gpu)
     @test tx_gpu[1] isa JLVector{Float32}
     @test Array(tx_gpu[1])≈Array(ty_gpu[1]) .* (cos.(Array(xg)) .+ 2.0f0) rtol=1e-5
 

@@ -1,6 +1,6 @@
 # `find_rules`: the rules of a call, and those that a derivative takes
 using Test
-using IRDiff
+using SIRGrad
 using ChainRulesCore
 using LinearAlgebra
 import EnzymeCore
@@ -23,7 +23,7 @@ function EnzymeRules.reverse(::EnzymeRules.RevConfigWidth{1},
         x::EnzymeCore.Annotation{Float64})
     return (3d.val * x.val^2,)
 end
-# A wrong rule for a function that has one in IRDiff, on a type of this file
+# A wrong rule for a function that has one in SIRGrad, on a type of this file
 struct _FrVector <: AbstractVector{Float64}
     v::Vector{Float64}
 end
@@ -36,10 +36,10 @@ function EnzymeRules.forward(
 end
 _fr_imported(x::Float64) = _fr_both(x)
 ChainRulesCore.rrule(::typeof(_fr_imported), x::Float64) = rrule(_fr_both, x)
-IRDiff.@import_chainrule _fr_imported(::Float64)
+SIRGrad.@import_chainrule _fr_imported(::Float64)
 _fr_ignored(x::Float64) = x^2
 ChainRulesCore.rrule(::typeof(_fr_ignored), x::Float64) = (x^2, d -> (NoTangent(), 2d * x))
-IRDiff.@ignore_rules _fr_ignored(::Float64)
+SIRGrad.@ignore_rules _fr_ignored(::Float64)
 _fr_forward(x::Float64) = x^2
 ChainRulesCore.frule((_, d), ::typeof(_fr_forward), x::Float64) = (x^2, 2x * d)
 
@@ -50,28 +50,29 @@ _fr_power(x, n) = n == 0 ? sum(x) : _fr_power(x .* x, n - 1)
 
 _fr_sources(c) = [r.source for r in c.rules]
 _fr_show(c) = sprint(show, MIME"text/plain"(), c)
-function _fr_all(c, found = IRDiff.CallRules[])
+function _fr_all(c, found = SIRGrad.CallRules[])
     push!(found, c)
     foreach(d -> _fr_all(d, found), c.calls)
     return found
 end
 
 @testset "The rules of a call" begin
-    forward = AutoIRDiffForward()
+    forward = AutoSIRGradForward()
     for (f, backend, sources) in (
-        (_fr_chain, AutoIRDiff(), [:ChainRules]), (_fr_chain, forward, [:code]),
-        (_fr_forward, AutoIRDiff(), [:code]), (_fr_forward, forward, [:ChainRules]),
-        (_fr_both, AutoIRDiff(), [:EnzymeRules, :ChainRules]),
-        (_fr_both, AutoIRDiff(enzyme_rules = false), [:ChainRules]),
-        (_fr_both, AutoIRDiff(chainrules_fallback = false), [:EnzymeRules]),
-        (sin, AutoIRDiff(chainrules_fallback = false), [:IRDiff]),
-        (sin, AutoIRDiffForward(chainrules_fallback = false), [:IRDiff]),
+        (_fr_chain, AutoSIRGrad(), [:ChainRules]), (_fr_chain, forward, [:code]),
+        (_fr_forward, AutoSIRGrad(), [:code]), (_fr_forward, forward, [:ChainRules]),
+        (_fr_both, AutoSIRGrad(), [:EnzymeRules, :ChainRules]),
+        (_fr_both, AutoSIRGrad(enzyme_rules = false), [:ChainRules]),
+        (_fr_both, AutoSIRGrad(chainrules_fallback = false), [:EnzymeRules]),
+        (sin, AutoSIRGrad(chainrules_fallback = false), [:SIRGrad]),
+        (sin, AutoSIRGradForward(chainrules_fallback = false), [:SIRGrad]),
         # A rule imported by its name is used all the same
-        (_fr_imported, AutoIRDiff(chainrules_fallback = false), [:ChainRules]),
-        (_fr_imported, AutoIRDiff(), [:ChainRules]),
-        (_fr_ignored, AutoIRDiff(), [:code, :ChainRules]),
-        (_fr_power, AutoIRDiff(), [:code]),
-        (sin, AutoIRDiff(), [:IRDiff, :ChainRules]), (sin, forward, [:IRDiff, :ChainRules]))
+        (_fr_imported, AutoSIRGrad(chainrules_fallback = false), [:ChainRules]),
+        (_fr_imported, AutoSIRGrad(), [:ChainRules]),
+        (_fr_ignored, AutoSIRGrad(), [:code, :ChainRules]),
+        (_fr_power, AutoSIRGrad(), [:code]),
+        (sin, AutoSIRGrad(), [:SIRGrad, :ChainRules]), (
+            sin, forward, [:SIRGrad, :ChainRules]))
         args = f === _fr_power ? ([1.0], 2) : (0.5,)
         c = find_rules(f, args...; backend)
         @test _fr_sources(c) == sources
@@ -89,30 +90,31 @@ end
     @test occursin("2. ChainRules", _fr_show(find_rules(_fr_both, 0.5)))
 end
 
-# IRDiff replaces some calls by its own functions before it looks for a rule: both reports must agree. They do not for a function
+# SIRGrad replaces some calls by its own functions before it looks for a rule: both reports must agree. They do not for a function
 # that Julia inlines and that has a rule of ChainRules, such as `sort`: the rule is only used when it is differentiated itself.
 @testset "One call, and the same call in some code" begin
     A, v = [2.0 0.3; 0.4 1.7], [0.5, 0.7]
-    for backend in (AutoIRDiff(), AutoIRDiffForward()),
+    for backend in (AutoSIRGrad(), AutoSIRGradForward()),
         (f, args...) in ((\, A, v), (*, A, A), (*, A, v), (sum, v), (sum, sin, v),
             (norm, v), (det, A), (inv, A), (maximum, v), (dot, v, v), (sin, 0.5),
             (_fr_both, 0.5), (_fr_ignored, 0.5))
 
         used = find_rules(f, args...; backend).rules[1].source
         c = find_rules((xs...) -> f(xs...), args...; backend, recursive = true,
-            hide_irdiff = false)
+            hide_sirgrad = false)
         # Not there: it was replaced, or inlined when it has no rule in this mode
         found = filter(d -> d.f === f, c.calls)
-        @test used === (isempty(found) ? (f in (_fr_ignored, _fr_both) ? :code : :IRDiff) :
+        @test used ===
+              (isempty(found) ? (f in (_fr_ignored, _fr_both) ? :code : :SIRGrad) :
                found[1].rules[1].source)
     end
 end
 
-@testset "The rules of IRDiff come before those of EnzymeRules" begin
-    x, backend = [1.0, 2.0], AutoIRDiffForward()
+@testset "The rules of SIRGrad come before those of EnzymeRules" begin
+    x, backend = [1.0, 2.0], AutoSIRGradForward()
     for c in (find_rules(sum, _FrVector(x); backend),
         find_rules(Core.kwcall, (; dims = 1), sum, _FrVector(x); backend))
-        @test _fr_sources(c)[1:2] == [:IRDiff, :EnzymeRules]
+        @test _fr_sources(c)[1:2] == [:SIRGrad, :EnzymeRules]
     end
     @test DI.gradient(x -> 2sum(_FrVector(x)), backend, x) == [2, 2]
     @test DI.gradient(x -> 2sum(_FrVector(x); dims = 1)[1], backend, x) == [2, 2]
@@ -131,20 +133,20 @@ end
     @test inner.calls === only(filter(d -> d.f === _fr_inner, middle.calls)).calls
     @test count("shown above", _fr_show(c)) == 1
 
-    # A call is hidden when IRDiff has the only rule: `sin` has another one
-    own(d) = _fr_sources(d) == [:IRDiff]
-    whole = find_rules(_fr_outer, x; recursive = true, hide_irdiff = false)
+    # A call is hidden when SIRGrad has the only rule: `sin` has another one
+    own(d) = _fr_sources(d) == [:SIRGrad]
+    whole = find_rules(_fr_outer, x; recursive = true, hide_sirgrad = false)
     @test !any(own, _fr_all(c)) && any(own, _fr_all(whole))
     @test any(d -> d.f === sin, c.calls)
     @test c.hidden == count(own, whole.calls) && whole.hidden == 0
-    @test occursin("only a rule of IRDiff", _fr_show(c))
-    @test !occursin("only a rule of IRDiff", _fr_show(whole))
+    @test occursin("only a rule of SIRGrad", _fr_show(c))
+    @test !occursin("only a rule of SIRGrad", _fr_show(whole))
 
     # The report does not depend on what was compiled before, nor changes the derivatives
-    g = DI.gradient(_fr_outer, AutoIRDiff(chainrules_warn = false), x)
+    g = DI.gradient(_fr_outer, AutoSIRGrad(chainrules_warn = false), x)
     @test _fr_show(find_rules(_fr_outer, x; recursive = true)) == _fr_show(c)
-    @test DI.gradient(_fr_outer, AutoIRDiff(chainrules_warn = false), x) == g
-    @test IRDiff._RULE_NOTES[] === nothing
+    @test DI.gradient(_fr_outer, AutoSIRGrad(chainrules_warn = false), x) == g
+    @test SIRGrad._RULE_NOTES[] === nothing
 
     # The lines are aligned, short enough for a terminal, and the same with and without colors
     c = find_rules(x -> sum(_fr_chain.(x .* 2)) + _fr_outer(x), x; recursive = true)
@@ -159,7 +161,7 @@ end
     @test colored != text && replace(colored, r"\e\[[0-9;]*m" => "") == text
 
     # Forward mode, with a function that calls itself
-    c = find_rules(_fr_power, x, 2; recursive = true, backend = AutoIRDiffForward())
+    c = find_rules(_fr_power, x, 2; recursive = true, backend = AutoSIRGradForward())
     @test any(d -> d.f === _fr_power, c.calls)
     # A broadcast follows the rule of its function, and keywords are shown as such
     c = find_rules(x -> sum(_fr_chain.(x); dims = 1)[1], x; recursive = true)
@@ -169,5 +171,5 @@ end
     @test last(_fr_sources(c)) === :ChainRules
     # What cannot be differentiated says so, as the derivative does
     @test_throws ArgumentError find_rules(_fr_power, x, 2; recursive = true)
-    @test IRDiff._RULE_NOTES[] === nothing
+    @test SIRGrad._RULE_NOTES[] === nothing
 end

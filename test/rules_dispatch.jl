@@ -1,7 +1,7 @@
 # Rule dispatch, EnzymeRules/ChainRules priorities, ComponentArrays, and hvcat.
 module RulesDispatchTests
 using Test
-using IRDiff
+using SIRGrad
 using LinearAlgebra
 using JLArrays
 using FiniteDifferences
@@ -12,11 +12,11 @@ import DifferentiationInterface as DI
 
 const _AUDIT_FDM = central_fdm(5, 1)
 # These tests check rules of ChainRules on purpose: no warning for them
-const _AUDIT_R = AutoIRDiff(chainrules_warn = false)
-const _AUDIT_F = AutoIRDiffForward(chainrules_warn = false)
+const _AUDIT_R = AutoSIRGrad(chainrules_warn = false)
+const _AUDIT_F = AutoSIRGradForward(chainrules_warn = false)
 
 @testset "hvcat of numbers" begin
-    F, R = AutoIRDiffForward(), AutoIRDiff()
+    F, R = AutoSIRGradForward(), AutoSIRGrad()
     x = [0.7, 1.3]
     for f in (x -> det([x[1] 1.0; 2.0 x[2]]), x -> sum([x[1] 2; 3 x[2]; x[2] 1] * x))
         g = FiniteDifferences.grad(_AUDIT_FDM, f, x)[1]
@@ -27,7 +27,7 @@ const _AUDIT_F = AutoIRDiffForward(chainrules_warn = false)
             @test DI.hessian(f, b, x)≈H rtol=1e-6
         end
     end
-    @test_throws DimensionMismatch IRDiff._hvcat_loop((2, 1), 1.0, 2.0, 3.0)
+    @test_throws DimensionMismatch SIRGrad._hvcat_loop((2, 1), 1.0, 2.0, 3.0)
 end
 
 # A rule of `EnzymeRules` may modify the arrays that it receives (`Duplicated`): the reverse of the code before the call
@@ -53,7 +53,7 @@ end
 @testset "Rule for a function that modifies its argument" begin
     x = [1.0, 2.0, 3.0]
     @test DI.gradient(
-        x -> (y = copy(x); s = sum(y .^ 2); s + _audit_clear(y)), AutoIRDiff(), x) ≈
+        x -> (y = copy(x); s = sum(y .^ 2); s + _audit_clear(y)), AutoSIRGrad(), x) ≈
           2x
     @test DI.gradient(x -> sum(x) + _audit_sum_sq(x), _AUDIT_R, x) ≈ 1 .+ 2x
 end
@@ -78,14 +78,14 @@ end
 @testset "enzyme_rules = false" begin
     f(x) = sum(abs2, x) + _audit_twice(x[1])
     x = [1.0, 2.0]
-    @test DI.gradient(f, AutoIRDiff(), x) ≈ [7.0, 4.0]
-    @test DI.gradient(f, AutoIRDiff(; enzyme_rules = false), x) ≈ [4.0, 4.0]
-    @test DI.gradient(f, AutoIRDiffForward(), x) ≈ [7.0, 4.0]
-    @test DI.gradient(f, AutoIRDiffForward(; enzyme_rules = false), x) ≈ [4.0, 4.0]
-    # The rules of IRDiff itself stay
+    @test DI.gradient(f, AutoSIRGrad(), x) ≈ [7.0, 4.0]
+    @test DI.gradient(f, AutoSIRGrad(; enzyme_rules = false), x) ≈ [4.0, 4.0]
+    @test DI.gradient(f, AutoSIRGradForward(), x) ≈ [7.0, 4.0]
+    @test DI.gradient(f, AutoSIRGradForward(; enzyme_rules = false), x) ≈ [4.0, 4.0]
+    # The rules of SIRGrad itself stay
     @test DI.gradient(
-        x -> sum(abs2, [3.0 1.0; 1.0 2.0] \ x), AutoIRDiff(; enzyme_rules = false), x) ≈
-          DI.gradient(x -> sum(abs2, [3.0 1.0; 1.0 2.0] \ x), AutoIRDiff(), x)
+        x -> sum(abs2, [3.0 1.0; 1.0 2.0] \ x), AutoSIRGrad(; enzyme_rules = false), x) ≈
+          DI.gradient(x -> sum(abs2, [3.0 1.0; 1.0 2.0] \ x), AutoSIRGrad(), x)
 end
 
 # Which rule is used: `@import_chainrule` before `EnzymeRules`, `@ignore_rules` for none. Each rule is wrong on purpose
@@ -112,20 +112,20 @@ for (name, k_enzyme, k_chain) in (
         ChainRulesCore.frule((_, dx), ::typeof($name), x::Float64) = (2x, $k_chain * dx)
     end
 end
-IRDiff.@import_chainrule _audit_rule_i
-IRDiff.@ignore_rules _audit_rule_n
+SIRGrad.@import_chainrule _audit_rule_i
+SIRGrad.@ignore_rules _audit_rule_n
 
 @testset "Rule priority: @import_chainrule, @ignore_rules" begin
     for (f, k) in ((_audit_rule_e, 5), (_audit_rule_i, 7), (_audit_rule_n, 2))
         g(x) = f(x[1]) + x[2]^2
         x = [1.0, 2.0]
-        @test DI.gradient(g, AutoIRDiff(), x) ≈ [k, 4.0]
-        @test DI.gradient(g, AutoIRDiffForward(), x) ≈ [k, 4.0]
+        @test DI.gradient(g, AutoSIRGrad(), x) ≈ [k, 4.0]
+        @test DI.gradient(g, AutoSIRGradForward(), x) ≈ [k, 4.0]
     end
-    @test IRDiff.ignores_rules(
-        IRDiff.FuncRef(_audit_rule_n), IRDiff.TypeRef(Tuple{Float64}))
-    @test !IRDiff.ignores_rules(
-        IRDiff.FuncRef(_audit_rule_i), IRDiff.TypeRef(Tuple{Float64}))
+    @test SIRGrad.ignores_rules(
+        SIRGrad.FuncRef(_audit_rule_n), SIRGrad.TypeRef(Tuple{Float64}))
+    @test !SIRGrad.ignores_rules(
+        SIRGrad.FuncRef(_audit_rule_i), SIRGrad.TypeRef(Tuple{Float64}))
 end
 
 # Structs whose constructor checks or changes its fields: a cotangent, built field by field, must not go through it
@@ -157,7 +157,7 @@ end
 _checked_pair(x) = _read_checked(_CheckedPair((x[1], x[2]), x[3]))
 _checked_array(x) = _read_checked(_CheckedArray(x[1:2], x[3]))
 @testset "Rules for structs with a constructor of their own" begin
-    R = AutoIRDiff(chainrules_warn = false)
+    R = AutoSIRGrad(chainrules_warn = false)
     @test DI.gradient(_checked_pair, R, [2.0, 3.0, -0.5]) == [-0.5, -3, 2]
     @test DI.gradient(_checked_pair, R, [5.0, 3.0, 0.5]) == [0.5, -3, 5]
     @test DI.gradient(_checked_array, R, [-2.0, -3.0, 0.5]) == [0.5, 0.5, -5]
@@ -175,7 +175,7 @@ end
 @testset "Cotangents are independent of primal ordering" begin
     endpoints = _OrderedEndpoints(0.0, 1.0)
     d = ChainRulesCore.Tangent{_OrderedEndpoints}(; a = 2.0, b = -2.0)
-    dx = IRDiff._active_tangent_to_value(endpoints, d)
+    dx = SIRGrad._active_tangent_to_value(endpoints, d)
     @test (dx.a, dx.b) == (2.0, -2.0)
 end
 
@@ -192,8 +192,8 @@ for (name, widths) in ((:_audit_four, (4,)), (:_audit_eight, (8,)), (:_audit_bot
 end
 
 @testset "Automatic gradient width respects all rules" begin
-    auto = AutoIRDiffForward()
-    fixed = AutoIRDiffForward(chunksize = 12)
+    auto = AutoSIRGradForward()
+    fixed = AutoSIRGradForward(chunksize = 12)
     loss(z) = _audit_both(sum(z))
     common(z) = _audit_four(z[1]) + _audit_both(z[end])
     conflict(z) = _audit_four(z[1]) + _audit_eight(z[end])
@@ -206,11 +206,11 @@ end
     end
     x = ones(12)
     @test DI.pick_batchsize(auto, 12) === DI.pick_batchsize(fixed, 12)
-    @test_throws IRDiff.EnzymeWidthError DI.prepare_gradient(loss, fixed, x)
-    @test DI.gradient(loss, AutoIRDiffForward(chunksize = 4), x) == fill(4, 12)
+    @test_throws SIRGrad.EnzymeWidthError DI.prepare_gradient(loss, fixed, x)
+    @test DI.gradient(loss, AutoSIRGradForward(chunksize = 4), x) == fill(4, 12)
     @test DI.gradient(common, auto, x) == [4; zeros(10); 4]
     @test_throws "No common automatic batch width" DI.prepare_gradient(conflict, auto, x)
-    @test_throws IRDiff.EnzymeWidthError DI.pushforward(loss, auto, x, (x, x))
+    @test_throws SIRGrad.EnzymeWidthError DI.pushforward(loss, auto, x, (x, x))
 end
 
 @noinline _audit_noinline_constant(x) = x * x
@@ -248,13 +248,14 @@ end
     dirs = ([1.0], [2.0])
     f(z) = _audit_width_two(z[1])
     g(z) = _audit_noinline_constant(z[1]) + z[1]
-    b = AutoIRDiffForward()
-    @test_throws IRDiff.EnzymeWidthError DI.pushforward(f, b, x, (dirs[1],))
+    b = AutoSIRGradForward()
+    @test_throws SIRGrad.EnzymeWidthError DI.pushforward(f, b, x, (dirs[1],))
     @test DI.pushforward(f, b, x, dirs) == (23.0, 46.0)
-    @test_throws IRDiff.EnzymeWidthError DI.pushforward(f, b, x, (dirs..., x))
-    @test DI.pushforward(f, AutoIRDiffForward(enzyme_rules = false), x, dirs) == (6.0, 12.0)
+    @test_throws SIRGrad.EnzymeWidthError DI.pushforward(f, b, x, (dirs..., x))
+    @test DI.pushforward(f, AutoSIRGradForward(enzyme_rules = false), x, dirs) ==
+          (6.0, 12.0)
     @test DI.pushforward(g, b, x, dirs) == (1.0, 2.0)
-    @test DI.gradient(g, AutoIRDiff(), x) == [1.0]
+    @test DI.gradient(g, AutoSIRGrad(), x) == [1.0]
     h(z) = _audit_lane(z[1])
     p = @test_logs (:warn, r"width 2.*scalar rule") DI.prepare_pushforward(h, b, x, dirs)
     @test_logs begin
@@ -280,7 +281,7 @@ function EnzymeCore.EnzymeRules.reverse(config, ::EnzymeCore.Const{typeof(_audit
     return (y.val * dret.val, x.val * dret.val)
 end
 @testset "overwritten(config) for a rule of EnzymeRules" begin
-    @test DI.gradient(x -> _audit_ow(x[1], x[2]), AutoIRDiff(), [3.0, 2.0]) ≈ [2.0, 3.0]
+    @test DI.gradient(x -> _audit_ow(x[1], x[2]), AutoSIRGrad(), [3.0, 2.0]) ≈ [2.0, 3.0]
 end
 
 # Deliberately distinct factors reveal which rule ran (scalar, batch or Julia body).
@@ -316,15 +317,15 @@ end
 
 @testset "EnzymeRules keyword dispatch" begin
     x = [3.0, 1.0]
-    for b in (AutoIRDiff(), AutoIRDiffForward())
+    for b in (AutoSIRGrad(), AutoSIRGradForward())
         @test DI.gradient(x -> _audit_kw_on(x[1]; scale = 2.0) + x[2], b, x) ≈ [200.0, 1.0]
         @test DI.gradient(x -> _audit_kw_off(x[1]; scale = 2.0) + x[2], b, x) ≈ [2.0, 1.0]
         @test DI.gradient(x -> _audit_kw_off(x[1]; scale = x[2]), b, x) ≈ [1.0, 3.0]
         @test DI.gradient(x -> _audit_kw_off(x[1]; offset = 2), b, x) ≈ [1.0, 0.0]
     end
     dirs = ([1.0, 1.0], [2.0, 4.0])
-    b = AutoIRDiffForward()
-    @test DI.gradient(x -> _audit_kw_off(x[1]; scale = 2), AutoIRDiff(), x) == [200.0, 0.0]
+    b = AutoSIRGradForward()
+    @test DI.gradient(x -> _audit_kw_off(x[1]; scale = 2), AutoSIRGrad(), x) == [200.0, 0.0]
     @test DI.pushforward(x -> _audit_kw_off(x[1]; scale = 2), b, x, (dirs[1],)) == (200.0,)
     @test DI.pushforward(x -> _audit_kw_off(x[1]; scale = 2, shift = 3), b, x, dirs) ==
           (200.0, 400.0)
@@ -332,7 +333,7 @@ end
     @test DI.pushforward(x -> _audit_kw_on(x[1]; scale = 2), b, x, dirs) == (200.0, 400.0)
     @test DI.pushforward(x -> _audit_kw_off(x[1]; scale = x[2]), b, x, dirs) == (4.0, 14.0)
     for backend in (
-        AutoIRDiff(; enzyme_rules = false), AutoIRDiffForward(; enzyme_rules = false))
+        AutoSIRGrad(; enzyme_rules = false), AutoSIRGradForward(; enzyme_rules = false))
         @test DI.gradient(x -> _audit_kw_off(x[1]; scale = 2), backend, x) ≈ [2.0, 0.0]
     end
 end
@@ -368,7 +369,7 @@ end
     for (f, expected) in ((x -> _audit_imported(x[1]), [10.0, 0.0]),
         (x -> sum(_audit_imported(x)), 20x), (x -> sum(_audit_imported.(x)), 20x),
         (x -> _audit_imported(x[1]) * _audit_imported(3.0), [90.0, 0.0]))
-        @test DI.gradient(f, AutoIRDiff(), x) ≈ expected
+        @test DI.gradient(f, AutoSIRGrad(), x) ≈ expected
     end
     rule = find_rules(_audit_imported, 0.5).rules[1]
     @test rule.source === :EnzymeRules && rule.used
@@ -404,12 +405,12 @@ _audit_view_write(x) = (w = copy(x); _audit_first2(w)[1] = x[3] * 3; sum(w .^ 2)
     end
     @test err isa ArgumentError && occursin("@ignore_rules", err.msg) &&
           occursin("_audit_first2", err.msg)
-    IRDiff.@ignore_rules _audit_first2(::Vector{Float64})
-    @test DI.gradient(_audit_view_write, AutoIRDiff(), x) ≈ [0.0, 2.6, 20 * -0.4]
+    SIRGrad.@ignore_rules _audit_first2(::Vector{Float64})
+    @test DI.gradient(_audit_view_write, AutoSIRGrad(), x) ≈ [0.0, 2.6, 20 * -0.4]
 end
 
 # ComponentArrays: its rules for ChainRules, written for Zygote, do not see a write in the array; the extension of
-# IRDiff ignores them, and the code is differentiated
+# SIRGrad ignores them, and the code is differentiated
 using ComponentArrays: ComponentArrays, ComponentVector, getdata
 const _AUDIT_U = ComponentVector(a = 0.7, b = [1.3, -0.4], c = (d = 0.5, e = [0.2, 0.9]))
 const _AUDIT_W = [1.0 0.5; -0.3 2.0]
@@ -422,14 +423,14 @@ const _AUDIT_CA = [
 ]
 
 @testset "ComponentArrays" begin
-    FR = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
+    FR = DI.SecondOrder(AutoSIRGradForward(), AutoSIRGrad())
     @testset "$name" for (name, f) in _AUDIT_CA
         g = grad(central_fdm(5, 1), f, _AUDIT_U)[1]
-        @test DI.gradient(f, AutoIRDiff(), _AUDIT_U) ≈ g
-        @test DI.gradient(f, AutoIRDiffForward(), _AUDIT_U) ≈ g
+        @test DI.gradient(f, AutoSIRGrad(), _AUDIT_U) ≈ g
+        @test DI.gradient(f, AutoSIRGradForward(), _AUDIT_U) ≈ g
         @test DI.hessian(f, FR, _AUDIT_U) ≈
               jacobian(
-            central_fdm(5, 1), v -> DI.gradient(f, AutoIRDiffForward(), v), _AUDIT_U)[1]
+            central_fdm(5, 1), v -> DI.gradient(f, AutoSIRGradForward(), v), _AUDIT_U)[1]
     end
 end
 
@@ -444,18 +445,18 @@ _audit_warn_imp(x) = x^2
 function ChainRulesCore.rrule(::typeof(_audit_warn_imp), x)
     (_audit_warn_imp(x), dy -> (NoTangent(), 2x * dy))
 end
-IRDiff.@import_chainrule _audit_warn_imp(::Float64)
+SIRGrad.@import_chainrule _audit_warn_imp(::Float64)
 
 @testset "Warning for a rule of ChainRules" begin
     x = [3.0, 1.0]
     f = x -> _audit_warn_sq(x[1]) + x[2]
     @test_logs (:warn, r"@ignore_rules .*_audit_warn_sq\(::Float64\)") DI.gradient(
-        f, AutoIRDiff(), x)
+        f, AutoSIRGrad(), x)
     @test_logs (:warn, r"`frule` of `.*_audit_warn_sq") DI.gradient(
-        f, AutoIRDiffForward(), x)
+        f, AutoSIRGradForward(), x)
     g = x -> _audit_warn_sq(x[1]) * x[2]
-    @test_logs DI.gradient(g, AutoIRDiff(chainrules_warn = false), x)
-    @test_logs DI.gradient(x -> _audit_warn_imp(x[1]), AutoIRDiff(), x)
+    @test_logs DI.gradient(g, AutoSIRGrad(chainrules_warn = false), x)
+    @test_logs DI.gradient(x -> _audit_warn_imp(x[1]), AutoSIRGrad(), x)
 end
 
 # An `rrule` whose result has another type than that of the call (NNlib gives an array for `broadcasted(relu, x)`):
@@ -469,15 +470,15 @@ end
     x = [0.7, 1.3]
     f = x -> (p = _audit_pair(x); p[1] * p[2])
     err = try
-        DI.gradient(f, AutoIRDiff(chainrules_warn = false), x)
+        DI.gradient(f, AutoSIRGrad(chainrules_warn = false), x)
         nothing
     catch e
         e
     end
     @test err isa ArgumentError && occursin("@ignore_rules ", err.msg) &&
           occursin("_audit_pair(::Array)", err.msg)
-    IRDiff.@ignore_rules _audit_pair(::Vector{Float64})
-    @test DI.gradient(f, AutoIRDiff(), x) ≈ [2.6, 1.4]
+    SIRGrad.@ignore_rules _audit_pair(::Vector{Float64})
+    @test DI.gradient(f, AutoSIRGrad(), x) ≈ [2.6, 1.4]
 end
 
 # Forward mode: a reduction with `dims` and an `init` of the type of the numbers (NNlib for `softmax`), or with an
@@ -487,7 +488,7 @@ end
     fs = [x -> sum(maximum(reshape(x, 3, 4); dims = 1, init = -Inf) .^ 2),
         x -> sum(Base.FastMath.@fastmath maximum(reshape(x, 3, 4); dims = 2)),
         x -> sum(sum(reshape(x, 3, 4) .^ 2; dims = 1, init = 0.0))]
-    for f in fs, b in (AutoIRDiffForward(), AutoIRDiffForward(chunksize = 3))
+    for f in fs, b in (AutoSIRGradForward(), AutoSIRGradForward(chunksize = 3))
         @test DI.gradient(f, b, x) ≈ grad(central_fdm(5, 1), f, x)[1]
     end
 end

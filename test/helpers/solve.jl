@@ -1,8 +1,8 @@
 # Shared setup for linear solve and dense factorization tests.
-using IRDiff, LinearAlgebra, Random, Test
+using SIRGrad, LinearAlgebra, Random, Test
 import DifferentiationInterface as DI
 
-const F, R = AutoIRDiffForward(), AutoIRDiff()
+const F, R = AutoSIRGradForward(), AutoSIRGrad()
 const FR, RF = DI.SecondOrder(F, R), DI.SecondOrder(R, F)
 
 # Reference: the normal equations in `BigFloat`, with finite differences

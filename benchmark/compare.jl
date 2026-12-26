@@ -1,18 +1,18 @@
 # julia --threads=1 --project=benchmark benchmark/compare.jl results.csv [operation ...]
 # julia --threads=4 --project=benchmark benchmark/compare.jl threads.csv Threads
-using BenchmarkTools, LinearAlgebra, IRDiff
+using BenchmarkTools, LinearAlgebra, SIRGrad
 import DifferentiationInterface as DI
 import Enzyme, ForwardDiff, Mooncake
 include("workloads.jl")
 const W = Workloads
-const IRF, IRR = AutoIRDiffForward(), AutoIRDiff()
+const IRF, IRR = AutoSIRGradForward(), AutoSIRGrad()
 const EF, ER = DI.AutoEnzyme(mode = Enzyme.Forward), DI.AutoEnzyme(mode = Enzyme.Reverse)
 const MF, MR = DI.AutoMooncakeForward(config = nothing), DI.AutoMooncake(config = nothing)
 const FD = DI.AutoForwardDiff()
-const REVERSE = ("IRDiff" => IRR, "Enzyme" => ER, "Mooncake" => MR)
-const FORWARD = ("IRDiff" => IRF, "Enzyme" => EF, "Mooncake" => MF, "ForwardDiff" => FD)
-const SECOND = ("IRDiff" => DI.SecondOrder(IRF, IRR), "Enzyme" => DI.SecondOrder(EF, ER),
-    "Mooncake" => DI.SecondOrder(MF, MR), "FD over IRDiff" => DI.SecondOrder(FD, IRR),
+const REVERSE = ("SIRGrad" => IRR, "Enzyme" => ER, "Mooncake" => MR)
+const FORWARD = ("SIRGrad" => IRF, "Enzyme" => EF, "Mooncake" => MF, "ForwardDiff" => FD)
+const SECOND = ("SIRGrad" => DI.SecondOrder(IRF, IRR), "Enzyme" => DI.SecondOrder(EF, ER),
+    "Mooncake" => DI.SecondOrder(MF, MR), "FD over SIRGrad" => DI.SecondOrder(FD, IRR),
     "ForwardDiff" => DI.SecondOrder(FD, FD))
 const OPERATIONS = ("Gradient", "VJP", "Batched VJP", "In-place VJP", "JVP",
     "Batched JVP", "In-place JVP", "Jacobian", "HVP", "Hessian", "Derivative")
@@ -180,7 +180,7 @@ function main(args)
     all(in((OPERATIONS..., "Threads")), groups) ||
         error("Expected one of $OPERATIONS, or Threads")
     @show VERSION Sys.ARCH Sys.CPU_NAME Threads.nthreads() BLAS.get_config() SECONDS
-    for m in (IRDiff, DI, Enzyme, Mooncake, ForwardDiff, BenchmarkTools)
+    for m in (SIRGrad, DI, Enzyme, Mooncake, ForwardDiff, BenchmarkTools)
         println(m, " ", pkgversion(m))
     end
     open(first(args), "w") do io

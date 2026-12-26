@@ -1,10 +1,10 @@
 # Kernels
 
-IRDiff differentiates the kernels of [KernelAbstractions](https://github.com/JuliaGPU/KernelAbstractions.jl) and of
+SIRGrad differentiates the kernels of [KernelAbstractions](https://github.com/JuliaGPU/KernelAbstractions.jl) and of
 KernelInterface, the smaller package on which it is built, in both modes.
 
 ```julia
-using IRDiff, KernelAbstractions
+using SIRGrad, KernelAbstractions
 import DifferentiationInterface as DI
 
 @kernel function square!(y, @Const(x), a)
@@ -18,8 +18,8 @@ function f(x)
     return sum(y)
 end
 
-DI.gradient(f, AutoIRDiff(), [1.0, 2.0, 3.0])          # reverse mode
-DI.gradient(f, AutoIRDiffForward(), [1.0, 2.0, 3.0])   # forward mode
+DI.gradient(f, AutoSIRGrad(), [1.0, 2.0, 3.0])          # reverse mode
+DI.gradient(f, AutoSIRGradForward(), [1.0, 2.0, 3.0])   # forward mode
 ```
 
 Nothing has to be declared for a kernel. A kernel launched with KernelInterface alone works in the same way:
@@ -42,9 +42,9 @@ end
 
 ## How it works
 
-In forward mode, IRDiff replaces the launch by that of another kernel, which computes the values and their derivatives
+In forward mode, SIRGrad replaces the launch by that of another kernel, which computes the values and their derivatives
 together. In reverse mode there are two: one for the values, which keeps what the derivative needs, then one that goes backwards.
-The back end compiles these kernels as any other: IRDiff has no code for a given GPU. The tests run on `Array` and on `JLArray`,
+The back end compiles these kernels as any other: SIRGrad has no code for a given GPU. The tests run on `Array` and on `JLArray`,
 which use the processor.
 
 The first kernel keeps little: the second one computes again what follows from the arguments, from the position of the item and from the
@@ -61,7 +61,7 @@ barriers in the reverse pass, in the opposite order.
 Items that read the same entry of an array add to the same derivative. These sums are atomic, and their order is not fixed: the last
 digits of a gradient may change from one run to the next.
 
-KernelAbstractions 0.10.9 or later is needed: before, its kernels did not go through KernelInterface. The rest of IRDiff works with
+KernelAbstractions 0.10.9 or later is needed: before, its kernels did not go through KernelInterface. The rest of SIRGrad works with
 KernelAbstractions 0.9 too.
 
 ## What works
@@ -83,12 +83,12 @@ KernelAbstractions 0.9 too.
 Second derivatives work with forward over reverse, and forward over forward:
 
 ```julia
-DI.hessian(f, DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff()), x)
+DI.hessian(f, DI.SecondOrder(AutoSIRGradForward(), AutoSIRGrad()), x)
 ```
 
 A struct that holds arrays needs `Adapt.@adapt_structure`, as for the kernel itself.
 
-An array that receives derivatives must have one. A buffer that is a global or a `DI.Constant` has none: IRDiff throws an error
+An array that receives derivatives must have one. A buffer that is a global or a `DI.Constant` has none: SIRGrad throws an error
 which says to pass it as a `DI.Cache`.
 
 ## Planned
@@ -102,5 +102,5 @@ These throw an error that names the function, and never give a wrong derivative.
 - `@atomic` with another operation than `+` and `-`, and the atomic reads and writes, on an array with derivatives.
 - Groups as large as those of the kernel itself: a derivative uses more memory on the stack, so the back end may only accept smaller groups
   for it. Its error gives the largest size.
-- A kernel that works in sub-groups, compiled by `KI.kernel_function` with other keyword arguments than `sub_group_size`: IRDiff cannot
+- A kernel that works in sub-groups, compiled by `KI.kernel_function` with other keyword arguments than `sub_group_size`: SIRGrad cannot
   find the width of its sub-groups.

@@ -231,9 +231,9 @@ end
 # The calls that `rewrite_calls!` leaves as they are
 @noinline function _throw_unknown_loop(types::TypeRef)
     _params(types.type)[1] <: _ThreadsBody && throw(ArgumentError(
-        "IRDiff does not support reverse mode over forward mode for a `Threads.@threads` loop. Use \
-        `SecondOrder(AutoIRDiffForward(), AutoIRDiff())`."))
-    throw(ArgumentError("IRDiff reverse mode cannot differentiate a `Threads.@threads` loop whose body is only \
+        "SIRGrad does not support reverse mode over forward mode for a `Threads.@threads` loop. Use \
+        `SecondOrder(AutoSIRGradForward(), AutoSIRGrad())`."))
+    throw(ArgumentError("SIRGrad reverse mode cannot differentiate a `Threads.@threads` loop whose body is only \
         known when the program runs: `threading_run` is called with $(types.type)."))
 end
 
@@ -305,7 +305,7 @@ const _Synchronization = Union{
     Base.OncePerThread}
 
 struct _LoopInspection
-    config::IRDiffConfig
+    config::SIRGradConfig
     world::UInt
     seen::Vector{TypeRef}
     reused::Base.RefValue{Bool}     # `threadid()` is called: tasks may use the same memory in turn
@@ -313,7 +313,7 @@ end
 
 # Refuses the loops whose derivative depends on an order that is not recorded. Returns whether several tasks may use the
 # same memory one after the other: what a task overwrites must then be put back for the previous one.
-function _check_loop(body::TypeRef, config::IRDiffConfig, world::UInt)::Bool
+function _check_loop(body::TypeRef, config::SIRGradConfig, world::UInt)::Bool
     signature = TypeRef(Tuple{body.type,Int})
     _refuse_shared_variable(signature, config, world)
     c = _LoopInspection(config, world, TypeRef[], Ref(false))
@@ -321,9 +321,9 @@ function _check_loop(body::TypeRef, config::IRDiffConfig, world::UInt)::Bool
     return c.reused[]
 end
 @noinline function _throw_synchronization(what::String)
-    throw(ArgumentError("IRDiff reverse mode cannot differentiate a `Threads.@threads` loop that uses $what: the \
+    throw(ArgumentError("SIRGrad reverse mode cannot differentiate a `Threads.@threads` loop that uses $what: the \
 derivative depends on the order of the tasks, which is not recorded. Write the result of each iteration, or of each \
-group of iterations, in its own element of an array, and reduce this array after the loop. `AutoIRDiffForward()` \
+group of iterations, in its own element of an array, and reduce this array after the loop. `AutoSIRGradForward()` \
 supports a `SpinLock`."))
 end
 

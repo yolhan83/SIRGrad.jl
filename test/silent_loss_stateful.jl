@@ -53,7 +53,7 @@ include("helpers/silent.jl")
         d = Pair2(zeros(2), ones(2))
         accumulate_tangent!(d, Pair2([1.0, 2.0], [3.0, 4.0]))
         @test d.a == [1, 2] && d.b == [4, 5]
-        accumulate_tangent!(d, IRDiff.ChainRulesCore.Tangent{typeof(d)}(; b = [1.0, 1.0]))
+        accumulate_tangent!(d, SIRGrad.ChainRulesCore.Tangent{typeof(d)}(; b = [1.0, 1.0]))
         @test d.a == [1, 2] && d.b == [5, 6]
     end
     @testset "Buffer inside another object, used by each call" begin
@@ -104,7 +104,7 @@ include("helpers/silent.jl")
             x -> (A = gaps(x); s = sum(abs2, A); s + sum(eigenvalues!(A))), REV, X)
         @test check(
             x -> (A = gaps(x); sum(product!(zeros(3, 3), A, A)) + sum(abs2, A)), REV)
-        b = AutoIRDiff()
+        b = AutoSIRGrad()
         @test_logs (:warn, r"uses the `rrule`.*@ignore_rules.*chainrules_warn = false") DI.gradient(
             only_result(warned!), b, X)
         @test_logs (
@@ -185,7 +185,7 @@ const GLOBAL_WEIGHTS = [1.0, 2.0, 3.0]
         CALL_COUNTER[] *
         v))]
     @testset "$name" for (name, counter) in counters,
-        backend in (AutoIRDiff(), AutoIRDiffForward())
+        backend in (AutoSIRGrad(), AutoSIRGradForward())
 
         for f in (
             x -> sum(counter().(x)), x -> (y = similar(x); y .= counter().(x); sum(y)),
@@ -197,7 +197,7 @@ const GLOBAL_WEIGHTS = [1.0, 2.0, 3.0]
         @test DI.gradient(x -> sum(2 .* counter().(x) .+ x), backend, x) ≈ [3.0, 5.0, 7.0]
     end
     # Linear in `x`: the gradient must use the random numbers of the primal
-    @testset "random numbers" for backend in (AutoIRDiff(), AutoIRDiffForward())
+    @testset "random numbers" for backend in (AutoSIRGrad(), AutoSIRGradForward())
         for f in (x -> sum((v -> v * rand()).(x)), x -> sum(x .* rand.()),
             x -> (y = similar(x); y .= (v -> v * randn()).(x); sum(y)),
             x -> sum((v -> v * rand()).(@view x[1:2])))
@@ -206,7 +206,7 @@ const GLOBAL_WEIGHTS = [1.0, 2.0, 3.0]
         end
     end
     @testset "global array overwritten after the broadcast" for backend in (
-        AutoIRDiff(), AutoIRDiffForward())
+        AutoSIRGrad(), AutoSIRGradForward())
         GLOBAL_WEIGHTS .= [1.0, 2.0, 3.0]
         f(x) = (y = ((v, i) -> v * GLOBAL_WEIGHTS[i]).(x, 1:3); GLOBAL_WEIGHTS .= 7; sum(y))
         @test DI.gradient(f, backend, x) ≈ [1.0, 2.0, 3.0]
@@ -325,9 +325,9 @@ end;
 s)
 reads_in_task(a, b) = fetch(Threads.@spawn sum(a))
 @testset "Arguments that a function modifies" begin
-    modified(f) = IRDiff._call_params(
-        IRDiff.TypeRef(Tuple{typeof(f),Vector{Float64},Vector{Float64}}),
-        IRDiff.IRDiffConfig(), Base.get_world_counter()).mutated
+    modified(f) = SIRGrad._call_params(
+        SIRGrad.TypeRef(Tuple{typeof(f),Vector{Float64},Vector{Float64}}),
+        SIRGrad.SIRGradConfig(), Base.get_world_counter()).mutated
     @test modified(in_loop!) == [2, 3]
     @test modified(in_list!) == [2, 3]
     @test 2 in modified(in_copy!)

@@ -1,4 +1,4 @@
-# Build and execute real `juliac --experimental --trim=safe` binaries for IRDiff preparations.
+# Build and execute real `juliac --experimental --trim=safe` binaries for SIRGrad preparations.
 #
 # Slow (~2-3 minutes): kept out of the default `test/runtests.jl` run. Invoke directly:
 #     julia --project=test test/juliac.jl [program...]
@@ -54,7 +54,7 @@ const REVERSE_AND_FORWARD_PROGRAMS = [
 function reverse_program(src::AbstractString)
     return """
     module App
-    using IRDiff
+    using SIRGrad
     $src
     const P = static_prep(prepare_gradient(h, [1.0, 2.0]))
     function (@main)(args::Vector{String})::Cint
@@ -72,7 +72,7 @@ end
 function forward_program(src::AbstractString)
     return """
     module App
-    using IRDiff
+    using SIRGrad
     $src
     const P = static_prep(prepare_pushforward(h, [1.0, 2.0]))
     function (@main)(args::Vector{String})::Cint
@@ -91,7 +91,7 @@ end
 function program(setup::AbstractString, body::AbstractString)
     return """
     module App
-    using IRDiff, LinearAlgebra
+    using SIRGrad, LinearAlgebra
     $setup
     show_all(v::Number) = println(Core.stdout, v)
     show_all(v::AbstractArray) = foreach(show_all, v)
@@ -112,7 +112,7 @@ const GRADIENT = "grad(x, P) = value_and_gradient(P, h, x)[2]\n" *
                  "const P = static_prep(prepare_gradient(h, [1.0, 2.0]))"
 const HVP = "const Q = static_prep(prepare_pushforward(grad, [1.0, 2.0], P))"
 const HVP_BODY = "show_all(value_and_pushforward(Q, grad, x, [1.0, -0.5], P))"
-const DI_SETUP = "import DifferentiationInterface as DI\nconst B = AutoIRDiff()"
+const DI_SETUP = "import DifferentiationInterface as DI\nconst B = AutoSIRGrad()"
 
 const OTHER_PROGRAMS = [
     "hvp_broadcast" => ("h(x) = sum(sin.(x) .* x) + x[1] * x[2]\n$GRADIENT\n$HVP", HVP_BODY),
@@ -128,11 +128,11 @@ const OTHER_PROGRAMS = [
     "revolve" => (
         "function h(x); s = x[1]; for i in 1:25; s = 0.8 * sin(s) + 0.6 * s * x[2]; end; s; end\n" *
         "const P = static_prep(prepare_gradient(h, [1.0, 2.0]; " *
-        "backend = AutoIRDiff(checkpointing = Revolve(3))))",
+        "backend = AutoSIRGrad(checkpointing = Revolve(3))))",
         "show_all(value_and_gradient(P, h, x))"),
     "pullback_inplace" => (
         "h!(y, x) = (y .= x .^ 2 .* x[1]; nothing)\n" *
-        "const P = static_prep(IRDiff.prepare_pullback_inplace(h!, zeros(2), [1.0, 2.0]))",
+        "const P = static_prep(SIRGrad.prepare_pullback_inplace(h!, zeros(2), [1.0, 2.0]))",
         "show_all(value_and_pullback(P, h!, zeros(2), x, [1.0, 0.5]))"),
     "pushforward_inplace" => (
         "h!(y, x) = (y .= x .^ 2 .* x[1]; nothing)\n" *

@@ -3,7 +3,7 @@
 # julia --project=benchmark benchmark/invalidations/run.jl enzyme
 push!(LOAD_PATH, @__DIR__)
 using SnoopCompileCore
-using IRDiff
+using SIRGrad
 
 backend = only(ARGS)
 if backend == "mooncake"
@@ -28,21 +28,21 @@ function report(trees)
             for node in PreOrderDFS(root)
                 mi = node.mi
                 mi isa Core.MethodInstance && mi.def isa Method &&
-                    parentmodule(mi.def) === IRDiff || continue
+                    parentmodule(mi.def) === SIRGrad || continue
                 push!(affected, mi)
                 n += 1
                 if !isdefined(node, :parent) || !(node.parent.mi.def isa Method) ||
-                   parentmodule(node.parent.mi.def) !== IRDiff
+                   parentmodule(node.parent.mi.def) !== SIRGrad
                     push!(callers, mi.def.name)
                 end
             end
             n == 0 && continue
             visits += n
             println(n, " via ", tree.method, "\n  root ", root.mi,
-                "\n  IRDiff callers ", join(sort!(collect(callers)), ", "))
+                "\n  SIRGrad callers ", join(sort!(collect(callers)), ", "))
         end
     end
-    println("Julia $VERSION, $backend, IRDiff instances=", length(affected),
+    println("Julia $VERSION, $backend, SIRGrad instances=", length(affected),
         ", occurrences in trees=", visits)
 end
 

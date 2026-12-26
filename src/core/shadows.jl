@@ -145,7 +145,7 @@ end
 @generated function _zero_struct_noshare(x::T) where {T}
     (isstructtype(T) && !isabstracttype(T)) ||
         return :(throw(ArgumentError(string(
-            "IRDiff cannot create the shadow of a value of type ", T))))
+            "SIRGrad cannot create the shadow of a value of type ", T))))
     n = fieldcount(T)
     if !ismutabletype(T)
         n_min = Int(Core.Compiler.datatype_min_ninitialized(T))
@@ -175,7 +175,7 @@ end
 @generated function _zero_struct(x::T, seen::IdDict{Any,Any}) where {T}
     (isstructtype(T) && !isabstracttype(T)) ||
         return :(throw(ArgumentError(string(
-            "IRDiff cannot create the shadow of a value of type ", T))))
+            "SIRGrad cannot create the shadow of a value of type ", T))))
     n = fieldcount(T)
     if !ismutabletype(T)
         # The last fields may be undefined (`du2` of a `Tridiagonal`)

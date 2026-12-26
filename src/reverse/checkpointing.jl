@@ -146,7 +146,7 @@ function _reverse_replayed_loop!(r::_RevRegion, idx::Int, op::ForOp, c::_Carried
     (; ctx, b, block) = r
     n_checkpoints = (ctx.config.checkpointing::Revolve).n_checkpoints
     schedule = emit!(b, block,
-        Expr(:call, GlobalRef(IRDiff, :_cached_revolve_schedule), n_iter, n_checkpoints),
+        Expr(:call, GlobalRef(SIRGrad, :_cached_revolve_schedule), n_iter, n_checkpoints),
         TypeRef(Vector{Tuple{UInt8,Int,Int}}))
     n_actions = emit!(
         b, block, Expr(:call, GlobalRef(Base, :length), schedule), TypeRef(Int))
@@ -159,13 +159,13 @@ function _reverse_replayed_loop!(r::_RevRegion, idx::Int, op::ForOp, c::_Carried
         push!(inits,
             _raw(v) isa Undef ?
             Operand(emit!(
-                b, block, Expr(:call, GlobalRef(IRDiff, :_arbitrary_value), T.type), T)) :
+                b, block, Expr(:call, GlobalRef(SIRGrad, :_arbitrary_value), T.type), T)) :
             resolve_val(r.am, v))
     end
     state = emit!(b, block, Expr(:call, Core.tuple, _raws(inits)...), S)
     buffer = emit_get_stack!(b, block, ctx.revolve_ckpt_slots[idx].index, S)
     checkpoints = emit!(b, block,
-        Expr(:call, GlobalRef(IRDiff, :_revolve_ckpt_buf!), buffer, n_iter, n_checkpoints),
+        Expr(:call, GlobalRef(SIRGrad, :_revolve_ckpt_buf!), buffer, n_iter, n_checkpoints),
         TypeRef(Vector{S.type}))
 
     types = vcat(TypeList((S.type,)), c.types)
@@ -265,7 +265,7 @@ function _reverse_replayed_step!(p::_Replay, block::Block, args::Vector{BlockArg
         k::SSAValue)::Vector{Any}
     (; r, op) = p
     (; ctx, b) = r
-    ptrs = emit!(b, block, Expr(:call, GlobalRef(IRDiff, :checkpoint_ptrs), b.tape_arg),
+    ptrs = emit!(b, block, Expr(:call, GlobalRef(SIRGrad, :checkpoint_ptrs), b.tape_arg),
         TypeRef(Any))
     index = _replay_index!(p, block, k)
     _, recorded = _compute_block_primal_needs(ctx, op.body, r.needed)

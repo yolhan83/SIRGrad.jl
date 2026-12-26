@@ -92,7 +92,7 @@ end
 @inline reset_tangent(dx::Union{ADPrep,ForwardADPrep}) = dx
 
 Base.@constprop :aggressive function _prepare_forward(
-        inplace::Val{I}, f, args::Tuple, contexts::Tuple, config::IRDiffConfig) where {I}
+        inplace::Val{I}, f, args::Tuple, contexts::Tuple, config::SIRGradConfig) where {I}
     ctx = map(_unwrap_arg, contexts)
     ctx_tangents = config.width == 1 ? map(_context_tangent, contexts) :
                    map(c -> _context_tangent_batch(Val(config.width), c), contexts)
@@ -104,7 +104,7 @@ Base.@constprop :aggressive function _prepare_forward(
 end
 
 """
-    prepare_pushforward(f, x, contexts...; backend = AutoIRDiffForward(), width = 1) -> ForwardADPrep
+    prepare_pushforward(f, x, contexts...; backend = AutoSIRGradForward(), width = 1) -> ForwardADPrep
 
 Compile the forward-mode derivative of `f(x, contexts...)` with respect to `x`. Pass `width > 1` to
 propagate `width` tangent directions simultaneously in a single pass. Wrap a mutable context in
@@ -112,27 +112,29 @@ propagate `width` tangent directions simultaneously in a single pass. Wrap a mut
 """
 function prepare_pushforward(
         f, x, contexts...;
-        backend::AutoIRDiffForward = AutoIRDiffForward(),
+        backend::AutoSIRGradForward = AutoSIRGradForward(),
         width::Int = 1)
-    width >= 1 || throw(ArgumentError("IRDiff forward mode width must be >= 1, got $width"))
+    width >= 1 ||
+        throw(ArgumentError("SIRGrad forward mode width must be >= 1, got $width"))
     _check_input(x)
     return _prepare_forward(
-        Val(false), f, (x,), contexts, _with_width(IRDiffConfig(backend), width))
+        Val(false), f, (x,), contexts, _with_width(SIRGradConfig(backend), width))
 end
 
 """
-    prepare_pushforward_inplace(f!, y, x, contexts...; backend = AutoIRDiffForward(), width = 1) -> ForwardADPrep
+    prepare_pushforward_inplace(f!, y, x, contexts...; backend = AutoSIRGradForward(), width = 1) -> ForwardADPrep
 
 Same as [`prepare_pushforward`](@ref) for a function `f!(y, x, contexts...)` writing its result into `y`.
 """
 function prepare_pushforward_inplace(
         f!, y, x, contexts...;
-        backend::AutoIRDiffForward = AutoIRDiffForward(),
+        backend::AutoSIRGradForward = AutoSIRGradForward(),
         width::Int = 1)
-    width >= 1 || throw(ArgumentError("IRDiff forward mode width must be >= 1, got $width"))
+    width >= 1 ||
+        throw(ArgumentError("SIRGrad forward mode width must be >= 1, got $width"))
     _check_input(x)
     return _prepare_forward(
-        Val(true), f!, (y, x), contexts, _with_width(IRDiffConfig(backend), width))
+        Val(true), f!, (y, x), contexts, _with_width(SIRGradConfig(backend), width))
 end
 
 @inline _check_tangent(x, dx) = nothing
@@ -153,7 +155,7 @@ nothing)
 @inline _buffer_overlap(a, b::Tuple) = any(x -> _buffer_overlap(a, x), b)
 @inline _buffer_overlap(a::Tuple, b::Tuple) = any(x -> _buffer_overlap(x, b), a)
 @noinline _throw_forward_overlap() = throw(ArgumentError(
-    "IRDiff.value_and_pushforward!: output buffers must be disjoint from the primal, input tangents and each other."))
+    "SIRGrad.value_and_pushforward!: output buffers must be disjoint from the primal, input tangents and each other."))
 @inline function _check_forward_buffers(ty::Tuple, y, x, tx::Tuple)
     _buffer_overlap(y, tx) && _throw_forward_overlap()
     for i in eachindex(ty)
@@ -229,7 +231,7 @@ end
     return t
 end
 @noinline _throw_inactive_output_tangent(y) = throw(ArgumentError(
-    "IRDiff forward mode: the primal returned a value of type $(typeof(y)) that carries no \\
+    "SIRGrad forward mode: the primal returned a value of type $(typeof(y)) that carries no \\
     tangent (its tangent type is `Nothing`), so the pushforward tangent is undefined. \\
     Differentiate a function with an active scalar output, or define a rule for it."))
 @inline _output_tangent_batch(::Val{B}, y, dy::TangentBatch{B}) where {B} = dy.vals
@@ -363,7 +365,7 @@ end
     return (y, dy.vals)
 end
 function value_and_pushforward_batch(
-        f, x, tx, contexts...; backend::AutoIRDiffForward = AutoIRDiffForward())
+        f, x, tx, contexts...; backend::AutoSIRGradForward = AutoSIRGradForward())
     tx isa Tuple || throw(ArgumentError("expected a tuple of tangents, got $(typeof(tx))"))
     B = length(tx)
     B == 0 && return (f(x, map(_unwrap_arg, contexts)...), ())
@@ -423,7 +425,7 @@ Batched directional derivatives of `f` at `x` along `tx`; see [`value_and_pushfo
 @inline pushforward_batch(prep::ForwardADPrep, args::Vararg{Any,N}) where {N} = value_and_pushforward_batch(
     _tangent_prep(prep), args...)[2]
 function pushforward_batch(
-        f, x, tx, contexts...; backend::AutoIRDiffForward = AutoIRDiffForward())
+        f, x, tx, contexts...; backend::AutoSIRGradForward = AutoSIRGradForward())
     tx isa Tuple || throw(ArgumentError("expected a tuple of tangents, got $(typeof(tx))"))
     isempty(tx) && return value_and_pushforward_batch(f, x, tx, contexts...; backend)[2]
     prep = prepare_pushforward(f, x, contexts...; backend, width = length(tx))
@@ -439,7 +441,7 @@ In-place version of [`pushforward_batch`](@ref).
     _tangent_prep(prep), ty, args...)[2]
 
 function value_and_pushforward(
-        f, x, dx, contexts...; backend::AutoIRDiffForward = AutoIRDiffForward())
+        f, x, dx, contexts...; backend::AutoSIRGradForward = AutoSIRGradForward())
     width = dx isa TangentBatch ? max(1, length(dx)) : 1
     prep = prepare_pushforward(f, x, contexts...; backend = backend, width = width)
     return value_and_pushforward(prep, f, x, dx, contexts...)
@@ -453,7 +455,7 @@ Directional derivative of `f` at `x` along `dx`; see [`value_and_pushforward`](@
 @inline pushforward(prep::ForwardADPrep, args::Vararg{Any,N}) where {N} = value_and_pushforward(
     _tangent_prep(prep), args...)[2]
 function pushforward(
-        f, x, dx, contexts...; backend::AutoIRDiffForward = AutoIRDiffForward())
+        f, x, dx, contexts...; backend::AutoSIRGradForward = AutoSIRGradForward())
     width = dx isa TangentBatch ? max(1, length(dx)) : 1
     prep = prepare_pushforward(f, x, contexts...; backend, width)
     return pushforward(prep, f, x, dx, contexts...)

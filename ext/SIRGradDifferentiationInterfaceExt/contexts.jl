@@ -2,16 +2,16 @@
  Backend Traits
 =============================================================================#
 
-DI.check_available(::IRDiff.AutoIRDiff) = true
-DI.inplace_support(::IRDiff.AutoIRDiff) = DI.InPlaceSupported()
-DI.pullback_performance(::IRDiff.AutoIRDiff) = DI.PullbackFast()
+DI.check_available(::SIRGrad.AutoSIRGrad) = true
+DI.inplace_support(::SIRGrad.AutoSIRGrad) = DI.InPlaceSupported()
+DI.pullback_performance(::SIRGrad.AutoSIRGrad) = DI.PullbackFast()
 
 # Second derivatives with a single backend: forward over reverse
-function DI.outer(b::IRDiff.AutoIRDiff)
-    IRDiff.AutoIRDiffForward(
+function DI.outer(b::SIRGrad.AutoSIRGrad)
+    SIRGrad.AutoSIRGradForward(
         b.chainrules_fallback, nothing, b.enzyme_rules, b.chainrules_warn, b.boxes_warn)
 end
-DI.hvp_mode(b::IRDiff.AutoIRDiff) = DI.hvp_mode(DI.SecondOrder(DI.outer(b), b))
+DI.hvp_mode(b::SIRGrad.AutoSIRGrad) = DI.hvp_mode(DI.SecondOrder(DI.outer(b), b))
 
 #=============================================================================
  Type-Stable Context Mapping & Tangent Helpers
@@ -23,11 +23,11 @@ DI.hvp_mode(b::IRDiff.AutoIRDiff) = DI.hvp_mode(DI.SecondOrder(DI.outer(b), b))
 
 @inline _context_activities() = ()
 @inline _context_activities(::DI.Constant, rest::Vararg{DI.Context}) = (
-    IRDiff.ACT_CONST, _context_activities(rest...)...)
+    SIRGrad.ACT_CONST, _context_activities(rest...)...)
 @inline _context_activities(::DI.Cache, rest::Vararg{DI.Context}) = (
-    IRDiff.ACT_DUPLICATED, _context_activities(rest...)...)
+    SIRGrad.ACT_DUPLICATED, _context_activities(rest...)...)
 @inline _context_activities(::DI.Context, rest::Vararg{DI.Context}) = (
-    IRDiff.ACT_CONST, _context_activities(rest...)...)
+    SIRGrad.ACT_CONST, _context_activities(rest...)...)
 
 @inline _copy_tangent(dx::AbstractArray) = copy(dx)
 @inline _copy_tangent(dx::Number) = dx
@@ -82,7 +82,7 @@ end
 @inline _write_seed!(dst::Union{AbstractArray,Base.RefValue,Tuple,NamedTuple}, src) = _write_tangent!(
     dst, src)
 @inline function _write_seed!(dst, src)
-    IRDiff.zero_shadow!(dst)
-    IRDiff.accumulate_tangent!(dst, src)
+    SIRGrad.zero_shadow!(dst)
+    SIRGrad.accumulate_tangent!(dst, src)
     return nothing
 end

@@ -2,7 +2,7 @@
  What the extensions may use, beside the exported functions
 
  A function of this list keeps its arguments and its meaning when the code that it belongs to is rewritten; a test
- checks that the extensions use nothing else of IRDiff.
+ checks that the extensions use nothing else of SIRGrad.
 =============================================================================#
 
 const _EXTENSION_INTERFACE = (

@@ -2,11 +2,11 @@
 # recorded, and gradients of functions that write in their memory after they read it.
 module RecomputedValues
 using Test
-using IRDiff
+using SIRGrad
 import ForwardDiff
 import DifferentiationInterface as DI
-const D = IRDiff
-const R = AutoIRDiff()
+const D = SIRGrad
+const R = AutoSIRGrad()
 const X = [0.7, -0.4, 1.3, 0.25, 0.9, -1.1]
 
 # The stacks of numbers of a tape, with those of the functions that are called
@@ -192,7 +192,7 @@ const CASES = Any[
             ((c, g),) -> g ≈ c .* expected, zip((1, 2), DI.pullback(f, R, x, (1.0, 2.0))))
     end
     v = [1.0, -0.5, 0.3, 0.8, -1.2, 0.4]
-    @test DI.hvp(f, DI.SecondOrder(AutoIRDiffForward(), R), X, (v,))[1] ≈
+    @test DI.hvp(f, DI.SecondOrder(AutoSIRGradForward(), R), X, (v,))[1] ≈
           ForwardDiff.hessian(f, X) * v
 end
 

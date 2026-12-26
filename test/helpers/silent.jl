@@ -1,14 +1,14 @@
 
 # A derivative is right or an error is thrown: it is never lost silently
 
-using IRDiff, JLArrays, LinearAlgebra, Random, SparseArrays, StaticArrays, Test
-using IRDiff: ChainRulesCore
-using IRDiff.EnzymeCore: EnzymeRules
+using SIRGrad, JLArrays, LinearAlgebra, Random, SparseArrays, StaticArrays, Test
+using SIRGrad: ChainRulesCore
+using SIRGrad.EnzymeCore: EnzymeRules
 import DifferentiationInterface as DI
 
 # These tests check rules of ChainRules on purpose: no warning for them
-const REV = AutoIRDiff(chainrules_warn = false, boxes_warn = false)
-const FWD = AutoIRDiffForward(chainrules_warn = false, boxes_warn = false)
+const REV = AutoSIRGrad(chainrules_warn = false, boxes_warn = false)
+const FWD = AutoSIRGradForward(chainrules_warn = false, boxes_warn = false)
 const X = [0.3, 1.2, 0.7]
 const M = [2.0 1.0 0.0; 1.0 3.0 0.0; 0.0 0.0 1.0]
 const SPD = [4.0 1 0; 1 5 1; 0 1 6]
@@ -206,7 +206,7 @@ end
 function CRC.frule((_, dx), ::typeof(square!), x::Vector{Float64})
     (d = 2 .* x .* dx; (square!(x), d))
 end
-# LAPACK overwrites its argument: IRDiff only sees a foreign call
+# LAPACK overwrites its argument: SIRGrad only sees a foreign call
 @noinline eigenvalues!(A) = LAPACK.syev!('N', 'U', A)
 function CRC.rrule(::typeof(eigenvalues!), A::Matrix{Float64})
     E = eigen(Symmetric(A))
@@ -260,8 +260,8 @@ for f in (:warned!, :ignored!, :imported!)
             x, d -> (CRC.NoTangent(), (1 .- y .^ 2) .* d)))
     end
 end
-IRDiff.@ignore_rules ignored!(::Vector{Float64})
-IRDiff.@import_chainrule imported!(::Vector{Float64})
+SIRGrad.@ignore_rules ignored!(::Vector{Float64})
+SIRGrad.@import_chainrule imported!(::Vector{Float64})
 only_result(f) = x -> sum(f(x .* 2))
 read_again(f) = x -> (y = x .* 2; f(y); sum(y))
 

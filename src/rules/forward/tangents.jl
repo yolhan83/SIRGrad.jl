@@ -108,7 +108,7 @@ end
 
 @inline @generated function _zero_struct(x::T) where {T}
     isstructtype(T) || return :(throw(ArgumentError(
-        "IRDiff forward mode: no zero tangent for a value of type $T")))
+        "SIRGrad forward mode: no zero tangent for a value of type $T")))
     n = fieldcount(T)
     if T.name.n_uninitialized > 0
         if ismutabletype(T)
@@ -356,7 +356,7 @@ end
 @inline tangent_getfield(y, dx::StructTangent{T}, f::Symbol, rest...) where {T} = getfield(
     dx.fields, Base.fieldindex(T, f))
 
-const _CONST_WRITE_MSG = "IRDiff forward mode: a value with a nonzero derivative is written into \
+const _CONST_WRITE_MSG = "SIRGrad forward mode: a value with a nonzero derivative is written into \
 memory that was declared constant. Pass that buffer as `DI.Cache` (or as a differentiated argument) \
 instead of `DI.Constant`."
 @noinline _throw_const_write() = throw(ArgumentError(_CONST_WRITE_MSG))
@@ -429,6 +429,6 @@ end
 end
 
 @noinline function _throw_unsupported_forward(what::String)
-    throw(ArgumentError("IRDiff forward mode cannot differentiate $what. Define an \
+    throw(ArgumentError("SIRGrad forward mode cannot differentiate $what. Define an \
 `EnzymeRules.forward` or `ChainRulesCore.frule` rule for the function that contains it."))
 end

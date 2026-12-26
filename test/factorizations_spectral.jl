@@ -9,8 +9,8 @@ include("helpers/structured.jl")
         A -> sum(sin.((view(A, :, 1:2)')') .* W2[:, 1:2]),
         A -> sum(sin.((reshape(A, 3, 2)')') .* W2'),
         A -> (C = copy(A); D = (C')'; D[1, 2] = 3 * A[2, 1]; sum(sin.(C) .* W2)))
-        g = DI.gradient(f, AutoIRDiffForward(), M2)
-        @test DI.gradient(f, AutoIRDiff(), M2) ≈ g
+        g = DI.gradient(f, AutoSIRGradForward(), M2)
+        @test DI.gradient(f, AutoSIRGrad(), M2) ≈ g
         h = [(f(M2 .+ d) - f(M2 .- d)) / 2e-6
              for d in (1e-6 .* (LinearIndices(M2) .== i) for i in eachindex(M2))]
         @test vec(g)≈h rtol=1e-7
@@ -37,36 +37,36 @@ _spectral_cases = [
 @testset "Factorizations: native spectral derivatives" begin
     for T in (Float32, Float64), scale in (0.01, 1, 25)
         B = T[0.1 0.3; -0.5 0.2] .* T(scale)
-        @test IRDiff._static_matrix_exp(B) ≈ exp(B)
+        @test SIRGrad._static_matrix_exp(B) ≈ exp(B)
         fexp(A) = sum(exp(A))
         r = static_prep(prepare_gradient(fexp, B))
         y, g = value_and_gradient(r, fexp, B)
         @test y ≈ fexp(B)
-        @test g ≈ IRDiff.gradient(fexp, B)
+        @test g ≈ SIRGrad.gradient(fexp, B)
     end
     deficient = [1.0 0.0; 0.0 0.0; 0.0 0.0]
-    for b in (AutoIRDiff(chainrules_fallback = false), AutoIRDiffForward(chunksize = 1),
-        AutoIRDiffForward(chunksize = 2))
+    for b in (AutoSIRGrad(chainrules_fallback = false), AutoSIRGradForward(chunksize = 1),
+        AutoSIRGradForward(chunksize = 2))
         @test DI.gradient(A -> opnorm(A), b, deficient) ≈ deficient
     end
     x = [3.5 0.2; 0.5 4.0; 0.7 0.1]
-    own = AutoIRDiff(chainrules_fallback = false)
+    own = AutoSIRGrad(chainrules_fallback = false)
     @testset "$name" for (name, f) in _spectral_cases
         g = vec(fd_matrix(f, x, 1e-5))
-        for b in (own, AutoIRDiffForward(chunksize = 1), AutoIRDiffForward(chunksize = 2))
+        for b in (own, AutoSIRGradForward(chunksize = 1), AutoSIRGradForward(chunksize = 2))
             @test vec(DI.gradient(f, b, x))≈g rtol=1e-6
         end
-        p = IRDiff.prepare_gradient(f, x)
-        @test isempty(IRDiff.strict_report(p.plan.fwds_mc.oc))
-        @test isempty(IRDiff.strict_report(p.plan.rev_mc.oc))
+        p = SIRGrad.prepare_gradient(f, x)
+        @test isempty(SIRGrad.strict_report(p.plan.fwds_mc.oc))
+        @test isempty(SIRGrad.strict_report(p.plan.rev_mc.oc))
         H = fd_matrix(y -> vec(fd_matrix(f, y, 1e-4)), x, 1e-4)
-        @test DI.hessian(f, DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff()), x)≈H rtol=1e-5 atol=1e-6
+        @test DI.hessian(f, DI.SecondOrder(AutoSIRGradForward(), AutoSIRGrad()), x)≈H rtol=1e-5 atol=1e-6
     end
 end
 
 @testset "Factorizations: in-place lu!, cholesky!, pivoted cholesky, and sqrt" begin
-    REV = AutoIRDiff(chainrules_warn = false, boxes_warn = false)
-    FWD = AutoIRDiffForward(chainrules_warn = false, boxes_warn = false)
+    REV = AutoSIRGrad(chainrules_warn = false, boxes_warn = false)
+    FWD = AutoSIRGradForward(chainrules_warn = false, boxes_warn = false)
     X = [0.6, 1.5, 2.0, -0.7]
     w = [1.0, 2.0, 3.0, 4.0]
     W = reshape(collect(1.0:16), 4, 4)

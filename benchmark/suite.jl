@@ -3,7 +3,7 @@
 #
 #     julia --project=benchmark -e 'include("benchmark/suite.jl"); run(SUITE; verbose = true)'
 using BenchmarkTools
-using IRDiff
+using SIRGrad
 using LinearAlgebra
 import DifferentiationInterface as DI
 
@@ -15,8 +15,8 @@ const W = Workloads
 BLAS.set_num_threads(1)
 const SUITE = BenchmarkGroup()
 
-const REVERSE = AutoIRDiff()
-const FORWARD = AutoIRDiffForward()
+const REVERSE = AutoSIRGrad()
+const FORWARD = AutoSIRGradForward()
 const FOR_REV = DI.SecondOrder(FORWARD, REVERSE)
 
 function loop(x)

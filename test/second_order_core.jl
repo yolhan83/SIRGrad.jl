@@ -84,12 +84,12 @@ include("helpers/second_order.jl")
 
         # A captured preparation is constant memory in single and batched forward mode.
         for f_cap in (varying, x -> sum(sin.(x) .* x .+ 1.0))
-            P = IRDiff.prepare_gradient(f_cap, X)
-            h_cap = x -> IRDiff.value_and_gradient(P, f_cap, x)[2]
-            @test_throws "declared constant" IRDiff.value_and_pushforward(
-                IRDiff.prepare_pushforward(h_cap, X), h_cap, X, V)
-            @test_throws "declared constant" IRDiff.value_and_pushforward_batch(
-                IRDiff.prepare_pushforward(h_cap, X; width = 2), h_cap, X, (V, reverse(V)))
+            P = SIRGrad.prepare_gradient(f_cap, X)
+            h_cap = x -> SIRGrad.value_and_gradient(P, f_cap, x)[2]
+            @test_throws "declared constant" SIRGrad.value_and_pushforward(
+                SIRGrad.prepare_pushforward(h_cap, X), h_cap, X, V)
+            @test_throws "declared constant" SIRGrad.value_and_pushforward_batch(
+                SIRGrad.prepare_pushforward(h_cap, X; width = 2), h_cap, X, (V, reverse(V)))
         end
     end
 
@@ -200,7 +200,7 @@ end
 end
 
 @testset "Second derivatives of the elementary functions" begin
-    fs = collect(IRDiff._SCALAR_UNARY_FUNCS)
+    fs = collect(SIRGrad._SCALAR_UNARY_FUNCS)
     n = length(fs)
     g = sum_of_terms((f, i) -> :($f(x[$i]) * x[end]), fs)
     for T in (Float32, Float64)
@@ -220,7 +220,7 @@ end
     end
 end
 
-# The same code for every order: nothing in IRDiff may only serve the second one. `inner` computes the first derivative.
+# The same code for every order: nothing in SIRGrad may only serve the second one. `inner` computes the first derivative.
 nth_derivative(::Val{1}, inner, outer, f, x) = DI.derivative(f, inner, x)
 function nth_derivative(::Val{N}, inner, outer, f, x) where {N}
     return DI.derivative(y -> nth_derivative(Val(N - 1), inner, outer, f, y), outer, x)
@@ -286,7 +286,7 @@ end
         ref_g, ref_hv = DI.gradient_and_hvp(fn, ref_bk, C, (dC,), DI.Constant(P))
         ref_H = DI.hessian(fn, ref_bk, C, DI.Constant(P))
         for cs in (1, 4)
-            bk = SecondOrder(AutoIRDiffForward(; chunksize = cs), R)
+            bk = SecondOrder(AutoSIRGradForward(; chunksize = cs), R)
             p_hvp = DI.prepare_hvp(fn, bk, C, (dC,), DI.Constant(P))
             g, hv = DI.gradient_and_hvp(fn, p_hvp, bk, C, (dC,), DI.Constant(P))
             @test g ≈ ref_g

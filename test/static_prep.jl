@@ -4,7 +4,7 @@ module StaticPrepTests
 
 using Test
 using LinearAlgebra
-using IRDiff
+using SIRGrad
 using FiniteDifferences
 import DifferentiationInterface as DI
 import ForwardDiff
@@ -105,10 +105,10 @@ _sp_call_oc(x::Float64, g) = g(x)
         dy = [1.0, -2.0, 0.5]
         dx = [0.3, -0.7, 1.1]
 
-        sp_pb = static_prep(IRDiff.prepare_pullback_inplace(_sp_inplace!, y, x))
+        sp_pb = static_prep(SIRGrad.prepare_pullback_inplace(_sp_inplace!, y, x))
         @inferred value_and_pullback(sp_pb, _sp_inplace!, copy(y), x, ones(length(y)))
         @test sp_pb.plan isa StaticADPlan
-        @inferred IRDiff.execute_inplace_ad!(sp_pb, dy, _sp_inplace!, copy(y), x)
+        @inferred SIRGrad.execute_inplace_ad!(sp_pb, dy, _sp_inplace!, copy(y), x)
         y_out, g_out = value_and_pullback(sp_pb, _sp_inplace!, copy(y), x, dy)
         @test y_out ≈ sin.(x) .+ 2.0 .* x
         @test g_out ≈ dy .* (cos.(x) .+ 2.0)
@@ -133,7 +133,7 @@ _sp_call_oc(x::Float64, g) = g(x)
 
         # Revolve checkpointing
         sp_ck = static_prep(prepare_gradient(
-            _sp_revolve, 0.7; backend = AutoIRDiff(; checkpointing = Revolve(3))))
+            _sp_revolve, 0.7; backend = AutoSIRGrad(; checkpointing = Revolve(3))))
         y_ck, g_ck = @inferred value_and_gradient(sp_ck, _sp_revolve, 0.7)
         y_ref, g_ref = value_and_gradient(_sp_revolve, 0.7)
         @test y_ck ≈ y_ref
@@ -186,7 +186,8 @@ _sp_call_oc(x::Float64, g) = g(x)
         end
         @test err_oc isa ArgumentError
         @test occursin("_call_opaque", sprint(showerror, err_oc))
-        p_rev = DI.prepare_gradient((x, f) -> f(x[1]), AutoIRDiff(), [0.5], DI.Constant(oc))
+        p_rev = DI.prepare_gradient(
+            (x, f) -> f(x[1]), AutoSIRGrad(), [0.5], DI.Constant(oc))
         @test_throws "_run_opaque" static_prep(p_rev)
     end
 
@@ -222,7 +223,7 @@ _sp_call_oc(x::Float64, g) = g(x)
             return d[1] * d[64]
         end
         x = [0.7, 1.3]
-        b = AutoIRDiff()
+        b = AutoSIRGrad()
         prep = static_prep(DI.prepare_hessian(grow, b, x))
         for z in (x, reverse(x))
             @test DI.hessian(grow, prep, b, z) ≈ 128 .* [0.0 z[2]; z[2] z[1]]
@@ -233,13 +234,13 @@ _sp_call_oc(x::Float64, g) = g(x)
         f(x) = sum(sin.(x) .* x) + x[1] * x[2]
         g(x) = [x[1]^2 * x[2], sin(x[2])]
         x, dx = [0.5, 2.0], [1.0, -1.0]
-        for b in (AutoIRDiff(), AutoIRDiffForward())
+        for b in (AutoSIRGrad(), AutoSIRGradForward())
             @test DI.gradient(f, static_prep(DI.prepare_gradient(f, b, x)), b, x) ≈
                   ForwardDiff.gradient(f, x)
             @test DI.jacobian(g, static_prep(DI.prepare_jacobian(g, b, x)), b, x) ≈
                   ForwardDiff.jacobian(g, x)
         end
-        b = AutoIRDiff()
+        b = AutoSIRGrad()
         H = ForwardDiff.hessian(f, x)
         @test DI.hvp(f, static_prep(DI.prepare_hvp, f, b, x, (dx,)), b, x, (dx,))[1] ≈
               H * dx
@@ -295,65 +296,65 @@ end
         ("exp(x)", x -> exp(x), exp(1.0), exp(1.0))
     ]
     for (name, f, v1, g1) in forms
-        p = IRDiff.prepare_gradient(f, 1.0)
-        sp = IRDiff.static_prep(p)
-        v, g = IRDiff.value_and_gradient(sp, f, 1.0)
+        p = SIRGrad.prepare_gradient(f, 1.0)
+        sp = SIRGrad.static_prep(p)
+        v, g = SIRGrad.value_and_gradient(sp, f, 1.0)
         # A2 bit-exact contract for non-NaN results: `===` (bits), not `≈` —
         # static plan ≡ dynamic plan ≡ literal expectation. NaN sign/payload bits
         # are explicitly not contractual; the NaN checks below use `isnan`.
-        vd, gd = IRDiff.value_and_gradient(p, f, 1.0)
+        vd, gd = SIRGrad.value_and_gradient(p, f, 1.0)
         @test v === vd
         @test g === gd
         @test v === v1
         @test g === g1
         # A2-ATK-1: execution at a point different from preparation — nothing baked.
-        v3, g3 = IRDiff.value_and_gradient(sp, f, 3.0)
-        v3d, g3d = IRDiff.value_and_gradient(p, f, 3.0)
+        v3, g3 = SIRGrad.value_and_gradient(sp, f, 3.0)
+        v3d, g3d = SIRGrad.value_and_gradient(p, f, 3.0)
         @test v3 === v3d
         @test g3 === g3d
         @test v3 === f(3.0)               # primal === direct call
         # idempotence
-        @test IRDiff.static_prep(sp) === sp
+        @test SIRGrad.static_prep(sp) === sp
     end
     # signed zero / NaN at execution (bits)
     f_xx(x) = x * x
-    sp_xx = IRDiff.static_prep(IRDiff.prepare_gradient(f_xx, 1.0))
-    v, g = IRDiff.value_and_gradient(sp_xx, f_xx, -0.0)
+    sp_xx = SIRGrad.static_prep(SIRGrad.prepare_gradient(f_xx, 1.0))
+    v, g = SIRGrad.value_and_gradient(sp_xx, f_xx, -0.0)
     @test reinterpret(UInt64, v) == 0x0000000000000000
     @test reinterpret(UInt64, g) == 0x8000000000000000
-    v, g = IRDiff.value_and_gradient(sp_xx, f_xx, NaN)
+    v, g = SIRGrad.value_and_gradient(sp_xx, f_xx, NaN)
     @test isnan(v) && isnan(g)
     # F2 (parent arbitration): NaN sign and payload are not contractual between
     # static and dynamic plans. In particular, do not compare their bits here.
     f_recip(x) = 2.0 / x
-    p_recip = IRDiff.prepare_gradient(f_recip, 1.0)
-    sp_recip = IRDiff.static_prep(p_recip)
+    p_recip = SIRGrad.prepare_gradient(f_recip, 1.0)
+    sp_recip = SIRGrad.static_prep(p_recip)
     for z in (NaN, -NaN, reinterpret(Float64, 0x7ff8000000000042))
-        vs, gs = IRDiff.value_and_gradient(sp_recip, f_recip, z)
-        vd, gd = IRDiff.value_and_gradient(p_recip, f_recip, z)
+        vs, gs = SIRGrad.value_and_gradient(sp_recip, f_recip, z)
+        vd, gd = SIRGrad.value_and_gradient(p_recip, f_recip, z)
         @test isnan(vs) && isnan(gs) && isnan(vd) && isnan(gd)
         @test isnan(f_recip(z))
     end
     # A2-ATK-5: zero allocations on the static reverse hot path (after warmup)
-    IRDiff.value_and_gradient(sp_xx, f_xx, 1.0)
-    IRDiff.value_and_gradient(sp_xx, f_xx, 1.0)
-    IRDiff.value_and_gradient(sp_xx, f_xx, 1.0)
-    @test (@allocated IRDiff.value_and_gradient(sp_xx, f_xx, 1.0)) == 0
-    @test (@allocated IRDiff.gradient(sp_xx, f_xx, 1.0)) == 0
+    SIRGrad.value_and_gradient(sp_xx, f_xx, 1.0)
+    SIRGrad.value_and_gradient(sp_xx, f_xx, 1.0)
+    SIRGrad.value_and_gradient(sp_xx, f_xx, 1.0)
+    @test (@allocated SIRGrad.value_and_gradient(sp_xx, f_xx, 1.0)) == 0
+    @test (@allocated SIRGrad.gradient(sp_xx, f_xx, 1.0)) == 0
     # value_and_gradient! and value_and_pullback on a corrected form
     buf = Ref(0.0)
-    IRDiff.value_and_gradient!(sp_xx, buf, f_xx, 2.0)
+    SIRGrad.value_and_gradient!(sp_xx, buf, f_xx, 2.0)
     @test buf[] === 4.0
-    pb = IRDiff.static_prep(IRDiff.prepare_pullback(f_xx, 1.0))
-    v, pbk = IRDiff.value_and_pullback(pb, f_xx, 2.0, 1.0)
+    pb = SIRGrad.static_prep(SIRGrad.prepare_pullback(f_xx, 1.0))
+    v, pbk = SIRGrad.value_and_pullback(pb, f_xx, 2.0, 1.0)
     @test v === 4.0
     @test pbk === 4.0
     # A2-ATK-3: world-age — the static plan is baked on the method it was built
     # from, exactly like the forward baseline (documented behavior, not a mix).
     f_wa(x) = x * x
-    sp_wa = IRDiff.static_prep(IRDiff.prepare_gradient(f_wa, 1.0))
+    sp_wa = SIRGrad.static_prep(SIRGrad.prepare_gradient(f_wa, 1.0))
     @eval f_wa(x) = x * x * x
-    v, g = IRDiff.value_and_gradient(sp_wa, f_wa, 1.0)
+    v, g = SIRGrad.value_and_gradient(sp_wa, f_wa, 1.0)
     @test (v, g) == (1.0, 2.0)   # old method baked, as in forward mode
     # Captures: the sound contract (A2+A3 integrated). A fully substitutable isbits
     # constant capture is inlined as a literal — bit-exact, because the capture is a
@@ -368,8 +369,8 @@ end
     end
     oc = make_captured()
     @test !isempty(oc.captures)
-    @test IRDiff._oc_source_references_env(oc)   # detector sees the real capture
-    sc = IRDiff._to_static_closure(oc)           # substitutable: converted bit-exactly
+    @test SIRGrad._oc_source_references_env(oc)   # detector sees the real capture
+    sc = SIRGrad._to_static_closure(oc)           # substitutable: converted bit-exactly
     @test sc(1.0) === 43.0
     @test sc(-0.0) === 42.0                      # signed zero preserved
     @test oc(1.0) === sc(1.0)                    # same value as the original OC
@@ -378,8 +379,8 @@ end
         return Base.Experimental.@opaque (x::Float64) -> x + y[]
     end
     ocr = make_captured_ref()
-    @test IRDiff._oc_source_references_env(ocr)
-    @test_throws ArgumentError IRDiff._to_static_closure(ocr)   # non-isbits: still refused
+    @test SIRGrad._oc_source_references_env(ocr)
+    @test_throws ArgumentError SIRGrad._to_static_closure(ocr)   # non-isbits: still refused
     # F-2 (reviewer addendum): quoted-capture OCs. A QuoteNode is quoted DATA,
     # never an evaluated slot read, and Julia's lowering never places a slot
     # reference inside one — such OCs have EMPTY captures (the quote reads no
@@ -392,8 +393,8 @@ end
     end
     ocq = make_quoted()
     @test ocq.captures === ()
-    @test !IRDiff._oc_source_references_env(ocq)
-    scq = IRDiff._to_static_closure(ocq)
+    @test !SIRGrad._oc_source_references_env(ocq)
+    scq = SIRGrad._to_static_closure(ocq)
     @test scq(1.0) == ocq(1.0)
     function make_quoted2()
         y = 42.0
@@ -401,8 +402,8 @@ end
     end
     ocq2 = make_quoted2()
     @test ocq2.captures === ()
-    @test !IRDiff._oc_source_references_env(ocq2)
-    scq2 = IRDiff._to_static_closure(ocq2)
+    @test !SIRGrad._oc_source_references_env(ocq2)
+    scq2 = SIRGrad._to_static_closure(ocq2)
     @test scq2(1.0) == ocq2(1.0)
 end
 

@@ -12,7 +12,7 @@
  has no derivative. Without this outer mode there is one lane, and `outer` is `nothing`.
 =============================================================================#
 
-const _Outer = Union{Nothing,IRDiffConfig}
+const _Outer = Union{Nothing,SIRGradConfig}
 
 "`op` on each lane of `xs`."
 _each_lane(op::F, xs::Tuple...) where {F} = ntuple(
@@ -80,7 +80,7 @@ end
 
 _first_argument(::MistyClosure{<:Core.OpaqueClosure{A}}) where {A} = fieldtype(A, 1)
 _run_lanes(::Nothing, mc::MistyClosure, lanes::Tuple{Tuple}) = (_call_ad(mc, lanes[1]...),)
-function _run_lanes(outer::IRDiffConfig, mc::MistyClosure, lanes::Tuple)
+function _run_lanes(outer::SIRGradConfig, mc::MistyClosure, lanes::Tuple)
     xs = lanes[1]
     dxs = ntuple(
         i -> _joined_lanes(outer, xs[i], map(l -> l[i], Base.tail(lanes))), length(xs))
@@ -90,12 +90,12 @@ function _run_lanes(outer::IRDiffConfig, mc::MistyClosure, lanes::Tuple)
     return (y, _separate_lanes(outer, y, dy)...)
 end
 "The tangent of `x` that forward mode expects, from the lanes that hold it."
-function _joined_lanes(outer::IRDiffConfig, x, ds::Tuple)
+function _joined_lanes(outer::SIRGradConfig, x, ds::Tuple)
     (_is_fwd_inactive(Core.Typeof(x)) || all(isnothing, ds)) && return nothing
     full = map(d -> d === nothing ? zero_tangent(x) : to_tangent(x, d), ds)
     return outer.width == 1 ? full[1] : TangentBatch(full)
 end
-function _separate_lanes(outer::IRDiffConfig, y, dy)
+function _separate_lanes(outer::SIRGradConfig, y, dy)
     dy === nothing && return ntuple(_ -> nothing, outer.width)
     outer.width == 1 && return (to_tangent(y, dy),)
     return to_tangent_batch(Val(outer.width), y, dy).vals
@@ -172,7 +172,7 @@ end
 tells which ones have a derivative.
 """
 function called_derivative(
-        config::IRDiffConfig, f, df, signature::Type{<:Tuple}, active::Tuple)
+        config::SIRGradConfig, f, df, signature::Type{<:Tuple}, active::Tuple)
     Base.isdispatchtuple(signature) || return _CalledAtRunTime(config, f, df)
     tt = Tuple{typeof(_nested_apply),Core.Typeof(f),signature.parameters...}
     mask = (false, df !== nothing, active...)
@@ -187,23 +187,23 @@ end
 @inline (d::_CalledDerivative)(xs::Tuple, dxs::Tuple) = d.closure(
     _nested_apply, d.f, xs..., nothing, d.df, dxs...)
 struct _CalledAtRunTime{F,D}
-    config::IRDiffConfig
+    config::SIRGradConfig
     f::F
     df::D
 end
 (d::_CalledAtRunTime)(xs::Tuple, dxs::Tuple) = forward_call(d.config, d.f, d.df, xs, dxs)
 
 "The directions that a rule with `config` receives, each of the type of its argument."
-full_tangents(config::IRDiffConfig, xs::Tuple, dxs::Tuple) = map(
+full_tangents(config::SIRGradConfig, xs::Tuple, dxs::Tuple) = map(
     (x, d) -> full_tangent(config, x, d), xs, dxs)
-function full_tangent(config::IRDiffConfig, x, d)
+function full_tangent(config::SIRGradConfig, x, d)
     (d === nothing || _is_fwd_inactive(Core.Typeof(x))) && return nothing
     return config.width == 1 ? to_tangent(x, d) : to_tangent_batch(Val(config.width), x, d)
 end
 "One direction after the other, as a tuple."
-directions(config::IRDiffConfig, ::Nothing) = ntuple(_ -> nothing, config.width)
-directions(config::IRDiffConfig, d) = config.width == 1 ? (d,) : d.vals
+directions(config::SIRGradConfig, ::Nothing) = ntuple(_ -> nothing, config.width)
+directions(config::SIRGradConfig, d) = config.width == 1 ? (d,) : d.vals
 "The other way."
-from_directions(config::IRDiffConfig, ds::Tuple) = all(isnothing, ds) ? nothing :
-                                                   config.width == 1 ? ds[1] :
-                                                   TangentBatch(ds)
+from_directions(config::SIRGradConfig, ds::Tuple) = all(isnothing, ds) ? nothing :
+                                                    config.width == 1 ? ds[1] :
+                                                    TangentBatch(ds)

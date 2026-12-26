@@ -77,7 +77,7 @@ end
 function _memory_site(call::CallParts)::_MemorySite
     T, S = _unwrap_quote(_raw(call.args[1])), _unwrap_quote(_raw(call.args[2]))
     T isa Type && S isa Val || throw(ArgumentError(
-        "IRDiff cannot differentiate a kernel that makes memory of a type or of a size which is not known when it is compiled."))
+        "SIRGrad cannot differentiate a kernel that makes memory of a type or of a size which is not known when it is compiled."))
     return _MemorySite(
         TypeRef(T), Int[typeof(S).parameters[1]...], _is_private(call.fn))
 end
@@ -101,7 +101,7 @@ function _take_memory!(sci::StructuredIRCode, arg_types::TypeList)
     calls = Tuple{Instruction,CallParts}[]
     _foreach_memory_call((inst, call) -> push!(calls, (inst, call)), sci.entry)
     length(calls) == length(arrays) || throw(ArgumentError(
-        "IRDiff internal error: a kernel has $(length(calls)) calls that make memory, not $(length(arrays))."))
+        "SIRGrad internal error: a kernel has $(length(calls)) calls that make memory, not $(length(arrays))."))
     for (k, (inst, call)) in enumerate(calls)
         block, position = inst.block, SSAValue(inst.ssa_idx)
         array = IRStructurizer.insert_before!(
@@ -130,7 +130,7 @@ end
 
 The calls of a kernel that make memory, and whether its result depends on its groups (see [`depends_on_groups`](@ref)).
 """
-function kernel_memory(config::IRDiffConfig, table::Core.MethodTable,
+function kernel_memory(config::SIRGradConfig, table::Core.MethodTable,
         signature::Type{<:Tuple})::Tuple{Vector{_MemorySite},Bool}
     config = _derived_config(config; overlay = table)
     world = get_world_counter()
@@ -150,13 +150,13 @@ end
 
 Whether a kernel calls a function `f` for which `is_one(f)`.
 """
-function calls_any(config::IRDiffConfig, table::Core.MethodTable, is_one::Function,
+function calls_any(config::SIRGradConfig, table::Core.MethodTable, is_one::Function,
         signature::Type{<:Tuple})::Bool
     return _calls_any(
         FuncRef(is_one), signature, _derived_config(config; overlay = table))
 end
 function _calls_any(
-        is_one::FuncRef, signature::Type{<:Tuple}, config::IRDiffConfig)::Bool
+        is_one::FuncRef, signature::Type{<:Tuple}, config::SIRGradConfig)::Bool
     function named(@nospecialize(call))
         F = fieldtype(call, 1)
         return isdefined(F, :instance) && is_one.f(F.instance)::Bool
@@ -180,7 +180,7 @@ function new_memory(
     end
 end
 new_shadows(arrays::Tuple) = map(a -> fill!(similar(a), _zero_bits(eltype(a))), arrays)
-function new_tangents(config::IRDiffConfig, arrays::Tuple)
+function new_tangents(config::SIRGradConfig, arrays::Tuple)
     return from_directions(config, ntuple(_ -> new_shadows(arrays), config.width))
 end
 """
@@ -189,7 +189,7 @@ end
 The function of a kernel, its shadow and its arguments, for a derivative. With a `config`, `df` is a tangent.
 """
 function hold_types(
-        f, df, xs::Tuple, config::Union{Nothing,IRDiffConfig} = nothing)
+        f, df, xs::Tuple, config::Union{Nothing,SIRGradConfig} = nothing)
     any(x -> x isa Type, xs) || return f, df, xs
     held = df === nothing ? nothing :
            config === nothing ? KernelWithTypes(df) :
@@ -197,7 +197,7 @@ function hold_types(
     return KernelWithTypes(f), held, map(x -> x isa Type ? _TypeArgument{x}() : x, xs)
 end
 # The tangent of `W(f)`, from that of `f`
-function wrapped_tangent(::Type{W}, config::IRDiffConfig, df) where {W}
+function wrapped_tangent(::Type{W}, config::SIRGradConfig, df) where {W}
     df === nothing && return nothing
     return from_directions(
         config, map(d -> d === nothing ? nothing : W(d), directions(config, df)))

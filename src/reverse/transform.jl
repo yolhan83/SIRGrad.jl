@@ -10,7 +10,7 @@
         arg_types::TypeList,
         shadow_types::TypeList,
         ret_type::Type,
-        config::IRDiffConfig,
+        config::SIRGradConfig,
     ) -> (sci_fwd, sci_rev, tape_layout, has_overwrites)
 
 Generate strictly type-stable forward (`sci_fwd`) and reverse (`sci_rev`) `StructuredIRCode`
@@ -23,7 +23,7 @@ function differentiate_structured_ir(
         arg_types::TypeList,
         shadow_types::TypeList,
         ret_type::Type,
-        config::IRDiffConfig;
+        config::SIRGradConfig;
         world::UInt = get_world_counter(), index::_AnalysisIndex = _analysis_index(sci),
         mutated_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(),
         closed_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}()

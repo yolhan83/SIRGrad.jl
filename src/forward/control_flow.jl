@@ -39,7 +39,7 @@ function _forward_block!(b::FwdBuilder, e::FwdEnv, orig::Block, block::Block,
     elseif term === nothing
         return nothing
     elseif term isa LeaveOp
-        throw(ArgumentError("IRDiff forward mode does not support `try`/`catch`"))
+        throw(ArgumentError("SIRGrad forward mode does not support `try`/`catch`"))
     end
     origs = _operands(operands(term))
     cond = term isa ConditionOp ? ConditionOp(_raw(_val(e, Operand(term.condition)))) : term

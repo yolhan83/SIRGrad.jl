@@ -146,7 +146,7 @@ end
 end
 
 @noinline _throw_no_gpu_rule(f, args::Tuple) = throw(ArgumentError(
-    "IRDiff reverse mode has no rule for `$f` over GPU arrays with arguments of types $(map(typeof, args))"))
+    "SIRGrad reverse mode has no rule for `$f` over GPU arrays with arguments of types $(map(typeof, args))"))
 
 @inline function reverse_rule(
         ::ReverseConfig, ::typeof(Base.Broadcast.materialize), dy, rtape,
@@ -157,7 +157,7 @@ end
         flat_dargs = _flatten_bc_shadows(sh_bc, bc)
         gpu_materialize_rev!(flat_dargs, _natural(dy), bc)
     elseif bc === nothing
-        error("IRDiff internal error: the arguments of a broadcast were not recorded")
+        error("SIRGrad internal error: the arguments of a broadcast were not recorded")
     elseif sh_bc !== nothing
         accumulate_tangent!(sh_bc, dy)
     end

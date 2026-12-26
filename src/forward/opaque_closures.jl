@@ -3,7 +3,7 @@
 const _OPAQUE_PLAN_CACHE = Dict{_Key,_CachedPlan}()
 
 function _opaque_plan(@nospecialize(oc::Core.OpaqueClosure),
-        @nospecialize(mask::_Mask), config::IRDiffConfig;
+        @nospecialize(mask::_Mask), config::SIRGradConfig;
         world::UInt = get_world_counter(), in_progress::_InProgress = _InProgress(),
         argtypes::TypeRef = TypeRef(_params(typeof(oc))[1]))
     oc_world = UInt(oc.world)
@@ -36,7 +36,7 @@ function _opaque_plan(@nospecialize(oc::Core.OpaqueClosure),
 end
 # As `_forward_plan`: for the code that runs, without keywords
 @noinline function _plan_of_opaque(@nospecialize(oc::Core.OpaqueClosure),
-        @nospecialize(mask::Tuple), config::IRDiffConfig,
+        @nospecialize(mask::Tuple), config::SIRGradConfig,
         argtypes::TypeRef = TypeRef(_params(typeof(oc))[1]))
     return _opaque_plan(oc, mask, config; argtypes)
 end
@@ -52,7 +52,7 @@ struct _OpaqueSlot{C}
     source::Method
     captures::DataType
     oc_world::UInt
-    config::IRDiffConfig
+    config::SIRGradConfig
     world::UInt
     closure::C
 end
@@ -80,7 +80,7 @@ function _new_opaque_fast_cache(::Type{C}) where {C}
 end
 
 @noinline function _call_opaque_slow(
-        cache::_OpaqueFastCache{C}, config::IRDiffConfig, ::Val{Mask}, argtypes::TypeRef,
+        cache::_OpaqueFastCache{C}, config::SIRGradConfig, ::Val{Mask}, argtypes::TypeRef,
         oc::Core.OpaqueClosure, args::Vararg{Any,N}) where {C,Mask,N}
     w = Base.get_world_counter()
     oc_world = UInt(oc.world)
@@ -94,7 +94,7 @@ end
 # The plan is looked up at run time, but the type of its closure follows from the type of `oc` when `R` is concrete.
 # A lock-free atomic 1-slot cache per `(Mask, W, A_call, R)` avoids locking and allocating `_Key` on hot paths.
 @generated function _call_opaque(
-        config::IRDiffConfig, ::Val{Mask}, ::Val{W}, oc::Core.OpaqueClosure{A,R},
+        config::SIRGradConfig, ::Val{Mask}, ::Val{W}, oc::Core.OpaqueClosure{A,R},
         args::Vararg{Any,N}) where {Mask,W,A,R,N}
     nvals = (N - 1) ÷ 2
     A_call = Tuple{args[1:nvals]...}
@@ -122,7 +122,7 @@ end
     end
 end
 @inline function _call_opaque(
-        config::IRDiffConfig, mask::Val, oc::Core.OpaqueClosure,
+        config::SIRGradConfig, mask::Val, oc::Core.OpaqueClosure,
         args::Vararg{Any,N}) where {N}
     return _call_opaque(config, mask, Val(config.width), oc, args...)
 end

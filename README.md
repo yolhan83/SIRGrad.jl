@@ -1,14 +1,14 @@
-# IRDiff.jl
+# SIRGrad.jl
 
 **Derivatives of the Julia code that you already write: loops, mutation, structs, threads and GPU kernels.**
 
-[![Documentation](https://img.shields.io/badge/docs-dev-blue.svg)](https://yolhan83.github.io/IRDiff.jl/dev)
-[![Tests](https://github.com/yolhan83/IRDiff.jl/actions/workflows/Test.yml/badge.svg?branch=main)](https://github.com/yolhan83/IRDiff.jl/actions/workflows/Test.yml?query=branch%3Amain)
+[![Documentation](https://img.shields.io/badge/docs-dev-blue.svg)](https://yolhan83.github.io/SIRGrad.jl/dev)
+[![Tests](https://github.com/yolhan83/SIRGrad.jl/actions/workflows/Test.yml/badge.svg?branch=main)](https://github.com/yolhan83/SIRGrad.jl/actions/workflows/Test.yml?query=branch%3Amain)
 
 Write your function as usual, and ask for its gradient:
 
 ```julia
-using IRDiff
+using SIRGrad
 import DifferentiationInterface as DI
 
 # How far does a ball go in one second, with the friction of the air?
@@ -24,7 +24,7 @@ function distance(throw)
     return position[1]
 end
 
-DI.gradient(distance, AutoIRDiff(), [10.0, 0.8])
+DI.gradient(distance, AutoSIRGrad(), [10.0, 0.8])
 ```
 
 A loop, arrays modified in place, no special type and no rewriting.
@@ -32,22 +32,22 @@ A loop, arrays modified in place, no special type and no rewriting.
 ## Features
 
 - **Ordinary Julia code**: loops, branches, mutation, structs, closures, dictionaries, views, broadcasts and linear algebra.
-- **Reverse and forward modes**: `AutoIRDiff()` for gradients, `AutoIRDiffForward()` for a few directions, and both together for
+- **Reverse and forward modes**: `AutoSIRGrad()` for gradients, `AutoSIRGradForward()` for a few directions, and both together for
   Hessians.
 - **Threads and GPU**: `Threads.@threads`, GPU arrays, and kernels written with KernelAbstractions.
 - **Prepared derivatives**: that of a type-stable loop over numbers runs without allocation.
 - **Rules**: those of ChainRules and of EnzymeRules are used, and `find_rules` shows which ones.
-- **Clear errors**: code that IRDiff cannot differentiate throws, with the reason. The few cases that are up to you are
-  [listed](https://yolhan83.github.io/IRDiff.jl/dev/explanation/limitations/).
+- **Clear errors**: code that SIRGrad cannot differentiate throws, with the reason. The few cases that are up to you are
+  [listed](https://yolhan83.github.io/SIRGrad.jl/dev/explanation/limitations/).
 - **Small binaries**: derivatives compile with `juliac --trim=safe`.
 
 ## Installation
 
-IRDiff needs Julia 1.13 or 1.14.
+SIRGrad needs Julia 1.13 or 1.14.
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/yolhan83/IRDiff.jl")
+Pkg.add(url = "https://github.com/yolhan83/SIRGrad.jl")
 Pkg.add("DifferentiationInterface")
 ```
 
@@ -59,15 +59,15 @@ Pkg.add("DifferentiationInterface")
 loss(x) = sum(abs2, x) + prod(x)
 x = [1.0, 2.0, 3.0]
 
-prep = DI.prepare_gradient(loss, AutoIRDiff(), x)
+prep = DI.prepare_gradient(loss, AutoSIRGrad(), x)
 grad = similar(x)
-DI.gradient!(loss, grad, prep, AutoIRDiff(), x)
+DI.gradient!(loss, grad, prep, AutoSIRGrad(), x)
 ```
 
 ### Second derivatives
 
 ```julia
-DI.hessian(loss, DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff()), x)
+DI.hessian(loss, DI.SecondOrder(AutoSIRGradForward(), AutoSIRGrad()), x)
 ```
 
 ### A kernel, on the CPU or on a GPU
@@ -88,7 +88,7 @@ function energy(x)
     return sum(abs2, y)
 end
 
-DI.gradient(energy, AutoIRDiff(), x)
+DI.gradient(energy, AutoSIRGrad(), x)
 ```
 
 ### See where a derivative comes from
@@ -101,19 +101,19 @@ find_rules(distance, [10.0, 0.8]; recursive = true)
 
 | I want to... | Read |
 | :--- | :--- |
-| start | [Getting started](https://yolhan83.github.io/IRDiff.jl/dev/tutorials/getting_started/) |
-| compute Hessians, or use sparse matrices | [Second order and sparsity](https://yolhan83.github.io/IRDiff.jl/dev/tutorials/second_order_sparse/) |
-| use several threads | [Multithreading](https://yolhan83.github.io/IRDiff.jl/dev/tutorials/multithreading/) |
-| differentiate GPU kernels | [Kernels](https://yolhan83.github.io/IRDiff.jl/dev/tutorials/kernels/) |
-| write a rule, or see which ones are used | [Rules](https://yolhan83.github.io/IRDiff.jl/dev/tutorials/rules/) |
-| build a small binary | [Standalone binaries](https://yolhan83.github.io/IRDiff.jl/dev/tutorials/juliac/) |
-| compare the speed with Enzyme, Mooncake and ForwardDiff | [Performance](https://yolhan83.github.io/IRDiff.jl/dev/performance/) |
+| start | [Getting started](https://yolhan83.github.io/SIRGrad.jl/dev/tutorials/getting_started/) |
+| compute Hessians, or use sparse matrices | [Second order and sparsity](https://yolhan83.github.io/SIRGrad.jl/dev/tutorials/second_order_sparse/) |
+| use several threads | [Multithreading](https://yolhan83.github.io/SIRGrad.jl/dev/tutorials/multithreading/) |
+| differentiate GPU kernels | [Kernels](https://yolhan83.github.io/SIRGrad.jl/dev/tutorials/kernels/) |
+| write a rule, or see which ones are used | [Rules](https://yolhan83.github.io/SIRGrad.jl/dev/tutorials/rules/) |
+| build a small binary | [Standalone binaries](https://yolhan83.github.io/SIRGrad.jl/dev/tutorials/juliac/) |
+| compare the speed with Enzyme, Mooncake and ForwardDiff | [Performance](https://yolhan83.github.io/SIRGrad.jl/dev/performance/) |
 
 ## Good to know
 
-- IRDiff is young, and works on the internals of the compiler of Julia.
+- SIRGrad is young, and works on the internals of the compiler of Julia.
 - It likes code whose types are inferred, as Julia does.
 - The `catch` of a `try` is not supported when an error happens, nor recursive functions in reverse mode. The
-  [limitations](https://yolhan83.github.io/IRDiff.jl/dev/explanation/limitations/) give the whole list, with what to write instead.
+  [limitations](https://yolhan83.github.io/SIRGrad.jl/dev/explanation/limitations/) give the whole list, with what to write instead.
 
-Something fails, or gives a wrong result? Please [open an issue](https://github.com/yolhan83/IRDiff.jl/issues) with a small example.
+Something fails, or gives a wrong result? Please [open an issue](https://github.com/yolhan83/SIRGrad.jl/issues) with a small example.

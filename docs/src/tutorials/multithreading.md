@@ -1,14 +1,14 @@
 # Multithreading
 
-There are two ways to use several threads with IRDiff:
+There are two ways to use several threads with SIRGrad:
 
 - **differentiate a function that contains `Threads.@threads` loops**, in reverse and in forward mode;
 - **compute several derivatives at the same time**, one per task.
 
-Start Julia with several threads, for example `julia --threads=4`. Nothing has to be set in IRDiff.
+Start Julia with several threads, for example `julia --threads=4`. Nothing has to be set in SIRGrad.
 
 ```@setup threads
-using IRDiff
+using SIRGrad
 using Base.Threads
 import DifferentiationInterface as DI
 message(f, backend, x) =
@@ -34,14 +34,14 @@ function energy(x)
 end
 
 x = [0.1, 0.2, 0.3, 0.4]
-DI.gradient(energy, AutoIRDiff(), x)
+DI.gradient(energy, AutoSIRGrad(), x)
 ```
 
 ```@example threads
-only(DI.pushforward(energy, AutoIRDiffForward(), x, ([1.0, 0.0, 0.0, 0.0],)))
+only(DI.pushforward(energy, AutoSIRGradForward(), x, ([1.0, 0.0, 0.0, 0.0],)))
 ```
 
-All the tasks read `x[1]` here. That is safe: in reverse mode, IRDiff makes sure that two tasks never add to the same
+All the tasks read `x[1]` here. That is safe: in reverse mode, SIRGrad makes sure that two tasks never add to the same
 cotangent at the same time.
 
 The function itself must be free of data races, as for any code with threads: a loop whose result depends on the order of
@@ -49,7 +49,7 @@ the tasks has no well-defined derivative.
 
 ## Reductions
 
-A sum cannot be written `s += x[i]` in the loop, because all the tasks would assign the same variable. IRDiff refuses it:
+A sum cannot be written `s += x[i]` in the loop, because all the tasks would assign the same variable. SIRGrad refuses it:
 
 ```@example threads
 function racy_sum(x)
@@ -59,7 +59,7 @@ function racy_sum(x)
     end
     return s
 end
-message(racy_sum, AutoIRDiff(), x)
+message(racy_sum, AutoSIRGrad(), x)
 ```
 
 Cut the iterations into groups, give each group its own element of an array, and reduce this array after the loop:
@@ -77,7 +77,7 @@ function threaded_sum(x)
     end
     return sum(partial)
 end
-DI.gradient(threaded_sum, AutoIRDiff(), x)
+DI.gradient(threaded_sum, AutoSIRGrad(), x)
 ```
 
 The variable `s` is now created inside the loop, so each iteration has its own.
@@ -85,7 +85,7 @@ The variable `s` is now created inside the loop, so each iteration has its own.
 ## When the reverse pass is parallel
 
 The forward mode always keeps the tasks of the loop. So does the first half of the reverse mode, which runs the function
-and records what it needs. The second half, which goes back through the loop, is parallel only if IRDiff can prove that
+and records what it needs. The second half, which goes back through the loop, is parallel only if SIRGrad can prove that
 the tasks do not disturb each other. Otherwise it runs them one after the other: **the gradient is right in both cases,
 only the time changes.**
 
@@ -133,7 +133,7 @@ function is. See the *Threads* rows of [Performance](@ref) for other loops and o
 Use forward over reverse:
 
 ```@example threads
-second = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
+second = DI.SecondOrder(AutoSIRGradForward(), AutoSIRGrad())
 only(DI.hvp(threaded_sum, second, x, ([1.0, 0.0, 0.0, 0.0],)))
 ```
 
@@ -148,7 +148,7 @@ derivatives as above:
 ```julia
 using OhMyThreads
 f(x) = (a = x[1]; tmapreduce(i -> a * sin(x[i]), +, eachindex(x); ntasks = 4))
-DI.gradient(f, AutoIRDiff(), x)
+DI.gradient(f, AutoSIRGrad(), x)
 ```
 
 OhMyThreads runs the tasks, with the scheduler of the program, and the function runs once per element. The reverse pass runs
@@ -165,7 +165,7 @@ mode needs this type. Write `scheduler = StaticScheduler()`, or give the type of
 
 ## What is refused
 
-A loop that IRDiff cannot differentiate throws an error, which says what to write instead.
+A loop that SIRGrad cannot differentiate throws an error, which says what to write instead.
 
 | In the loop | Reverse | Forward |
 | :--- | :--- | :--- |
@@ -189,11 +189,11 @@ function product_with_lock(x)
     end
     return r[]
 end
-message(product_with_lock, AutoIRDiff(), x)
+message(product_with_lock, AutoSIRGrad(), x)
 ```
 
 ```@example threads
-DI.gradient(product_with_lock, AutoIRDiffForward(), x)
+DI.gradient(product_with_lock, AutoSIRGradForward(), x)
 ```
 
 ## Several derivatives at the same time
@@ -205,7 +205,7 @@ never use the same one**: make one per group of points.
 loss(x) = sum(abs2, x) * x[1]
 
 function all_gradients(f, points)
-    backend = AutoIRDiff()
+    backend = AutoSIRGrad()
     grads = [similar(p) for p in points]
     groups = collect(Iterators.partition(
         eachindex(points), cld(length(points), nthreads())))

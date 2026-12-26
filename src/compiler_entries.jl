@@ -1,4 +1,4 @@
-# The border between the code that runs and the compiler of IRDiff, for a derivative inside another one, at any order.
+# The border between the code that runs and the compiler of SIRGrad, for a derivative inside another one, at any order.
 #
 # A plan only depends on types and on code: looking one up, or preparing it, has no derivative. The code that runs enters the
 # compiler through these functions only, so that no analysis reads what is behind them. The other internal functions

@@ -1,7 +1,7 @@
 using Test
 using Random
 using LinearAlgebra
-using IRDiff
+using SIRGrad
 using IRStructurizer
 using ADTypes
 import EnzymeCore
@@ -107,7 +107,7 @@ function ChainRulesCore.rrule(::typeof(_custom_cr_scalar), x::Float64)
     y = exp(2.0 * x)
     return y, dy -> (ChainRulesCore.NoTangent(), 2.0 * y * dy)
 end
-IRDiff.@import_chainrule _custom_cr_scalar(Float64)
+SIRGrad.@import_chainrule _custom_cr_scalar(Float64)
 
 const _INPLACE_THUNK_USED = Ref(false)
 _custom_cr_inplace_vec(x::Vector{Float64}) = 3.0 .* x
@@ -127,7 +127,7 @@ function ChainRulesCore.rrule(::typeof(_custom_cr_inplace_vec), x::Vector{Float6
     end
     return y, pb
 end
-IRDiff.@import_chainrule _custom_cr_inplace_vec(Vector{Float64})
+SIRGrad.@import_chainrule _custom_cr_inplace_vec(Vector{Float64})
 
 # Helper function for recursive AD compilation test
 @noinline _nested_helper(a::Float64, b::Float64) = sin(a * b) + a * a

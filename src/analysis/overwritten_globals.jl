@@ -9,7 +9,7 @@
 # Adds to `analysis.constant_overwrites` the statements that overwrite a global that the reverse of an earlier statement
 # may read, and returns these globals
 function _record_overwritten_globals!(analysis::AnalysisResult, sci::StructuredIRCode,
-        flow::Union{Nothing,_MemorySummary}, config::IRDiffConfig)::Vector{Operand}
+        flow::Union{Nothing,_MemorySummary}, config::SIRGradConfig)::Vector{Operand}
     globals = Operand[]
     flow === nothing && return globals
     writes = filter(a -> a.write && a.site.kind == _SITE_GLOBAL, flow.accesses)

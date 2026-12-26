@@ -1,4 +1,4 @@
-module IRDiff
+module SIRGrad
 
 using Core: MethodInstance, CodeInfo, SSAValue, Argument, ReturnNode, PiNode, QuoteNode,
             GlobalRef
@@ -182,13 +182,13 @@ include("compiler/kernels.jl")
 include("compiler/kernel_tape.jl")
 include("compiler/strict.jl")
 
-export AutoIRDiff, AutoIRDiffForward, Revolve, IRDiffConfig,
+export AutoSIRGrad, AutoSIRGradForward, Revolve, SIRGradConfig,
        ActivityKind, ACT_CONST, ACT_ACTIVE, ACT_DUPLICATED, ACT_MIXED, Mixed,
        TangentBatch,
        Stack, Tape, TapeLayout, TapeSlot,
        CompiledADPlan, StaticADPlan, ADPrep,
        ForwardADPlan, StaticForwardADPlan, ForwardADPrep,
-       IRDiffRevConfig, IRDiffRuleConfig, IRDiffStructurizationError,
+       SIRGradRevConfig, SIRGradRuleConfig, SIRGradStructurizationError,
 # High-level AD API
        prepare_ad, prepare_pullback, prepare_pullback_inplace, prepare_gradient,
        static_prep,
@@ -215,4 +215,4 @@ include("docstrings.jl")
 include("compiler_entries.jl")
 include("precompile.jl")
 
-end # module IRDiff
+end # module SIRGrad

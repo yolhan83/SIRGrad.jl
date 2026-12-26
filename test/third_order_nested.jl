@@ -19,7 +19,7 @@ include("helpers/second_order.jl")
     @test DI.gradient(loss_hvp, F, a3)≈ref_lap rtol=1e-10
 
     for cs in (1, 4)
-        bk_h = SecondOrder(AutoIRDiffForward(; chunksize = cs), R)
+        bk_h = SecondOrder(AutoSIRGradForward(; chunksize = cs), R)
         p_h = DI.prepare_hessian(u_lap, bk_h, x8, DI.Constant(a3))
         loss_h = α -> tr(DI.hessian(u_lap, p_h, bk_h, x8, DI.Constant(α)))
         @test DI.gradient(loss_h, R, a3)≈ref_lap rtol=1e-10

@@ -18,13 +18,13 @@ function _emit_stored_cotangent!(
         b, block, dv, shadow::Operand, E::TypeRef, T::TypeRef)
     C = TypeRef(cotangent_type(T.type))
     (_raw(shadow) === nothing || E.type === T.type || C.type === Nothing) && return dv
-    return emit!(b, block, Expr(:call, GlobalRef(IRDiff, :_project_number), C.type, dv), C)
+    return emit!(b, block, Expr(:call, GlobalRef(SIRGrad, :_project_number), C.type, dv), C)
 end
 
 function _emit_element_cotangent!(b, block, dv, shadow::Operand, T::TypeRef)
     (_raw(shadow) === nothing || !_has_inactive_parts(T)) && return dv
     C = TypeRef(cotangent_type(T.type))
-    return emit!(b, block, Expr(:call, GlobalRef(IRDiff, :_to_cotangent), C.type, dv), C)
+    return emit!(b, block, Expr(:call, GlobalRef(SIRGrad, :_to_cotangent), C.type, dv), C)
 end
 
 @generated function _to_cotangent(::Type{C}, x::T) where {C,T}

@@ -1,4 +1,4 @@
-# Thread-safe compilation plan cache for IRDiff.jl
+# Thread-safe compilation plan cache for SIRGrad.jl
 
 const _PLAN_CACHE_LOCK = ReentrantLock()
 
@@ -96,7 +96,7 @@ end
         # A CodeInstance can remain callable by invoke after ordinary dispatch
         # has switched to a replacement or a more specific method.
         world == entry.world && continue
-        ci.owner isa IRDiffCacheOwner || continue
+        ci.owner isa SIRGradCacheOwner || continue
         mi = CC.get_ci_mi(ci)::MethodInstance
         mi.def isa Method || continue
         mi.def.is_for_opaque_closure && continue
@@ -109,7 +109,7 @@ function _ci_stack()::Vector{Vector{Core.CodeInstance}}
     return get!(
         () -> Vector{Core.CodeInstance}[],
         task_local_storage(),
-        :IRDiff_ci_stack
+        :SIRGrad_ci_stack
     )::Vector{Vector{Core.CodeInstance}}
 end
 
@@ -194,13 +194,13 @@ end
 function closure_source(@nospecialize(oc::Core.OpaqueClosure))::StructuredIRCode
     sci = get(_CLOSURE_SOURCES, oc.source, nothing)
     sci === nothing && throw(ArgumentError(
-        "IRDiff cannot differentiate an `OpaqueClosure` that it did not generate"))
+        "SIRGrad cannot differentiate an `OpaqueClosure` that it did not generate"))
     return sci
 end
 
 function lookup_plan(
         mi::Core.MethodInstance, world::UInt, @nospecialize(activities::Tuple),
-        config::IRDiffConfig)::Union{Nothing,CompiledADPlan}
+        config::SIRGradConfig)::Union{Nothing,CompiledADPlan}
     return _cached_plan(_PLAN_CACHE, _Key((mi, activities, config)), world)
 end
 
@@ -209,7 +209,7 @@ function store_plan!(
         cis::Vector{Core.CodeInstance} = Core.CodeInstance[])
     if isempty(cis) && plan.mi.def isa Method
         ci = _infer_dependency(
-            IRDiffInterpreter(plan.config; world = plan.world_age), plan.mi)
+            SIRGradInterpreter(plan.config; world = plan.world_age), plan.mi)
         ci isa Core.CodeInstance && push!(cis, ci)
     end
     _store_plan!(

@@ -44,7 +44,7 @@ end
 
 # The packages whose rules give the derivative of the code itself, for functions of Julia
 _is_rule_library(m::Method)::Bool = nameof(Base.moduleroot(m.module)) in (
-    :IRDiff, :Enzyme, :EnzymeCore, :ChainRules)
+    :SIRGrad, :Enzyme, :EnzymeCore, :ChainRules)
 
 function _matches_inactive(
         rule::TypeRef, FT::TypeRef, ts::TypeList, user_only::Bool = false)::Bool
@@ -60,7 +60,7 @@ function _matches_inactive(
             p2 = ps[2]
             if p2 !== Any && p2 !== Function &&
                !(Tuple{
-                   rule.type,_IRDiffDummyCallable,Vararg{Any}} <:
+                   rule.type,_SIRGradDummyCallable,Vararg{Any}} <:
                  cand.sig)
                 return true
             end
@@ -112,7 +112,7 @@ end
     has_enzyme_rule(f, argtypes)::Bool
 
 Check whether a custom `EnzymeCore.EnzymeRules.augmented_primal` method exists
-for `(IRDiffRevConfig, Const{typeof(f)}, ...)` or `(RevConfig, Annotation{typeof(f)}, ...)`,
+for `(SIRGradRevConfig, Const{typeof(f)}, ...)` or `(RevConfig, Annotation{typeof(f)}, ...)`,
 ignoring generic fallbacks.
 """
 function has_enzyme_rule(f::FuncRef, argtypes::TypeRef,
@@ -128,9 +128,9 @@ function _enzyme_rule(f::FuncRef, argtypes::TypeRef,
                EnzymeCore.Annotation{<:t.type},
         ts)
     query_sig = TypeRef(Tuple{
-        IRDiffRevConfig,EnzymeCore.Annotation{FT},Type,_raw_types(arg_anns)...})
+        SIRGradRevConfig,EnzymeCore.Annotation{FT},Type,_raw_types(arg_anns)...})
     full_query_sig = TypeRef(Tuple{typeof(EnzymeCore.EnzymeRules.augmented_primal),
-        IRDiffRevConfig,EnzymeCore.Annotation{FT},Type,_raw_types(arg_anns)...})
+        SIRGradRevConfig,EnzymeCore.Annotation{FT},Type,_raw_types(arg_anns)...})
 
     ms = try
         methods(EnzymeCore.EnzymeRules.augmented_primal, query_sig.type)
@@ -139,7 +139,7 @@ function _enzyme_rule(f::FuncRef, argtypes::TypeRef,
         return nothing
     end
 
-    dummy_func_ann = EnzymeCore.Const{_IRDiffDummyCallable}
+    dummy_func_ann = EnzymeCore.Const{_SIRGradDummyCallable}
     for m in ms
         kw.type !== Nothing && !_accepts_keywords(m, kw) && continue
         typeintersect(m.sig, full_query_sig.type) === Union{} && continue
@@ -151,8 +151,8 @@ function _enzyme_rule(f::FuncRef, argtypes::TypeRef,
         p_cfg isa TypeVar && (p_cfg = p_cfg.ub)
         p_func isa TypeVar && (p_func = p_func.ub)
 
-        # Must accept IRDiffRevConfig
-        typeintersect(p_cfg, IRDiffRevConfig) === Union{} && continue
+        # Must accept SIRGradRevConfig
+        typeintersect(p_cfg, SIRGradRevConfig) === Union{} && continue
 
         # Ignore generic fallback rules that match arbitrary functions
         if p_func === Any || p_func === EnzymeCore.Annotation ||
@@ -165,7 +165,7 @@ function _enzyme_rule(f::FuncRef, argtypes::TypeRef,
         if _enzyme_params_match_args(params, 5, ts, m.sig)
             kw.type === Nothing && return m
             # Both halves receive the same keywords, even if reverse only uses its tape.
-            rev_sig = TypeRef(Tuple{IRDiffRevConfig,EnzymeCore.Const{FT},Any,Any,
+            rev_sig = TypeRef(Tuple{SIRGradRevConfig,EnzymeCore.Const{FT},Any,Any,
                 _raw_types(arg_anns)...})
             return any(r -> _accepts_keywords(r, kw),
                 methods(EnzymeCore.EnzymeRules.reverse, rev_sig.type)) ? m : nothing
@@ -175,11 +175,11 @@ function _enzyme_rule(f::FuncRef, argtypes::TypeRef,
 end
 
 """
-    enzyme_augmented_primal(cfg::IRDiffRevConfig, ret_ann, f_ann, args_ann...)
+    enzyme_augmented_primal(cfg::SIRGradRevConfig, ret_ann, f_ann, args_ann...)
 
 Invoke `EnzymeCore.EnzymeRules.augmented_primal` and return `(primal, shadow, tape)`.
 """
-@inline function enzyme_augmented_primal(cfg::IRDiffRevConfig, ret_ann, f_ann, args_ann...)
+@inline function enzyme_augmented_primal(cfg::SIRGradRevConfig, ret_ann, f_ann, args_ann...)
     res = EnzymeCore.EnzymeRules.augmented_primal(cfg, f_ann, ret_ann, args_ann...)
     return (res.primal, res.shadow, res.tape)
 end
@@ -188,12 +188,12 @@ end
 @inline _enzyme_dret_ann(::Type{RT}, dret) where {RT<:EnzymeCore.Annotation} = RT
 
 """
-    enzyme_reverse(cfg::IRDiffRevConfig, ret_ann, f_ann, dret, tape, args_ann...)
+    enzyme_reverse(cfg::SIRGradRevConfig, ret_ann, f_ann, dret, tape, args_ann...)
 
 Invoke `EnzymeCore.EnzymeRules.reverse` and return the tuple of cotangents.
 """
 @inline function enzyme_reverse(
-        cfg::IRDiffRevConfig, ret_ann, f_ann, dret, tape, args_ann...)
+        cfg::SIRGradRevConfig, ret_ann, f_ann, dret, tape, args_ann...)
     dret_ann = _enzyme_dret_ann(ret_ann, dret)
     return EnzymeCore.EnzymeRules.reverse(cfg, f_ann, dret_ann, tape, args_ann...)
 end
@@ -212,7 +212,7 @@ end
 # Core.kwcall passes (kw, f, args...). Only strip kw when it cannot carry activity
 # or the rule author explicitly declares it inactive.
 function _kw_enzyme_rule(
-        f::FuncRef, argtypes::TypeRef, config::IRDiffConfig, forward::Bool)::Symbol
+        f::FuncRef, argtypes::TypeRef, config::SIRGradConfig, forward::Bool)::Symbol
     f.f === Core.kwcall && config.enzyme_rules || return :recurse
     ts = _type_list(argtypes.type)
     length(ts) >= 2 && ts[1].type <: NamedTuple && isconcretetype(ts[1].type) ||
@@ -229,18 +229,18 @@ function _kw_enzyme_rule(
     return has_enzyme_forward_rule(inner, inner_tt, false, ts[1], 0) ? :enzyme : :recurse
 end
 # The configuration of the call of `kwcall` has an entry of `overwritten` for `kw` and `f`: not that of `f`
-@inline function _kw_config(::IRDiffRevConfig{NP,NS,W,OW}) where {NP,NS,W,OW}
-    return IRDiffRevConfig{NP,NS,W,(OW[1], OW[4:end]...)}()
+@inline function _kw_config(::SIRGradRevConfig{NP,NS,W,OW}) where {NP,NS,W,OW}
+    return SIRGradRevConfig{NP,NS,W,(OW[1], OW[4:end]...)}()
 end
 @inline _kw_cotangent(::EnzymeCore.Const) = nothing
 @inline _kw_cotangent(kw::EnzymeCore.Annotation) = zero_rgrad(typeof(kw.val))
-@inline function enzyme_augmented_primal(cfg::IRDiffRevConfig, ret_ann,
+@inline function enzyme_augmented_primal(cfg::SIRGradRevConfig, ret_ann,
         ::EnzymeCore.Const{typeof(Core.kwcall)}, kw::EnzymeCore.Annotation, f_ann, args_ann...)
     res = EnzymeCore.EnzymeRules.augmented_primal(
         _kw_config(cfg), f_ann, ret_ann, args_ann...; kw.val...)
     return (res.primal, res.shadow, res.tape)
 end
-@inline function enzyme_reverse(cfg::IRDiffRevConfig, ret_ann,
+@inline function enzyme_reverse(cfg::SIRGradRevConfig, ret_ann,
         ::EnzymeCore.Const{typeof(Core.kwcall)}, dret, tape, kw::EnzymeCore.Annotation, f_ann,
         args_ann...)
     grads = EnzymeCore.EnzymeRules.reverse(_kw_config(cfg), f_ann,

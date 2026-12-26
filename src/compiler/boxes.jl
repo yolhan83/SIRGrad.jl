@@ -66,7 +66,7 @@ function _box_type(types::TypeList)::TypeRef
     return TypeRef(Union{_raw_types(types)...})
 end
 
-function _type_boxes!(src::Core.CodeInfo, m::Method, interp::IRDiffInterpreter)
+function _type_boxes!(src::Core.CodeInfo, m::Method, interp::SIRGradInterpreter)
     search = interp.search
     for i in eachindex(src.code)
         stmt = src.code[i]
@@ -78,14 +78,14 @@ function _type_boxes!(src::Core.CodeInfo, m::Method, interp::IRDiffInterpreter)
             search === nothing && continue
             # Any variable could be written here
             name === nothing && (search.failed = true; continue)
-            Expr(:call, GlobalRef(IRDiff, :_write_box),
+            Expr(:call, GlobalRef(SIRGrad, :_write_box),
                 QuoteNode(Val(name)), call.args[2], call.args[4])
         else
             name === nothing && continue
             T = search !== nothing ? _box_type(get(search.types, name, TypeList())) :
                 _box_type(interp.config.boxes, name)
             T.type === Any && continue
-            Expr(:call, GlobalRef(IRDiff, :_read_box), QuoteNode(T.type), call.args[2])
+            Expr(:call, GlobalRef(SIRGrad, :_read_box), QuoteNode(T.type), call.args[2])
         end
         src.code[i] = stmt isa Expr && stmt.head === :(=) ? Expr(:(=), stmt.args[1], new) :
                       new
@@ -148,7 +148,7 @@ end
 
 # Each function that is inferred goes through this method: the accesses of its boxes are replaced in its lowered code
 function CC.InferenceState(
-        result::CC.InferenceResult, cache_mode::UInt8, interp::IRDiffInterpreter)
+        result::CC.InferenceResult, cache_mode::UInt8, interp::SIRGradInterpreter)
     world = CC.get_inference_world(interp)
     mi = result.linfo
     src = CC.retrieve_code_info(mi, world)
@@ -185,7 +185,7 @@ function _makes_box(ir::IRCode)::Bool
 end
 
 # The types of the boxed variables of the function `mi` and of all that it calls, as a `NamedTuple` type
-function _find_boxes(mi::MethodInstance, config::IRDiffConfig, world::UInt)::TypeRef
+function _find_boxes(mi::MethodInstance, config::SIRGradConfig, world::UInt)::TypeRef
     old = config.boxes
     search = _BoxSearch()
     if old.type !== Union{}
@@ -199,7 +199,7 @@ function _find_boxes(mi::MethodInstance, config::IRDiffConfig, world::UInt)::Typ
         # A new interpreter: its cache is that of the search, which has other types now
         search = _BoxSearch(
             search.types, Set{Method}(), Dict{Method,Vector{Symbol}}(), false, false)
-        _infer_ir(IRDiffInterpreter(config; world, search), mi)
+        _infer_ir(SIRGradInterpreter(config; world, search), mi)
         search.failed && return old
         search.changed && continue
         for (m, names) in search.writers
@@ -234,7 +234,7 @@ end
 
 # The modules of the functions that the user differentiates, the last one for the current preparation
 function _user_modules()::Vector{Module}
-    return get!(() -> Module[], task_local_storage(), :IRDiff_user_modules)::Vector{Module}
+    return get!(() -> Module[], task_local_storage(), :SIRGrad_user_modules)::Vector{Module}
 end
 function _module_of_function(F::TypeRef)::Module
     T = TypeRef(Base.unwrap_unionall(F.type))
@@ -242,7 +242,7 @@ function _module_of_function(F::TypeRef)::Module
 end
 
 function _warn_boxes(
-        ir::IRCode, mi::MethodInstance, config::IRDiffConfig, world::UInt)::Nothing
+        ir::IRCode, mi::MethodInstance, config::SIRGradConfig, world::UInt)::Nothing
     config.boxes_warn || return nothing
     modules = _user_modules()
     isempty(modules) && return nothing

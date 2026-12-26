@@ -45,7 +45,7 @@ function _shadow_value!(
     fn = _activity(T.type) == ACT_MIXED || T.type isa Union && Nothing <: T.type ?
          :extract_fshadow : :make_shadow
     return Operand(emit!(
-        fwd_b, block, Expr(:call, GlobalRef(IRDiff, fn), _raw(resolve_val(am, v))), T))
+        fwd_b, block, Expr(:call, GlobalRef(SIRGrad, fn), _raw(resolve_val(am, v))), T))
 end
 
 # A variable that is not assigned yet. The tape records loop variables, and reading an undefined value is
@@ -53,7 +53,7 @@ end
 function _undef_output!(fwd_b::SCIBuilder, block::Block, T::TypeRef)
     _has_placeholder(T.type) ?
     emit!(fwd_b, block,
-        Expr(:call, GlobalRef(IRDiff, :_arbitrary_value), T.type), T) : Undef(T.type)
+        Expr(:call, GlobalRef(SIRGrad, :_arbitrary_value), T.type), T) : Undef(T.type)
 end
 
 _operand_lists(lists...)::Vector{Vector{Operand}} = Vector{Operand}[_operands(l)

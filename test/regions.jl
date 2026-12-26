@@ -1,9 +1,9 @@
 module RegionTests
-using Test, IRDiff
+using Test, SIRGrad
 import ForwardDiff
 import IRStructurizer as S
 import DifferentiationInterface as DI
-const D = IRDiff
+const D = SIRGrad
 
 # The lower-only case goes through the continuation of the short-circuit
 # condition and projects its result after the early-return flag and value.
@@ -26,7 +26,7 @@ end
     x = [0.0, Inf, 0.2]
     dirs = ([1.0, 2.0, 3.0], [-2.0, 1.0, 0.5])
     p = D.prepare_gradient(loss, x)
-    q = DI.prepare_pushforward(loss, AutoIRDiffForward(), x, dirs)
+    q = DI.prepare_pushforward(loss, AutoSIRGradForward(), x, dirs)
     for (a, b, g) in ((0.0, Inf, [1, 0, 2]), (0.0, 1.0, [1, 1, 2]),
         (-Inf, 1.0, [0, 1, 0]), (-Inf, Inf, [0, 0, 1]))
         x .= (a, b, 0.2)
@@ -35,7 +35,7 @@ end
         @test grad == g
         @test D.gradient(p, loss, x) == g
         @test D.pushforward(loss, x, dirs[1]) == sum(g .* dirs[1])
-        @test DI.pushforward(loss, q, AutoIRDiffForward(), x, dirs) ==
+        @test DI.pushforward(loss, q, AutoSIRGradForward(), x, dirs) ==
               map(d -> sum(g .* d), dirs)
     end
 end
@@ -63,7 +63,7 @@ end
     @test D.gradient(mapped, x) == 2 .* x
     obs = (data = [4.0, 5.0],)
     loss(z, o) = read_bundle((params = z, observations = o), o.data)
-    @test DI.gradient(loss, AutoIRDiff(), x, DI.Constant(obs)) == obs.data
+    @test DI.gradient(loss, AutoSIRGrad(), x, DI.Constant(obs)) == obs.data
 end
 
 @testset "Loop exits follow nested branches but stop at inner loops" begin
@@ -119,9 +119,9 @@ end
     b.terminator = Core.ReturnNode(Core.SSAValue(2))
     @test_throws "used but not defined" D.lower_to_ir(sci)
     @test D._rewrite_forward_calls!(
-        sci, D.TypeList(), D.IRDiffConfig(verify_ir = false)) === sci
+        sci, D.TypeList(), D.SIRGradConfig(verify_ir = false)) === sci
     @test_throws "used but not defined" D._rewrite_forward_calls!(
-        sci, D.TypeList(), D.IRDiffConfig())
+        sci, D.TypeList(), D.SIRGradConfig())
     b.terminator = S.YieldOp(Any[])
     push!(b, 2, Expr(:call, identity, 2), Int, UInt32(0))
     @test_throws "defined in multiple blocks" D._verify_structured_ir(sci)
@@ -170,7 +170,7 @@ end
         end
         return s
     end
-    backend = DI.SecondOrder(AutoIRDiff(), AutoIRDiffForward())
+    backend = DI.SecondOrder(AutoSIRGrad(), AutoSIRGradForward())
     @test DI.hessian(loss, backend, [0.2, 0.3, 1.0]) ≈ [1.0 0 0; 0 1 0; 0 0 0]
 end
 
@@ -223,7 +223,7 @@ end
     end
     mask = (false, true)
     p = D._compile_forward_plan(D._Key((tt, mask)), D.TypeRef(tt), mask, sci, nothing,
-        D.TypeRef(Float64), D.IRDiffConfig(forward = true), D.get_world_counter(),
+        D.TypeRef(Float64), D.SIRGradConfig(forward = true), D.get_world_counter(),
         D._InProgress(), nothing, index)
     @test p.closure(identity, 4.0, nothing, 2.0) == (4.0, 2.0)
     @test index.users == users
@@ -473,7 +473,7 @@ end
 @testset "Forward carry activity before emission" begin
     for f in (delayed, delayed_break, delayed_while, delayed_rule), width in (1, 2)
         counts = IdDict{S.Block,Int}()
-        cfg = D.IRDiffConfig(forward = true, width = width)
+        cfg = D.SIRGradConfig(forward = true, width = width)
         p = D.compile_forward_plan(
             Tuple{typeof(f),Vector{Float64}}, (false, true), cfg; emissions = counts)
         @test !isempty(counts)
@@ -504,7 +504,7 @@ end
         entry.terminator = Core.ReturnNode(Core.SSAValue(2))
         counts = IdDict{S.Block,Int}()
         mask = (false, true)
-        cfg = D.IRDiffConfig(forward = true, width = width)
+        cfg = D.SIRGradConfig(forward = true, width = width)
         p = D._compile_forward_plan(D._Key((tt, mask)), D.TypeRef(tt), mask, sci, nothing,
             D.TypeRef(Float64), cfg, D.get_world_counter(), D._InProgress(), counts)
         @test counts[body] == 1
@@ -528,7 +528,7 @@ function delayed_optional(x)
 end
 
 @testset "Definedness and zero tangents on different paths" begin
-    backend = AutoIRDiffForward()
+    backend = AutoSIRGradForward()
     for (x, r) in (([-2.0, -3.0], 2.0), ([1.0, -3.0], 0.0), ([-2.0, 3.0], 1.0))
         dx = [1.0, 2.0]
         @test DI.pushforward(delayed_optional, backend, x, (dx,)) == (r,)
@@ -567,7 +567,7 @@ end
     end
     for (x, g) in (([-2.0, -3.0], [1.0, 0.0]), ([-2.0, 3.0], [0.0, 6.0]))
         @test D.gradient(first_positive, x) == g
-        @test DI.gradient(first_positive, AutoIRDiffForward(), x) == g
+        @test DI.gradient(first_positive, AutoSIRGradForward(), x) == g
     end
 end
 
@@ -656,7 +656,7 @@ end
         return sum(abs2, z)
     end
     prep = D.prepare_gradient(loss, x)
-    backend = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
+    backend = DI.SecondOrder(AutoSIRGradForward(), AutoSIRGrad())
     for y in (x, -x, [0.2, -0.3, 0.1, 0.7], copy(x))
         value, grad = D.value_and_gradient(prep, loss, y)
         @test value ≈ loss(y)
@@ -733,7 +733,7 @@ end
     x = sin.(1.0:17.0)
     for nt in (Val(0), Val(1), Val(2), Val(3), Val(16), Val(101))
         f = y -> foo_swap(y, nt)
-        for backend in (AutoIRDiff(), AutoIRDiffForward())
+        for backend in (AutoSIRGrad(), AutoSIRGradForward())
             prep = DI.prepare_gradient(f, backend, x)
             for y in (x, -x, copy(x))
                 expected = ForwardDiff.gradient(f, y)
@@ -1056,7 +1056,7 @@ function stencil_allocations(H, p, b, x)
     return @allocated DI.hessian!(stencil_norm, H, p, b, x)
 end
 @testset "Prepared squared norm derivatives" begin
-    b = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
+    b = DI.SecondOrder(AutoSIRGradForward(), AutoSIRGrad())
     for T in (Float32, Float64), n in (8, 32)
         x = T.(1:n) ./ n
         H = similar(x, n, n)
@@ -1065,12 +1065,12 @@ end
         @test stencil_allocations(H, p, b, x) == 0
         for z in (x, reverse(x))
             @test DI.hessian!(stencil_norm, H, p, b, z) ≈ 2J' * J
-            @test DI.gradient(stencil_norm, AutoIRDiff(), z) ≈ 2J' * (J * z)
+            @test DI.gradient(stencil_norm, AutoSIRGrad(), z) ≈ 2J' * (J * z)
         end
     end
     x = [0.2, 0.3, 0.7]
     for f in (stencil_sum, stencil_max, stencil_min, nonlinear_norm)
-        @test DI.gradient(f, AutoIRDiff(), x) ≈ ForwardDiff.gradient(f, x)
+        @test DI.gradient(f, AutoSIRGrad(), x) ≈ ForwardDiff.gradient(f, x)
     end
     p = DI.prepare_hessian(nonlinear_norm, b, x)
     H = similar(x, length(x), length(x))
@@ -1080,9 +1080,9 @@ end
     end
     # The same callee used as a public map must return independent arrays.
     seeds = (ones(3),)
-    pb = DI.prepare_pullback(stencil_buffer, AutoIRDiff(), x, seeds)
-    y, _ = DI.value_and_pullback(stencil_buffer, pb, AutoIRDiff(), x, seeds)
-    z, _ = DI.value_and_pullback(stencil_buffer, pb, AutoIRDiff(), 2x, seeds)
+    pb = DI.prepare_pullback(stencil_buffer, AutoSIRGrad(), x, seeds)
+    y, _ = DI.value_and_pullback(stencil_buffer, pb, AutoSIRGrad(), x, seeds)
+    z, _ = DI.value_and_pullback(stencil_buffer, pb, AutoSIRGrad(), 2x, seeds)
     @test y !== z
     @test y == stencil_buffer(x)
     @test z == stencil_buffer(2x)
@@ -1108,7 +1108,7 @@ function cell_energy(x, nx, ny)
 end
 
 @testset "Static inner loops and periodic indices" begin
-    backend = DI.SecondOrder(AutoIRDiffForward(), AutoIRDiff())
+    backend = DI.SecondOrder(AutoSIRGradForward(), AutoSIRGrad())
     for (nx, ny) in ((1, 1), (2, 3), (4, 2))
         x = sin.(1.0:(4 * nx * ny))
         f = z -> cell_energy(z, nx, ny)
@@ -1157,7 +1157,7 @@ end
             @test D.pushforward(t, f, x, v) ≈ sum(g .* v)
             @test D.value_and_pushforward(t, f, x, v) == (f(x), sum(g .* v))
         end
-        b = AutoIRDiffForward()
+        b = AutoSIRGradForward()
         dirs = (x, v)
         pf = DI.prepare_pushforward(f, b, x, dirs)
         expected = map(d -> sum(g .* d), dirs)

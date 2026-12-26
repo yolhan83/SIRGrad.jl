@@ -14,19 +14,20 @@
    vector twice in the array, views that overlap), the chunks are reversed one after the other.
  `f` and `op` run once, whatever the derivative asked.
 =============================================================================#
-module IRDiffOhMyThreadsExt
+module SIRGradOhMyThreadsExt
 
-using IRDiff
+using SIRGrad
 using LinearAlgebra: Adjoint, Transpose
 using OhMyThreads: OhMyThreads, tmap, tmap!, tmapreduce, tforeach, Scheduler,
                    SerialScheduler,
                    DynamicScheduler, StaticScheduler, GreedyScheduler, WithTaskIndex
-using IRDiff: ReverseConfig, IRDiffConfig, CalledRecord, ACT_CONST, ACT_ACTIVE,
-              ACT_DUPLICATED,
-              by_value, must_restore, result_shadow, called_plan, record_call, replay_call,
-              argument_activity, passed_shadow, private_shadow, add_shadow!, add_cotangent,
-              called_effects, called_derivative, full_tangents, directions, from_directions,
-              make_shadow, is_inactive_type, zero_tangent, SimilarCall
+using SIRGrad: ReverseConfig, SIRGradConfig, CalledRecord, ACT_CONST, ACT_ACTIVE,
+               ACT_DUPLICATED,
+               by_value, must_restore, result_shadow, called_plan, record_call, replay_call,
+               argument_activity, passed_shadow, private_shadow, add_shadow!, add_cotangent,
+               called_effects, called_derivative, full_tangents, directions,
+               from_directions,
+               make_shadow, is_inactive_type, zero_tangent, SimilarCall
 
 const OMT = OhMyThreads.Implementation
 const _Internals = OMT.ChunkSplitters.Internals
@@ -65,7 +66,7 @@ const _Signatures = (
     (typeof(tmapreduce), _ReduceArgs,
         Tuple{_KW,typeof(tmapreduce),Any,Any,_Input,Vararg{AbstractArray}}))
 
-# What the tasks run: ordinary functions, which IRDiff differentiates. `task` is the number of the task, for `WithTaskIndex`.
+# What the tasks run: ordinary functions, which SIRGrad differentiates. `task` is the number of the task, for `WithTaskIndex`.
 _map_chunk(task::Int, f::F, xs::Vararg{Any,N}) where {F,N} = map(_in_task(f, task), xs...)
 function _reduce_chunk(task::Int, f::F, op::O, xs::Vararg{Any,N}) where {F,O,N}
     return mapreduce(_in_task(f, task), op, xs...)
@@ -124,10 +125,10 @@ function _code(::Type{typeof(tmapreduce)}, F, Op, As...)
         typeof(_reduce_chunk),Int,F,Op,map(_vector, As)...}
 end
 for (G, Args, KwArgs) in _Signatures
-    @eval function IRDiff.behaves_like(::$G, ::Type{T}) where {T<:$Args}
+    @eval function SIRGrad.behaves_like(::$G, ::Type{T}) where {T<:$Args}
         return SimilarCall(_code($G, T.parameters...), 0, eachindex(T.parameters)...)
     end
-    @eval function IRDiff.behaves_like(::typeof(Core.kwcall), ::Type{T}) where {T<:$KwArgs}
+    @eval function SIRGrad.behaves_like(::typeof(Core.kwcall), ::Type{T}) where {T<:$KwArgs}
         ps = T.parameters[3:end]
         return SimilarCall(_code($G, ps...), 0, (eachindex(ps) .+ 2)...)
     end
@@ -204,7 +205,7 @@ function _elements(A::_Input, active::Bool)
     A isa _Chunks && return collect(A)
     A isa Union{Array,AbstractRange} && !(active && A isa AbstractRange) && return A
     active && eltype(A) <: Number &&
-        !(A isa Union{AbstractRange,IRDiff.PartialMatrix} || isbits(A)) && return A
+        !(A isa Union{AbstractRange,SIRGrad.PartialMatrix} || isbits(A)) && return A
     return collect(A)
 end
 _shadow_elements(::_IndexChunks, _) = nothing
@@ -373,7 +374,7 @@ end
 
 # The chunks of one call
 struct _Run
-    outer::Union{Nothing,IRDiffConfig}
+    outer::Union{Nothing,SIRGradConfig}
     split::_Split
     code::Any                             # the function that the chunks run
     plan::Any
@@ -492,7 +493,7 @@ mutable struct _Recorded
     const reduced::Union{Nothing,_Run}    # the reduction of the results of the chunks
     const shadows::Tuple                  # those of the arguments, one tuple per lane (see `_shadows_of_values`)
 end
-IRDiff.EnzymeCore.EnzymeRules.inactive_type(::Type{_Recorded}) = true
+SIRGrad.EnzymeCore.EnzymeRules.inactive_type(::Type{_Recorded}) = true
 
 function _acts(config::ReverseConfig, c::_Call, ks, dargs::Tuple)
     Tuple(argument_activity(
@@ -512,7 +513,7 @@ function _is_value_array(config::ReverseConfig, c::_Call, k::Int)
     by_value(config, k + c.offset) &&
         c.args[k] isa AbstractArray
 end
-_is_partial(c::_Call, k::Int, dA) = dA !== nothing && c.args[k] isa IRDiff.PartialMatrix
+_is_partial(c::_Call, k::Int, dA) = dA !== nothing && c.args[k] isa SIRGrad.PartialMatrix
 function _shadows_of_values(config::ReverseConfig, c::_Call, shadows::Tuple)
     return map(shadows) do lane
         ntuple(length(lane)) do k
@@ -677,7 +678,7 @@ function _backward_pass(
     grads = map(grads, kept.shadows, given) do lane, ds, dxs
         ntuple(length(lane)) do k
             _is_partial(c, k, given[1][k]) && dxs[k] !== nothing &&
-                IRDiff.accumulate_natural!(dxs[k], ds[k])
+                SIRGrad.accumulate_natural!(dxs[k], ds[k])
             _is_value_array(config, c, k) ? typeof(c.args[k])(Tuple(ds[k])) : lane[k]
         end
     end
@@ -690,18 +691,18 @@ function _backward_pass(
 end
 
 for (G, Args, KwArgs) in _Signatures, (F, A) in ((G, Args), (typeof(Core.kwcall), KwArgs))
-    @eval function IRDiff.augmented_rule(
+    @eval function SIRGrad.augmented_rule(
             config::ReverseConfig, f::$F, args::$A, shadows::Tuple)
         ys, dys, kept = _forward_pass(nothing, config, f, (args,), (shadows,))
         return ys[1], dys[1], kept
     end
-    @eval function IRDiff.reverse_rule(
+    @eval function SIRGrad.reverse_rule(
             config::ReverseConfig, f::$F, dy, kept::_Recorded, args::$A, shadows::Tuple)
         return _backward_pass(config, f, (dy,), kept, (args,), (shadows,))[1]
     end
     # Forward mode around the reverse mode
-    @eval function IRDiff.forward_rule(
-            outer::IRDiffConfig, ::typeof(IRDiff.augmented_rule),
+    @eval function SIRGrad.forward_rule(
+            outer::SIRGradConfig, ::typeof(SIRGrad.augmented_rule),
             xs::Tuple{ReverseConfig,$F,$A,Tuple}, dxs::Tuple)
         config, f, args, shadows = xs
         ys, dys, kept = _forward_pass(outer, config, f, _lanes(outer, args, dxs[3]),
@@ -709,7 +710,8 @@ for (G, Args, KwArgs) in _Signatures, (F, A) in ((G, Args), (typeof(Core.kwcall)
         lanes = map((a, b) -> (a, b, nothing), Base.tail(ys), Base.tail(dys))
         return (ys[1], dys[1], kept), _result_tangent(outer, lanes)
     end
-    @eval function IRDiff.forward_rule(outer::IRDiffConfig, ::typeof(IRDiff.reverse_rule),
+    @eval function SIRGrad.forward_rule(
+            outer::SIRGradConfig, ::typeof(SIRGrad.reverse_rule),
             xs::Tuple{ReverseConfig,$F,Any,_Recorded,$A,Tuple}, dxs::Tuple)
         config, f, dy, kept, args, shadows = xs
         ddy = full_tangents(outer, (dy,), (dxs[3],))[1]
@@ -719,14 +721,14 @@ for (G, Args, KwArgs) in _Signatures, (F, A) in ((G, Args), (typeof(Core.kwcall)
     end
 end
 # A tuple of arguments, then its tuple of tangents in each direction
-function _lanes(outer::IRDiffConfig, xs::Tuple, dxs)
+function _lanes(outer::SIRGradConfig, xs::Tuple, dxs)
     dxs === nothing && return (xs, ntuple(_ -> map(_ -> nothing, xs), outer.width)...)
-    parts = outer.width == 1 || !(dxs isa IRDiff.TangentBatch) ? dxs :
+    parts = outer.width == 1 || !(dxs isa SIRGrad.TangentBatch) ? dxs :
             ntuple(k -> from_directions(outer, map(lane -> lane[k], dxs.vals)), length(xs))
     ds = map(d -> directions(outer, d), full_tangents(outer, xs, Tuple(parts)))
     return (xs, ntuple(b -> map(d -> d[b], ds), outer.width)...)
 end
-function _result_tangent(outer::IRDiffConfig, lanes::Tuple)
+function _result_tangent(outer::SIRGradConfig, lanes::Tuple)
     ntuple(
         k -> from_directions(outer, map(lane -> lane[k], lanes)), length(lanes[1]))
 end
@@ -746,13 +748,15 @@ end
     (task, map(A -> A[k], w.values)...), (nothing, map(d -> _entry(d, k), w.tangents)...))
 _inner_tangent(::Nothing) = nothing
 _inner_tangent(df::WithTaskIndex) = df.f
-_inner_tangent(df::IRDiff.TangentBatch) = IRDiff.TangentBatch(map(_inner_tangent, df.vals))
+function _inner_tangent(df::SIRGrad.TangentBatch)
+    SIRGrad.TangentBatch(map(_inner_tangent, df.vals))
+end
 @inline _entry(::Nothing, k::Int) = nothing
 @inline _entry(d, k::Int) = d[k]
-@inline _entry(d::IRDiff.TangentBatch, k::Int) = IRDiff.TangentBatch(map(
+@inline _entry(d::SIRGrad.TangentBatch, k::Int) = SIRGrad.TangentBatch(map(
     A -> A[k], d.vals))
 
-function _with_tangent(config::IRDiffConfig, f, df, As::Tuple, dAs::Tuple)
+function _with_tangent(config::SIRGradConfig, f, df, As::Tuple, dAs::Tuple)
     values = map(A -> A isa _Chunks ? collect(A) : _from_one(A), As)
     tangents = map(As, dAs) do A, d
         d === nothing || A isa _IndexChunks ? nothing :
@@ -770,11 +774,11 @@ function _with_tangent(config::IRDiffConfig, f, df, As::Tuple, dAs::Tuple)
         values, tangents)
 end
 
-_direction(config::IRDiffConfig, x, d) = d
-function _direction(config::IRDiffConfig, x, ::Nothing)
+_direction(config::SIRGradConfig, x, d) = d
+function _direction(config::SIRGradConfig, x, ::Nothing)
     is_inactive_type(typeof(x)) && return nothing
     return config.width == 1 ? zero_tangent(x) :
-           IRDiff.zero_tangent_batch(Val(config.width), x)
+           SIRGrad.zero_tangent_batch(Val(config.width), x)
 end
 
 function _pushforward(::typeof(tmap), config, c::_Call, args, dargs, dkw)
@@ -812,7 +816,7 @@ function _pushforward(::typeof(tmap!), config, c::_Call, args, dargs, dkw)
         given[k] = y
         ds = directions(config, _direction(config, y, dy))
         foreach(douts, ds) do dout, d
-            dout === nothing ? dy === nothing || IRDiff._check_const_write(d) :
+            dout === nothing ? dy === nothing || SIRGrad._check_const_write(d) :
             d === nothing || (dout[k] = d)
         end
         return nothing
@@ -869,7 +873,7 @@ function _pushforward(::typeof(tmapreduce), config, c::_Call, args, dargs, dkw)
     return y, dy
 end
 struct _Reduction{O,D}
-    config::IRDiffConfig
+    config::SIRGradConfig
     op::O
     dop::D
 end
@@ -883,21 +887,21 @@ const _Sum = Union{typeof(+),typeof(Base.add_sum)}
 end
 @inline function _reduce_pair(::_Reduction, ::_Sum, a::T, da::D, b::T,
         db::D) where {
-        T<:AbstractFloat,D<:IRDiff.TangentBatch{<:Any,<:AbstractFloat}}
-    return (a + b, IRDiff.TangentBatch(map(+, da.vals, db.vals)))
+        T<:AbstractFloat,D<:SIRGrad.TangentBatch{<:Any,<:AbstractFloat}}
+    return (a + b, SIRGrad.TangentBatch(map(+, da.vals, db.vals)))
 end
 function _reduce_pair(r::_Reduction, op, a, da, b, db)
-    y, dy = IRDiff.forward_call(r.config, op, r.dop, (a, b), (da, db))
+    y, dy = SIRGrad.forward_call(r.config, op, r.dop, (a, b), (da, db))
     return (y, _direction(r.config, y, dy))
 end
 
 for (G, Args, KwArgs) in _Signatures
-    @eval function IRDiff.forward_rule(config::IRDiffConfig, g::$G, xs::$Args, dxs::Tuple)
+    @eval function SIRGrad.forward_rule(config::SIRGradConfig, g::$G, xs::$Args, dxs::Tuple)
         return _pushforward(
             g, config, _call(g, xs), xs, full_tangents(config, xs, dxs), nothing)
     end
-    @eval function IRDiff.forward_rule(
-            config::IRDiffConfig, g::typeof(Core.kwcall), xs::$KwArgs, dxs::Tuple)
+    @eval function SIRGrad.forward_rule(
+            config::SIRGradConfig, g::typeof(Core.kwcall), xs::$KwArgs, dxs::Tuple)
         c = _call(g, xs)
         ds = full_tangents(config, xs, dxs)
         dinit = ds[1] === nothing || !_has_init(c.kw) ? nothing :

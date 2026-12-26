@@ -19,7 +19,7 @@ mutable struct FwdBuilder
     maybe_undef::Set{IRKey}           # original values that may hold `Undef`
     materialized::Set{IRKey}          # emitted tangents already in materialized form (or `Undef`)
     ret_type::TypeRef
-    config::IRDiffConfig
+    config::SIRGradConfig
     world::UInt
     in_progress::_InProgress
     active::BitSet                    # original arguments that have a tangent

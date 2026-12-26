@@ -48,13 +48,13 @@ end
 # The function runs once for one cotangent
 @testset "Multi-pullback evaluation count" begin
     f(x) = [sum(squares(x)), x[1] * x[2]]
-    prep = IRDiff.prepare_pullback(f, X)
-    @test !IRDiff._can_reverse_again(prep.plan)
-    y, ((_, (_, dx)),) = IRDiff.execute_multi_pullback!(prep, ([1.0, 0.0],), f, X)
+    prep = SIRGrad.prepare_pullback(f, X)
+    @test !SIRGrad._can_reverse_again(prep.plan)
+    y, ((_, (_, dx)),) = SIRGrad.execute_multi_pullback!(prep, ([1.0, 0.0],), f, X)
     @test y ≈ f(X) && dx ≈ 2X
-    y, results = IRDiff.execute_multi_pullback!(prep, (), f, X)
+    y, results = SIRGrad.execute_multi_pullback!(prep, (), f, X)
     @test y ≈ f(X) && results === ()
-    y, results = IRDiff.execute_multi_pullback!(prep, ([1.0, 0.0], [0.0, 1.0]), f, X)
+    y, results = SIRGrad.execute_multi_pullback!(prep, ([1.0, 0.0], [0.0, 1.0]), f, X)
     @test results[1][2][2] ≈ 2X && results[2][2][2] ≈ [X[2], X[1], 0]
 end
 

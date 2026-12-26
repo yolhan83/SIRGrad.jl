@@ -1,7 +1,7 @@
 #=============================================================================
  The derivative of a function applied to each element: `f.(x, y)`, `map(f, x)`, `sum(f, x)`
 
- Before the code is differentiated, `f` is replaced by a `_Derived`, which holds the derivative that IRDiff writes from the code of `f`
+ Before the code is differentiated, `f` is replaced by a `_Derived`, which holds the derivative that SIRGrad writes from the code of `f`
  for the numbers of the user (`compiler/derived_functions.jl`). One call gives the value and the partial derivatives:
 
      y, (∂x, ∂y) = f′(x, y)
@@ -244,7 +244,7 @@ _Cotangent{I}(k::K) where {I,K} = _Cotangent{I,K}(k)
 @inline _or_zero(d, x) = d
 @inline _or_zero(::Nothing, x) = zero(x)
 
-# In place of the closure of a function whose code IRDiff cannot differentiate
+# In place of the closure of a function whose code SIRGrad cannot differentiate
 struct _FailedDerivative
     message::String
 end

@@ -1,5 +1,5 @@
 # Shared setup for structured matrix wrappers and QR / spectral factorization tests.
-using IRDiff, LinearAlgebra, Test
+using SIRGrad, LinearAlgebra, Test
 import DifferentiationInterface as DI
 
 const A = [3.5 0.2 0.3; 0.5 4.0 0.4; 0.7 0.1 5.0]

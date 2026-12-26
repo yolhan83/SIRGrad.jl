@@ -3,7 +3,7 @@
 =============================================================================#
 
 function _safe_resolve_call_rule(
-        fn::FuncRef, argtypes::TypeRef, config::IRDiffConfig)::Symbol
+        fn::FuncRef, argtypes::TypeRef, config::SIRGradConfig)::Symbol
     if fn.f === nothing
         return :recurse
     end
@@ -29,12 +29,13 @@ function _emit_prim_unary_rev!(
         _raw(_is_ref(dy) ? sample : dy))
         return emit!(
             rev_b, rev_block,
-            Expr(:call, GlobalRef(IRDiff, :prim_unary_rev), fn.f, _raw(rx), _raw(dy)),
+            Expr(:call, GlobalRef(SIRGrad, :prim_unary_rev), fn.f, _raw(rx), _raw(dy)),
             TypeRef(cotangent_type(x_typ.type)))
     end
     return emit!(
         rev_b, rev_block,
-        Expr(:call, GlobalRef(IRDiff, :prim_unary_rev), fn.f, _raw(rx), _raw(ry), _raw(dy)),
+        Expr(
+            :call, GlobalRef(SIRGrad, :prim_unary_rev), fn.f, _raw(rx), _raw(ry), _raw(dy)),
         TypeRef(cotangent_type(x_typ.type)))
 end
 
@@ -54,23 +55,23 @@ function _emit_prim_binary_rev!(
     if _is_boxed_number(t1) || _is_boxed_number(t2)
         # The operands may have different types (`BigFloat` and `Float64`)
         return emit!(rev_b, rev_block,
-            Expr(:call, GlobalRef(IRDiff, :_mixed_binary_rev),
+            Expr(:call, GlobalRef(SIRGrad, :_mixed_binary_rev),
                 out_t.type, fn.f, _raw(rx1), _raw(rx2), _raw(dy)), out_t)
     end
     if (t1.type <: Real && t2.type <: Complex || t1.type <: Complex && t2.type <: Real) &&
        hasmethod(pbr, Tuple{Core.Typeof(fn.f),widen_type(t1.type),widen_type(t2.type),Any})
         return emit!(rev_b, rev_block,
-            Expr(:call, GlobalRef(IRDiff, :_real_and_complex_rev),
+            Expr(:call, GlobalRef(SIRGrad, :_real_and_complex_rev),
                 out_t.type, fn.f, _raw(rx1), _raw(rx2), _raw(dy)), out_t)
     end
     # Prefer 4-arg (fn, x1, x2, dy) if method matches
     if hasmethod(pbr, Tuple{Core.Typeof(fn.f),widen_type(t1.type),widen_type(t2.type),Any})
         return emit!(rev_b, rev_block,
-            Expr(:call, GlobalRef(IRDiff, :prim_binary_rev),
+            Expr(:call, GlobalRef(SIRGrad, :prim_binary_rev),
                 fn.f, _raw(rx1), _raw(rx2), _raw(dy)), out_t)
     end
     return emit!(rev_b, rev_block,
-        Expr(:call, GlobalRef(IRDiff, :prim_binary_rev),
+        Expr(:call, GlobalRef(SIRGrad, :prim_binary_rev),
             fn.f, _raw(rx1), _raw(rx2), _raw(ry), _raw(dy)), out_t)
 end
 

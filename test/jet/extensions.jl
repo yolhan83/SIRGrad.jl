@@ -1,13 +1,13 @@
-# JET on the extensions, which it does not see from IRDiff alone. Their rules receive objects of any type, so dynamic calls are
+# JET on the extensions, which it does not see from SIRGrad alone. Their rules receive objects of any type, so dynamic calls are
 # expected. What is looked for here are errors: a name or a method that does not exist, a wrong number of arguments. The functions
 # that only throw, to refuse a call, are left out.
 #
-# `extended`: the packages whose functions have methods in the extension, beside those of IRDiff.
+# `extended`: the packages whose functions have methods in the extension, beside those of SIRGrad.
 function extension_reports(name::Symbol, extended::Module...)
-    ext = Base.get_extension(IRDiff, name)
+    ext = Base.get_extension(SIRGrad, name)
     ext === nothing && error("the extension $name is not loaded")
     functions = Base.IdSet{Any}()
-    for owner in (ext, IRDiff, extended...), n in names(owner; all = true)
+    for owner in (ext, SIRGrad, extended...), n in names(owner; all = true)
         isdefined(owner, n) && getglobal(owner, n) isa Union{Function,Type} &&
             push!(functions, getglobal(owner, n))
     end

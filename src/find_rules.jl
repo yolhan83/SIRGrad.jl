@@ -6,9 +6,9 @@
     AvailableRule
 
 One way to differentiate a call, in the result of [`find_rules`](@ref):
-- `source`: `:inactive` (no derivative), `:IRDiff`, `:EnzymeRules`, `:ChainRules`, or `:code` when IRDiff differentiates the code of
+- `source`: `:inactive` (no derivative), `:SIRGrad`, `:EnzymeRules`, `:ChainRules`, or `:code` when SIRGrad differentiates the code of
   the function;
-- `used`: whether IRDiff takes it;
+- `used`: whether SIRGrad takes it;
 - `method`: the method that defines the rule, or `nothing`.
 """
 struct AvailableRule
@@ -21,9 +21,9 @@ end
     CallRules
 
 Result of [`find_rules`](@ref) for the call of `f` with arguments of types `argtypes`:
-- `rules`: a vector of [`AvailableRule`](@ref). The first one is the one that IRDiff uses;
+- `rules`: a vector of [`AvailableRule`](@ref). The first one is the one that SIRGrad uses;
 - `calls`: with `recursive = true`, the `CallRules` of the calls made by the code of `f`;
-- `hidden`: the number of these calls that are left out, because they only have a rule of IRDiff;
+- `hidden`: the number of these calls that are left out, because they only have a rule of SIRGrad;
 - `mode`: `:reverse` or `:forward`.
 """
 struct CallRules
@@ -35,21 +35,22 @@ struct CallRules
     mode::Symbol
 end
 
-const _RULE_SOURCES = Dict(:inactive => :inactive, :rule => :IRDiff, :primitive => :IRDiff,
+const _RULE_SOURCES = Dict(
+    :inactive => :inactive, :rule => :SIRGrad, :primitive => :SIRGrad,
     :enzyme => :EnzymeRules, :transposed_enzyme => :EnzymeRules, :chainrule => :ChainRules,
     :transposed_chainrule => :ChainRules, :recurse => :code)
 
 """
-    find_rules(f, args...; backend = AutoIRDiff(), recursive = false, hide_irdiff = true) -> CallRules
+    find_rules(f, args...; backend = AutoSIRGrad(), recursive = false, hide_sirgrad = true) -> CallRules
 
-The rules that exist for the call `f(args...)`, the one that IRDiff uses to differentiate it first. The others follow in the order of priority of
-[Which rule is used](@ref). `f` is not called. With `backend = AutoIRDiffForward()`, the rules are those of the forward mode. The
+The rules that exist for the call `f(args...)`, the one that SIRGrad uses to differentiate it first. The others follow in the order of priority of
+[Which rule is used](@ref). `f` is not called. With `backend = AutoSIRGradForward()`, the rules are those of the forward mode. The
 rules that the options of `backend` turn off (`enzyme_rules = false`, `chainrules_fallback = false`) are left out.
 
 With `recursive = true`, the derivative of `f(args...)` is compiled, and the result also has the calls made by the code of `f` and
-of the functions that it calls, with the rule that IRDiff took for each of them. A small function that Julia inlines does not
+of the functions that it calls, with the rule that SIRGrad took for each of them. A small function that Julia inlines does not
 appear, but the calls that it makes do. The calls on constants and the operations of the language, such as the reads
-of an array, are left out. So are the calls for which the only rule is that of IRDiff, unless `hide_irdiff = false`.
+of an array, are left out. So are the calls for which the only rule is that of SIRGrad, unless `hide_sirgrad = false`.
 
 # Examples
 
@@ -57,14 +58,14 @@ of an array, are left out. So are the calls for which the only rule is that of I
 find_rules(sin, 1.0)
 find_rules(loss, model, x; recursive = true)
 
-find_rules(sin, 1.0).rules[1].source    # :IRDiff
+find_rules(sin, 1.0).rules[1].source    # :SIRGrad
 ```
 """
 function find_rules(
-        f, args...; backend::Union{AutoIRDiff,AutoIRDiffForward} = AutoIRDiff(),
-        recursive::Bool = false, hide_irdiff::Bool = true)::CallRules
+        f, args...; backend::Union{AutoSIRGrad,AutoSIRGradForward} = AutoSIRGrad(),
+        recursive::Bool = false, hide_sirgrad::Bool = true)::CallRules
     # The report says which rules of ChainRules are used
-    config = _derived_config(IRDiffConfig(backend); chainrules_warn = false)
+    config = _derived_config(SIRGradConfig(backend); chainrules_warn = false)
     fn, xs = _unwrap_arg(f), map(_unwrap_arg, args)
     argtypes = Tuple{map(Core.Typeof, xs)...}
     hasmethod(fn, argtypes) || throw(MethodError(fn, xs))
@@ -81,12 +82,12 @@ function find_rules(
         get_or_compile_plan(fn, argtypes, (ACT_CONST, acts...), config)
     end
     return _call_rules(
-        only(notes.calls[1]), notes, config, hide_irdiff, Dict{Int,Vector{CallRules}}())
+        only(notes.calls[1]), notes, config, hide_sirgrad, Dict{Int,Vector{CallRules}}())
 end
 
-# What IRDiff does when it differentiates `f` itself. The reverse mode first replaces some calls by a function of IRDiff, whatever
+# What SIRGrad does when it differentiates `f` itself. The reverse mode first replaces some calls by a function of SIRGrad, whatever
 # their other rules: `A \ b` by `_solve_dense(A, b)`.
-function _call_strategy(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig)::Symbol
+function _call_strategy(f::FuncRef, argtypes::TypeRef, config::SIRGradConfig)::Symbol
     config.forward && return resolve_forward_rule(f, argtypes.type, config)
     kind = resolve_call_rule(f, argtypes, config)
     kind === :recurse && return kind
@@ -101,7 +102,7 @@ end
 
 # The calls of a plan are shared by all the calls that have this plan
 function _call_rules(
-        noted::_NotedCall, notes::_RuleNotes, config::IRDiffConfig, hide::Bool,
+        noted::_NotedCall, notes::_RuleNotes, config::SIRGradConfig, hide::Bool,
         known::Dict{Int,Vector{CallRules}})::CallRules
     noted.plan == 0 &&
         return _call_rules(noted.f, noted.argtypes, noted.kind, config, CallRules[], 0)
@@ -117,9 +118,9 @@ function _call_rules(
 end
 function _has_only_own_rule(c::CallRules)
     isempty(c.calls) && length(c.rules) == 1 &&
-        c.rules[1].source === :IRDiff
+        c.rules[1].source === :SIRGrad
 end
-function _call_rules(f::FuncRef, argtypes::TypeRef, kind::Symbol, config::IRDiffConfig,
+function _call_rules(f::FuncRef, argtypes::TypeRef, kind::Symbol, config::SIRGradConfig,
         calls::Vector{CallRules}, hidden::Int)::CallRules
     used = _RULE_SOURCES[kind]
     found = _existing_rules(f, argtypes, config, used)
@@ -133,13 +134,13 @@ function _call_rules(f::FuncRef, argtypes::TypeRef, kind::Symbol, config::IRDiff
 end
 
 # The rules that the options of the backend allow, in the order of priority
-function _existing_rules(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig, used::Symbol)
+function _existing_rules(f::FuncRef, argtypes::TypeRef, config::SIRGradConfig, used::Symbol)
     found = Tuple{Symbol,Union{Nothing,Method}}[]
     forward = config.forward && !config.reverse_rules
     is_enzyme_inactive(f, argtypes) && push!(found, (:inactive, nothing))
     own = config.forward ? has_forward_rule(f, argtypes) :
           has_rule(f, argtypes) || has_primitive_rule(f, argtypes.type)
-    own && push!(found, (:IRDiff, nothing))
+    own && push!(found, (:SIRGrad, nothing))
     # The rules of a call with keywords, `kwcall(keywords, f, args...)`, are those of `f` that accept them
     keywords = TypeRef(Nothing)
     if f.f === Core.kwcall
@@ -158,8 +159,8 @@ function _existing_rules(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig, us
         return found
     F, ts = Core.Typeof(f.f), _params(argtypes.type)
     find = forward ? _concrete_frule : _concrete_rrule
-    heads = forward ? ((Tuple,), (IRDiffForwardRuleConfig, Tuple)) :
-            ((), (IRDiffRuleConfig,))
+    heads = forward ? ((Tuple,), (SIRGradForwardRuleConfig, Tuple)) :
+            ((), (SIRGradRuleConfig,))
     for head in heads
         m = find(TypeRef(Tuple{head...,F,ts...}), length(head) + 2, false)
         m === nothing && continue
@@ -178,7 +179,7 @@ end
 =#
 
 const _SOURCE_STYLES = (
-    IRDiff = ("IRDiff", :green), EnzymeRules = ("EnzymeRules", :magenta),
+    SIRGrad = ("SIRGrad", :green), EnzymeRules = ("EnzymeRules", :magenta),
     ChainRules = ("ChainRules", :cyan), code = ("its code", :yellow),
     inactive = ("no derivative", :light_black))
 const _LABEL_WIDTH = 60
@@ -264,7 +265,8 @@ function Base.show(io::IO, ::MIME"text/plain", c::CallRules)
     end
     if hidden > 0
         print(io, "\n  ", lpad(hidden, 3), "  ")
-        _print_faint(io, "hidden, only a rule of IRDiff: `hide_irdiff = false` shows them")
+        _print_faint(
+            io, "hidden, only a rule of SIRGrad: `hide_sirgrad = false` shows them")
     end
     return nothing
 end

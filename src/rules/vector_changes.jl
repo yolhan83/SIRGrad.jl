@@ -80,7 +80,7 @@ _joined_vcat(xs) = (isempty(xs) && _throw_empty_splat("vcat"); reduce(vcat, xs))
 _joined_row(x) = (isempty(x) && _throw_empty_splat("hcat"); reshape(copy(x), 1, :))
 _joined_numbers(x) = (isempty(x) && _throw_empty_splat("vcat"); copy(x))
 @noinline _throw_empty_splat(name) = throw(ArgumentError(
-    "IRDiff reverse mode: `$name(xs...)` of an empty `xs` gives a `Vector{Any}`, which the rest of the function cannot \
+    "SIRGrad reverse mode: `$name(xs...)` of an empty `xs` gives a `Vector{Any}`, which the rest of the function cannot \
     be differentiated with. Use `reduce($name, xs; init)`."))
 const _SplatCat = Union{typeof(_splat_hcat),typeof(_splat_vcat),typeof(_splat_numbers),
     typeof(_joined_hcat),typeof(_joined_vcat),typeof(_joined_row),typeof(_joined_numbers)}

@@ -2,7 +2,7 @@
 
 ## From a function to its derivative
 
-1. **Capture.** The compiler of Julia infers and optimizes the function with `IRDiffInterpreter`, which keeps the calls
+1. **Capture.** The compiler of Julia infers and optimizes the function with `SIRGradInterpreter`, which keeps the calls
    that have a rule instead of inlining them.
 2. **Structure.** IRStructurizer turns the basic blocks into nested `if`, `for` and `while` operations.
 3. **Analyses.** Which values depend on the arguments, which ones the reverse pass reads again, which arrays a call
@@ -73,7 +73,7 @@ A value overwritten by the function is restored by the reverse pass, so that the
 
 ## Second and higher orders
 
-Both `AutoIRDiffForward` and `AutoIRDiff` differentiate generated `Core.OpaqueClosure`s as ordinary code (by assigning a
+Both `AutoSIRGradForward` and `AutoSIRGrad` differentiate generated `Core.OpaqueClosure`s as ordinary code (by assigning a
 typed wrapper when the closure is known at compile time, and falling back to runtime dispatch when it is only known at
 execution). The compiled plans of an inner derivative stay constants of the outer one so they are compiled once, while
 its mutable buffers (shadows and tape) receive an outer workspace. This supports all four second-order combinations
@@ -81,7 +81,7 @@ its mutable buffers (shadows and tape) receive an outer workspace. This supports
 
 ## Next to other tools
 
-| | IRDiff | Enzyme | Mooncake | ForwardDiff |
+| | SIRGrad | Enzyme | Mooncake | ForwardDiff |
 | :--- | :--- | :--- | :--- | :--- |
 | Works on | typed Julia code, with structured control flow | LLVM code | typed Julia code | dual numbers |
 | Modes | reverse, forward | reverse, forward | reverse, forward | forward |

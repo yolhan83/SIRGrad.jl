@@ -74,22 +74,22 @@ end
     # The compiler can refuse a write before calling the rule. Exercise the rules
     # directly too, with the nonzero derivative in the last lane.
     for prefix in ((), (Val(2),))
-        lanes(d) = isempty(prefix) ? d : IRDiff.TangentBatch((zero(d), d))
+        lanes(d) = isempty(prefix) ? d : SIRGrad.TangentBatch((zero(d), d))
         a = [10.0, 11.0]
         for op in (push!, pushfirst!, fill!)
-            @test_throws "declared constant" IRDiff.forward_rule(prefix..., op,
+            @test_throws "declared constant" SIRGrad.forward_rule(prefix..., op,
                 (a, 8.0), (nothing, lanes(1.0)))
         end
         for op in (append!, prepend!, copyto!)
-            @test_throws "declared constant" IRDiff.forward_rule(prefix..., op,
+            @test_throws "declared constant" SIRGrad.forward_rule(prefix..., op,
                 (a, x), (nothing, lanes(x)))
         end
-        @test_throws "declared constant" IRDiff.forward_rule(prefix..., insert!,
+        @test_throws "declared constant" SIRGrad.forward_rule(prefix..., insert!,
             (a, 1, 8.0), (nothing, nothing, lanes(1.0)))
         @test a == [10.0, 11.0]
     end
     table = IdDict(:a => 10.0)
-    @test_throws "declared constant" IRDiff.forward_rule(IRDiff._dict_set!,
+    @test_throws "declared constant" SIRGrad.forward_rule(SIRGrad._dict_set!,
         (table, 8.0, :a), (nothing, 1.0, nothing))
     @test table[:a] == 10.0
     a = [10.0, 11.0]
@@ -152,7 +152,7 @@ end
         return sum(abs2, v) + sum(v .* x)
     end
     x = [0.713, -0.437, 1.291, 0.253]
-    for f in (indexed, writes, permute), b in (R, F, AutoIRDiffForward(; chunksize = 1))
+    for f in (indexed, writes, permute), b in (R, F, AutoSIRGradForward(; chunksize = 1))
         p = DI.prepare_gradient(f, b, x)
         for y in (x, reverse(x), x)
             @test DI.gradient(f, p, b, y) ≈ ForwardDiff.gradient(f, y)
@@ -199,7 +199,7 @@ end
         end
         return sum(v) + d[:a]
     end
-    for b in (F, AutoIRDiffForward(; chunksize = 1)), t in (0.713, -0.713)
+    for b in (F, AutoSIRGradForward(; chunksize = 1)), t in (0.713, -0.713)
         x = [t, 0.437, 1.291]
         @test DI.hessian(lookup, DI.SecondOrder(b, R), x) ≈ ForwardDiff.hessian(lookup, x)
     end
@@ -233,7 +233,7 @@ end
         reverse!(a, 2, length(a))
         return s + sum(a .* x)
     end
-    for n in (4, 13), b in (R, F, AutoIRDiffForward(; chunksize = 1))
+    for n in (4, 13), b in (R, F, AutoSIRGradForward(; chunksize = 1))
         rng = Random.Xoshiro(75621)
         idx = ones(Int, n)
         f = x -> updates(x, idx)
@@ -263,24 +263,24 @@ end
             s
         end)
     end
-    @test IRDiff.gradient(input, [x, 2x]) == [ones(2, 2), ones(2, 2)]
-    @test IRDiff.gradient(repeated, x) == fill(2.0, 2, 2)
-    @test IRDiff.gradient(products, q) == [15.0 18.0; 15.0 18.0;;; 21.0 24.0; 21.0 24.0]
-    @test IRDiff.gradient(traces, q) == [1.0 0.0; 0.0 1.0;;; 1.0 0.0; 0.0 1.0]
+    @test SIRGrad.gradient(input, [x, 2x]) == [ones(2, 2), ones(2, 2)]
+    @test SIRGrad.gradient(repeated, x) == fill(2.0, 2, 2)
+    @test SIRGrad.gradient(products, q) == [15.0 18.0; 15.0 18.0;;; 21.0 24.0; 21.0 24.0]
+    @test SIRGrad.gradient(traces, q) == [1.0 0.0; 0.0 1.0;;; 1.0 0.0; 0.0 1.0]
     before = copy(q)
-    @test IRDiff.gradient(expdiags, q) ≈ [exp(0.1) 1.0; 1.0 exp(0.4);;;
+    @test SIRGrad.gradient(expdiags, q) ≈ [exp(0.1) 1.0; 1.0 exp(0.4);;;
            exp(0.5) 1.0; 1.0 exp(0.8)]
     @test q == before
 
     weighted(xs) = sum(abs2, hcat(xs...))
     xs = [x, 2x, x[:, 1:1]]
-    p = IRDiff.prepare_gradient(weighted, xs)
+    p = SIRGrad.prepare_gradient(weighted, xs)
     for blocks in (xs, map(-, xs), xs)
-        @test IRDiff.gradient(p, weighted, blocks) ≈ 2 .* blocks
+        @test SIRGrad.gradient(p, weighted, blocks) ≈ 2 .* blocks
     end
     # Blocks of other sizes than those of the preparation
-    @test IRDiff.gradient(p, weighted, reverse(xs)) ≈ 2 .* reverse(xs)
-    @test IRDiff.gradient(weighted, reverse(xs)) ≈ 2 .* reverse(xs)
+    @test SIRGrad.gradient(p, weighted, reverse(xs)) ≈ 2 .* reverse(xs)
+    @test SIRGrad.gradient(weighted, reverse(xs)) ≈ 2 .* reverse(xs)
     middle(q) = sum(abs2, mapslices(s -> sin.(s), q; dims = [1, 3]))
     for f in (traces, expdiags, middle), b in (R, F)
         p = DI.prepare_gradient(f, b, q)
@@ -335,7 +335,7 @@ struct MixedElement
 end
 
 @testset "Array elements with shared storage and scalar gradients" begin
-    backend = AutoIRDiff(chainrules_fallback = false)
+    backend = AutoSIRGrad(chainrules_fallback = false)
     x = [1.0, 2.0]
     function fields(x)
         xs = [MixedElement(x, sum(x), 0.0), MixedElement(2x, prod(x), 0.0)]
@@ -347,9 +347,9 @@ end
         xs[1] = MixedElement(2x, 0.0, prod(x))
         return y + xs[1].b + xs[1].b + sum(xs[1].v)
     end
-    @test IRDiff.gradient(fields, x; backend) == [1.0, 1.0]
-    @test IRDiff.gradient(overwrite, x; backend) == [8.0, 6.0]
-    @test IRDiff.gradient(x -> mapreduce(sum, +, [x, 2x]), x; backend) == [3.0, 3.0]
+    @test SIRGrad.gradient(fields, x; backend) == [1.0, 1.0]
+    @test SIRGrad.gradient(overwrite, x; backend) == [8.0, 6.0]
+    @test SIRGrad.gradient(x -> mapreduce(sum, +, [x, 2x]), x; backend) == [3.0, 3.0]
 end
 
 struct RepeatedValue <: AbstractVector{Float64}
@@ -414,8 +414,8 @@ end
 @testset "Placeholders" begin
     for T in (AI, NA, Tree, Box{AI}, Tuple{Symbol,AI}, Dict{Symbol,AI}, Base.RefValue{AI},
         MemoryRef{AI}, @NamedTuple{a::Vector{AI}, b::Type{Int}})
-        @test IRDiff._has_placeholder(T)
-        x = IRDiff._arbitrary_value(T)
+        @test SIRGrad._has_placeholder(T)
+        x = SIRGrad._arbitrary_value(T)
         @test x isa T && all(i -> isdefined(x, i), 1:Base.datatype_min_ninitialized(T))
     end
     f = x -> (v = [HoldsUnknown(Known(), x .* i) for i in 1:2]; v[1].v[1] * v[2].v[2])

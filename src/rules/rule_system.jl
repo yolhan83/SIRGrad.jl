@@ -1,7 +1,7 @@
 #=============================================================================
- The rules of IRDiff
+ The rules of SIRGrad
 
- A rule says how to differentiate the calls of a function, without reading its code. All those of IRDiff and of its
+ A rule says how to differentiate the calls of a function, without reading its code. All those of SIRGrad and of its
  extensions are methods of the functions below. They come before the rules of `EnzymeRules` and ChainRules, and do not
  need them.
 
@@ -10,7 +10,7 @@
      keep(config, ::typeof(f), y, (x,)) = copy(x)                        # what the reverse needs, `nothing` by default
      reverse_rule(config, ::typeof(f), dy, kept, (x,), (dx,)) = ...      # adds to `dx`
 
- IRDiff calls the function itself, so that a rule cannot change its value, and a derivative of this derivative finds the
+ SIRGrad calls the function itself, so that a rule cannot change its value, and a derivative of this derivative finds the
  call. For a function that modifies its arguments, or whose result needs a shadow of its own, `augmented_rule` replaces
  `keep`: it makes the call and gives the value, its shadow, and what the reverse needs. `modifies` names the arguments
  that it writes, and the reverse gives them back the content that they had.
@@ -32,7 +32,7 @@ What a reverse rule may ask about the call that it differentiates: [`by_value`](
 [`must_restore`](@ref). `ad` is the configuration of the derivative, for a rule that differentiates a function it receives.
 """
 struct ReverseConfig{Result,Args,Restore}
-    ad::IRDiffConfig
+    ad::SIRGradConfig
 end
 
 """
@@ -97,7 +97,7 @@ end
 """
     behaves_like(f, argtypes::Type{<:Tuple})::SimilarCall
 
-For a function that calls another one, received as an argument: what it modifies depends on this other function. IRDiff reads the
+For a function that calls another one, received as an argument: what it modifies depends on this other function. SIRGrad reads the
 code of this [`SimilarCall`](@ref) instead of `modifies(f)`.
 """
 behaves_like(f, argtypes) = SimilarCall(TypeRef(Union{}), Int[])
@@ -145,11 +145,11 @@ function result_shadow(::ReverseConfig, y)
 end
 
 function _reverse_config(
-        result::Bool, values::Vector{Bool}, restores::Bool, ad::IRDiffConfig)
+        result::Bool, values::Vector{Bool}, restores::Bool, ad::SIRGradConfig)
     return _construct(ReverseConfig{result,Tuple(values),restores}, ad)
 end
 function _reverse_config(
-        result::Bool, values::Vector{Bool}, restores::Vector{Bool}, ad::IRDiffConfig)
+        result::Bool, values::Vector{Bool}, restores::Vector{Bool}, ad::SIRGradConfig)
     return _construct(ReverseConfig{result,Tuple(values),Tuple(restores)}, ad)
 end
 _constant_type(x::Operand)::TypeRef = TypeRef(typeof(_raw(x)))
@@ -163,7 +163,7 @@ end
 """
     has_rule(f, argtypes)::Bool
 
-Whether IRDiff has a reverse rule for this call. Those of the functions of Base in `rules/arrays` are for arrays of a GPU, and
+Whether SIRGrad has a reverse rule for this call. Those of the functions of Base in `rules/arrays` are for arrays of a GPU, and
 for broadcasts.
 """
 function has_rule(f::FuncRef, argtypes::TypeRef)::Bool
@@ -188,7 +188,7 @@ end
 """
     forward_rule(f, xs::Tuple, dxs::Tuple) -> (y, dy)
     forward_rule(::Val{B}, f, xs::Tuple, dxs::Tuple) -> (y, dys)
-    forward_rule(config::IRDiffConfig, f, xs::Tuple, dxs::Tuple)
+    forward_rule(config::SIRGradConfig, f, xs::Tuple, dxs::Tuple)
 
 The value and the derivative of `f(xs...)` in the direction `dxs`. A direction is `nothing` for a constant, and so is `dy`.
 In the second form the directions are `TangentBatch`es; without it, the first one is used for each of them. The last form is for
@@ -205,5 +205,6 @@ function has_forward_rule(f::FuncRef, argtypes::TypeRef)::Bool
            _forward_rule_takes_config(f, argtypes)
 end
 function _forward_rule_takes_config(f::FuncRef, argtypes::TypeRef)::Bool
-    return hasmethod(forward_rule, Tuple{IRDiffConfig,Core.Typeof(f.f),argtypes.type,Tuple})
+    return hasmethod(
+        forward_rule, Tuple{SIRGradConfig,Core.Typeof(f.f),argtypes.type,Tuple})
 end

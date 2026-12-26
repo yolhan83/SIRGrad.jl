@@ -49,13 +49,13 @@ function _enzyme_forward_rule(f::FuncRef, argtypes::TypeRef, own_only::Bool,
         return nothing
     end
     for m in ms
-        own_only && m.module !== IRDiff && continue
+        own_only && m.module !== SIRGrad && continue
         kw.type !== Nothing && !_accepts_keywords(m, kw) && continue
         params = _params(m.sig)
         length(params) >= 4 || continue
         p_func = params[3]
         p_func isa TypeVar && (p_func = p_func.ub)
-        EnzymeCore.Const{_IRDiffDummyCallable} <: p_func && continue
+        EnzymeCore.Const{_SIRGradDummyCallable} <: p_func && continue
         _enzyme_params_match_args(params, 5, ts, m.sig) && return m
     end
     return nothing
@@ -63,7 +63,7 @@ end
 
 # Width zero searches all widths so a mismatched rule cannot silently disappear
 # through inlining. The call site resolves the exact method during preparation.
-function _uses_enzyme_forward(f::FuncRef, args::TypeRef, config::IRDiffConfig)
+function _uses_enzyme_forward(f::FuncRef, args::TypeRef, config::SIRGradConfig)
     return has_enzyme_forward_rule(f, args, !config.enzyme_rules, TypeRef(Nothing), 0)
 end
 
@@ -120,7 +120,7 @@ function _select_enzyme_forward(callee, types, R, activity, width, world)
         "Cannot repeat the scalar EnzymeRules.forward method for $name at width $width. " *
         "It may have side effects. Define a BatchDuplicated method."))
     @warn "No EnzymeRules.forward method for $name at width $width. Applying the scalar rule once per direction." maxlog=1 _id=hash(
-        (:irdiff_scalar_fallback, f, tt, kw, width))
+        (:sirgrad_scalar_fallback, f, tt, kw, width))
     return :enzyme_scalar
 end
 
@@ -160,12 +160,12 @@ end
 end
 
 """
-    IRDiffForwardRuleConfig <: ChainRulesCore.RuleConfig{HasForwardsMode}
+    SIRGradForwardRuleConfig <: ChainRulesCore.RuleConfig{HasForwardsMode}
 
-`RuleConfig` through which `frule`s call back into IRDiff (`frule_via_ad`).
+`RuleConfig` through which `frule`s call back into SIRGrad (`frule_via_ad`).
 """
-struct IRDiffForwardRuleConfig <: ChainRulesCore.RuleConfig{HasForwardsMode}
-    config::IRDiffConfig
+struct SIRGradForwardRuleConfig <: ChainRulesCore.RuleConfig{HasForwardsMode}
+    config::SIRGradConfig
 end
 
 function _has_concrete_frule(sig::TypeRef, f_param_idx::Int, user_only::Bool)::Bool
@@ -186,7 +186,7 @@ function _concrete_frule(
         pf = params[f_param_idx]
         Base.isvarargtype(pf) && continue
         pf isa TypeVar && (pf = pf.ub)
-        _IRDiffDummyCallable <: pf || return m
+        _SIRGradDummyCallable <: pf || return m
     end
     return nothing
 end
@@ -197,7 +197,7 @@ end
 Return `true` if a concrete `ChainRulesCore.frule` exists for the non-mutating function `f`. With `user_only`,
 the rules of ChainRules.jl itself do not count. A rule that always returns `nothing` does not count either.
 """
-function has_frule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig;
+function has_frule(f::FuncRef, argtypes::TypeRef, config::SIRGradConfig;
         user_only::Bool = false)::Bool
     imported = is_imported_chainrule(f, argtypes)
     (imported || config.chainrules_fallback) || return false
@@ -207,13 +207,13 @@ function has_frule(f::FuncRef, argtypes::TypeRef, config::IRDiffConfig;
     found = _has_concrete_frule(
         TypeRef(Tuple{Tuple,FT,_raw_types(ts)...}), 3, skip_chainrules) ||
             _has_concrete_frule(
-        TypeRef(Tuple{IRDiffForwardRuleConfig,Tuple,FT,_raw_types(ts)...}), 4, skip_chainrules)
+        TypeRef(Tuple{SIRGradForwardRuleConfig,Tuple,FT,_raw_types(ts)...}), 4, skip_chainrules)
     return found && !_frule_declines(f, argtypes)
 end
 # For any tangents: their types are not known here
 function _frule_declines(f::FuncRef, argtypes::TypeRef)::Bool
     n = length(_type_list(argtypes.type)) + 1
-    head = TypeRef(Tuple{IRDiffForwardRuleConfig,NTuple{n,Any}})
+    head = TypeRef(Tuple{SIRGradForwardRuleConfig,NTuple{n,Any}})
     return _declines(FuncRef(ChainRulesCore.frule), head, f, argtypes)
 end
 
@@ -242,22 +242,22 @@ end
 """
     chainrule_forward(rcfg, f, df, xs::Tuple, dxs::Tuple) -> (y, dy)
 
-Call `ChainRulesCore.frule` for `f(xs...)` and convert its tangent to IRDiff's representation.
+Call `ChainRulesCore.frule` for `f(xs...)` and convert its tangent to SIRGrad's representation.
 """
 @inline function chainrule_forward(
-        rcfg::IRDiffForwardRuleConfig, f::F, df, xs::Tuple, dxs::Tuple) where {F}
+        rcfg::SIRGradForwardRuleConfig, f::F, df, xs::Tuple, dxs::Tuple) where {F}
     y, dy = _call_frule(rcfg, f, df, xs, dxs)
     return (y, to_tangent(y, dy))
 end
 @inline function _call_frule(
-        rcfg::IRDiffForwardRuleConfig, f::F, df, xs::Tuple, dxs::Tuple) where {F}
+        rcfg::SIRGradForwardRuleConfig, f::F, df, xs::Tuple, dxs::Tuple) where {F}
     ds = (_to_frule_tangent(f, df), map(_to_frule_tangent, xs, _entry_tangents(f, dxs))...)
     res = ChainRulesCore.frule(rcfg, ds, f, xs...)
     res === nothing && _throw_unsupported_forward("`$f` (its `frule` returned `nothing`)")
     return (res[1], res[2])
 end
 
-function ChainRulesCore.frule_via_ad(rcfg::IRDiffForwardRuleConfig, ds, f, args...)
+function ChainRulesCore.frule_via_ad(rcfg::SIRGradForwardRuleConfig, ds, f, args...)
     d(x, dx) = dx isa AbstractZero ? nothing : to_tangent(x, dx)
     return forward_call(rcfg.config, f, d(f, ds[1]), args, map(d, args, Base.tail(ds)))
 end

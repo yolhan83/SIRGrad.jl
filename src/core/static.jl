@@ -1,6 +1,6 @@
-# Tools that keep the compiler part of IRDiff analysable statically (see `test/jet/runtests.jl`)
+# Tools that keep the compiler part of SIRGrad analysable statically (see `test/jet/runtests.jl`)
 #
-# The code that IRDiff transforms holds operands, types and functions of any kind. They are opaque values here: looked
+# The code that SIRGrad transforms holds operands, types and functions of any kind. They are opaque values here: looked
 # at with `isa`, `===` and `<:`, received with `@nospecialize`, and never used to choose a method, except by the
 # functions of the last section.
 
@@ -235,7 +235,7 @@ function _child_blocks(@nospecialize(op::ControlFlowOp))::Vector{Block}
         handler = op.handler
         return handler === nothing ? Block[op.body] : Block[op.body, handler]
     end
-    throw(ArgumentError("IRDiff does not know this control-flow operation"))
+    throw(ArgumentError("SIRGrad does not know this control-flow operation"))
 end
 
 @inline function _walk_child_blocks(f::F, @nospecialize(op::ControlFlowOp)) where {F}
@@ -288,7 +288,7 @@ end
  Boundary with open code
 
  The only places where a method is chosen at run time: functions that packages extend, the compiler of Julia, and
- objects whose type is made by IRDiff itself (closures, plans). The type of the result is checked when it is
+ objects whose type is made by SIRGrad itself (closures, plans). The type of the result is checked when it is
  known. `test/jet` verifies that the rest of the compiler part has no dynamic call, and no other `invokelatest`.
 =============================================================================#
 
@@ -299,7 +299,7 @@ function _generate_closure(
         src::Core.CodeInfo, nargs::Int, do_compile::Bool, @nospecialize(env...))::Core.OpaqueClosure
     return Base.invoke_in_world(world, Base.Experimental.generate_opaque_closure,
         sig, rt_lb, rt, src, nargs, false, env...;
-        mod = IRDiff, do_compile = do_compile, isinferred = false)::Core.OpaqueClosure
+        mod = SIRGrad, do_compile = do_compile, isinferred = false)::Core.OpaqueClosure
 end
 function _return_type(@nospecialize(f), @nospecialize(tt), world::UInt)
     Base.invokelatest(CC.return_type, f, tt, world)
@@ -341,7 +341,7 @@ function _similar_call(f::FuncRef, argtypes::TypeRef)::SimilarCall
 end
 function _has_matching_method(
         f::FuncRef, argtypes::TypeRef, by_extension::Bool)::Bool
-    return any(m -> !by_extension || m.module !== IRDiff, methods(f.f, argtypes.type))
+    return any(m -> !by_extension || m.module !== SIRGrad, methods(f.f, argtypes.type))
 end
 
 _has_inactive_rule(@nospecialize(f))::Bool = Base.invokelatest(
@@ -363,9 +363,9 @@ function _promote_op(@nospecialize(f), @nospecialize(Ts...))
     Base.invokelatest(Base.promote_op, f, Ts...)
 end
 _show_string(@nospecialize(x))::String = Base.invokelatest(repr, x)::String
-# A rule of ChainRules of another package, taken without `@import_chainrule`: IRDiff may differentiate the code of the
+# A rule of ChainRules of another package, taken without `@import_chainrule`: SIRGrad may differentiate the code of the
 # function, which is often faster. One warning for each function and types of arguments.
-function _warn_chainrule(config::IRDiffConfig, F::FuncRef, tt::TypeRef)
+function _warn_chainrule(config::SIRGradConfig, F::FuncRef, tt::TypeRef)
     config.chainrules_warn || return nothing
     is_imported_chainrule(F, tt) && return nothing
     (config.forward ? has_frule(F, tt, config; user_only = true) :
@@ -396,10 +396,10 @@ function _emit_warning(w::_RuleWarning)
 end
 function _emit_ignored_rule_warning(f, argtypes, forward::Bool)
     sig, rule = _warning_signature(f, argtypes), forward ? "frule" : "rrule"
-    @warn "IRDiff does not use the `$(rule)` of `$(sig)`: this function modifies an argument that the code uses "*
-          "elsewhere, which a rule of ChainRules cannot describe. IRDiff tries to differentiate the code of the function "*
+    @warn "SIRGrad does not use the `$(rule)` of `$(sig)`: this function modifies an argument that the code uses "*
+          "elsewhere, which a rule of ChainRules cannot describe. SIRGrad tries to differentiate the code of the function "*
           "instead. If that fails, give a copy to the function, or write a rule of `EnzymeRules`. To remove this "*
-          "warning: `IRDiff.@ignore_rules $(sig)`, or `chainrules_warn = false` in the backend." maxlog=1 _id=hash((
+          "warning: `SIRGrad.@ignore_rules $(sig)`, or `chainrules_warn = false` in the backend." maxlog=1 _id=hash((
         f, argtypes, forward, :modifies))
     return nothing
 end
@@ -420,9 +420,9 @@ end
 function _emit_chainrule_warning(f, argtypes, forward::Bool)
     sig = _warning_signature(f, argtypes)
     rule = forward ? "frule" : "rrule"
-    @warn "IRDiff uses the `$(rule)` of `$(sig)`. IRDiff may differentiate the code of this function, which is "*
-          "often faster: try `IRDiff.@ignore_rules $(sig)`. To keep the rule without this warning, name it with "*
-          "`IRDiff.@import_chainrule $(sig)`, or pass `chainrules_warn = false` to the backend." maxlog=1 _id=hash(
+    @warn "SIRGrad uses the `$(rule)` of `$(sig)`. SIRGrad may differentiate the code of this function, which is "*
+          "often faster: try `SIRGrad.@ignore_rules $(sig)`. To keep the rule without this warning, name it with "*
+          "`SIRGrad.@import_chainrule $(sig)`, or pass `chainrules_warn = false` to the backend." maxlog=1 _id=hash(
         (f, argtypes, forward))
     return nothing
 end
@@ -447,7 +447,7 @@ _fieldnames(@nospecialize(T))::Tuple = Base.invokelatest(fieldnames, T)::Tuple
 # Build an object whose type depends on the code that was compiled
 # The closure that runs, whose type depends on the code
 _closure(mc::MistyClosure)::Core.OpaqueClosure = mc.oc
-# The strict check of the generated code (`src/compiler/strict.jl`), which only runs when `IRDIFF_STRICT` is set
+# The strict check of the generated code (`src/compiler/strict.jl`), which only runs when `SIRGRAD_STRICT` is set
 function _check_strict(mc::MistyClosure, kind::String, tt::TypeRef)::Nothing
     Base.invokelatest(check_strict, mc.oc, kind, tt.type)
     return nothing

@@ -8,7 +8,7 @@
  An `IdDict` is a table managed by the runtime: its shadow is an `IdDict` with the same keys, and the functions below
  take the key where those of a `Dict` take a position.
 
- These functions belong to IRDiff: rules for those of Base would change what Enzyme does.
+ These functions belong to SIRGrad: rules for those of Base would change what Enzyme does.
 =============================================================================#
 
 # The fields of a `Dict` after its three tables (Julia 1.14 added `popcursor`)
@@ -59,7 +59,7 @@ function _same_layout(d::Dict, dd::Dict)::Bool
 end
 function _check_layout(d::Dict, dd::Dict)
     _same_layout(d, dd) && return nothing
-    throw(ArgumentError("IRDiff: the shadow of a `Dict` must have the same keys, inserted in the same order"))
+    throw(ArgumentError("SIRGrad: the shadow of a `Dict` must have the same keys, inserted in the same order"))
 end
 
 # New cotangent of a value, of the type stored in the dictionary
@@ -276,7 +276,7 @@ end
     d, v, key = xs
     dd, dv, dkey = dxs
     dkey === nothing ||
-        throw(ArgumentError("IRDiff forward mode cannot differentiate the keys of a `Dict`"))
+        throw(ArgumentError("SIRGrad forward mode cannot differentiate the keys of a `Dict`"))
     if dd === nothing
         dv === nothing || _throw_const_write()
         _dict_set!(d, v, key)
@@ -385,7 +385,7 @@ function augmented_rule(config::ReverseConfig, ::typeof(_dict_set!),
     dx = ∂d
     dx === nothing || _check_layout(x, dx)
     (by_value(config, 3) || ∂key !== nothing) &&
-        throw(ArgumentError("IRDiff reverse mode cannot differentiate the keys of a `Dict`"))
+        throw(ArgumentError("SIRGrad reverse mode cannot differentiate the keys of a `Dict`"))
     old = _dict_state(x)
     dold = dx === nothing ? nothing : _dict_state(dx)
     # The same steps as `setindex!`, to know what must be undone

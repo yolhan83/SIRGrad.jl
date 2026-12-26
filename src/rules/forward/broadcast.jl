@@ -317,14 +317,14 @@ end
     dm = map(to_tangent_or_nothing, vals, dvals)
     plan = _forward_plan(
         _tuple_call_tt(f, vals), _tuple_active_mask((dfm, dm...)),
-        IRDiffConfig(forward = true))
+        SIRGradConfig(forward = true))
     return plan.closure(f, vals..., dfm, dm...)
 end
 @inline function _jvp_tuple_plan_call(::Type{T}, df, vals::Tuple, dvals::Tuple) where {T}
     dm = map(to_tangent_or_nothing, vals, dvals)
     plan = _forward_plan(
         _tuple_call_tt(T, vals), _tuple_active_mask((nothing, dm...)),
-        IRDiffConfig(forward = true))
+        SIRGradConfig(forward = true))
     return plan.closure(T, vals..., nothing, dm...)
 end
 

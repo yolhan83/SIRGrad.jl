@@ -1,13 +1,13 @@
 #=============================================================================
  Strict check of the generated code
 
- With the environment variable `IRDIFF_STRICT` set to `warn`, `error` or `report`, every closure that IRDiff compiles is
+ With the environment variable `SIRGRAD_STRICT` set to `warn`, `error` or `report`, every closure that SIRGrad compiles is
  inspected after inference: a call resolved only when the program runs, a used value of type Any, a boxed variable or a jump to the latest world
  (`invokelatest`) is reported. A job of the CI runs the tests with it and lists what it finds. It costs nothing when the variable is not set.
 =============================================================================#
 
 # The type of a captured variable that is assigned again. Not written out: `test/closure_stability.jl` looks for it in
-# the code of every method of IRDiff
+# the code of every method of SIRGrad
 const _BOX = getfield(Core, :Box)
 
 const _STRICT_DYNAMIC_ENTRIES = (
@@ -68,8 +68,8 @@ function _strict_callee_type(g, ci::Core.CodeInfo)
 end
 _strict_show(st::Expr) = first(replace(sprint(show, st), '\n' => ' '), 160)
 
-# Called for each closure that IRDiff compiles: `kind` and the signature `tt` name it in the message. `IRDIFF_STRICT`:
-# `warn` logs a warning, `error` throws, `report` only writes to the file named by `IRDIFF_STRICT_REPORT` (also written
+# Called for each closure that SIRGrad compiles: `kind` and the signature `tt` name it in the message. `SIRGRAD_STRICT`:
+# `warn` logs a warning, `error` throws, `report` only writes to the file named by `SIRGRAD_STRICT_REPORT` (also written
 # in the other modes when it is set): one line per finding, `kind<TAB>signature<TAB>finding`
 const _STRICT_REPORT_LOCK = ReentrantLock()
 #
@@ -77,11 +77,11 @@ const _STRICT_REPORT_LOCK = ReentrantLock()
 # took almost half of the time of a first Hessian, even with the check disabled.
 function check_strict(
         @nospecialize(oc::Core.OpaqueClosure), kind::String, @nospecialize(tt))
-    mode = get(ENV, "IRDIFF_STRICT", "")
+    mode = get(ENV, "SIRGRAD_STRICT", "")
     mode in ("warn", "error", "report") || return nothing
     found = unique(strict_report(oc))
     isempty(found) && return nothing
-    path = get(ENV, "IRDIFF_STRICT_REPORT", "")
+    path = get(ENV, "SIRGRAD_STRICT_REPORT", "")
     if !isempty(path)
         sig = replace(string(tt), '\t' => ' ', '\n' => ' ')
         lock(_STRICT_REPORT_LOCK)
@@ -95,7 +95,7 @@ function check_strict(
             unlock(_STRICT_REPORT_LOCK)
         end
     end
-    msg = "IRDiff strict check: the $(kind) of $(tt) is not static:\n  " *
+    msg = "SIRGrad strict check: the $(kind) of $(tt) is not static:\n  " *
           join(found, "\n  ")
     mode == "error" && error(msg)
     mode == "warn" && @warn msg maxlog=1000

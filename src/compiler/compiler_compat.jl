@@ -1,4 +1,4 @@
-# Compiler compatibility layer for Julia 1.13 and 1.14 & IRDiff.jl
+# Compiler compatibility layer for Julia 1.13 and 1.14 & SIRGrad.jl
 
 get_world_counter()::UInt = Base.get_world_counter()
 
@@ -49,7 +49,7 @@ function resolve_method_instance(
     matches = Base._methods_by_ftype(tt, 1, world)
     if matches === nothing || isempty(matches)
         unknown = any(T -> T.type === Any, _params_from(tt, 1))
-        throw(ArgumentError(string("IRDiff: no unique method for the call signature ", tt,
+        throw(ArgumentError(string("SIRGrad: no unique method for the call signature ", tt,
             unknown ?
             ". The type of an argument is not known at compile time: is it a global variable that is \
              not `const`?" : "")))
@@ -156,7 +156,7 @@ function _resolve_const_partitions!(ir::IRCode)::IRCode
 end
 # `@atomic a.v += x` is `modifyfield!(a, :v, +, x, order)`. When the compiler knows the method of `+`, it stores it with
 # the call as an `invoke_modify`, which no analysis would see as a call. The method found is that of the interpreter of
-# IRDiff, which Julia 1.14 refuses to run. Without it, the call is the same.
+# SIRGrad, which Julia 1.14 refuses to run. Without it, the call is the same.
 function _atomic_updates!(ir::IRCode)::IRCode
     for i in eachindex(ir.stmts.stmt)
         ir.stmts.stmt[i] isa Expr || continue
@@ -267,7 +267,7 @@ function _keep_invoked_methods!(ir::IRCode, world::UInt)
     return ir
 end
 
-@noinline _unreachable() = throw(ErrorException("IRDiff: unreachable code was reached. Please report it as a bug."))
+@noinline _unreachable() = throw(ErrorException("SIRGrad: unreachable code was reached. Please report it as a bug."))
 
 function _rewrite_codeinfo_for_inference(@nospecialize(x))
     if x isa Argument
@@ -301,7 +301,7 @@ function _rewrite_codeinfo_for_inference(@nospecialize(x))
         return T isa Type && T !== Any ? Expr(:call, GlobalRef(Core, :typeassert), val, T) :
                val
     elseif _is_unhandled_node(x)
-        throw(ArgumentError("IRDiff cannot generate code with a `$(nameof(typeof(x)))`"))
+        throw(ArgumentError("SIRGrad cannot generate code with a `$(nameof(typeof(x)))`"))
     end
     return x
 end
@@ -371,7 +371,7 @@ function make_misty_closure(
     end
 
     ir_ci = _keep_invoked_methods!(CC.copy(ir), world)
-    ir_ci.debuginfo.def === nothing && (ir_ci.debuginfo.def = :var"IRDiff generated")
+    ir_ci.debuginfo.def === nothing && (ir_ci.debuginfo.def = :var"SIRGrad generated")
     nargtypes = length(ir_ci.argtypes)
     src = ccall(:jl_new_code_info_uninit, Ref{CodeInfo}, ())
     src.slotnames = fill(:none, nargtypes)
@@ -540,7 +540,7 @@ function _check_while_loops(block::Block)
             vals = (op.before.terminator::ConditionOp).args
             (length(args) == length(vals) == length(op.after.args) &&
              all(i -> vals[i] === args[i], eachindex(args))) ||
-                error("IRDiff: internal error, the condition of a `while` loop does not forward its variables")
+                error("SIRGrad: internal error, the condition of a `while` loop does not forward its variables")
         end
         foreach(_check_while_loops, _child_blocks(op))
     end

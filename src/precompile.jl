@@ -1,7 +1,7 @@
 #=============================================================================
  Precompilation
 
- The compiler of IRDiff is itself Julia code: without this workload, the first derivative of a session waits for
+ The compiler of SIRGrad is itself Julia code: without this workload, the first derivative of a session waits for
  it to be compiled. The generated closures cannot be stored, so the plans made here are thrown away.
 =============================================================================#
 

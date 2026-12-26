@@ -1,10 +1,10 @@
 # No dynamic dispatch inside the generated closures. `JET` and `@inferred` stop at the call of an `OpaqueClosure`: here the
-# code of the closure itself is inferred, then read, with the closures and the functions of IRDiff that it calls.
+# code of the closure itself is inferred, then read, with the closures and the functions of SIRGrad that it calls.
 module ClosureStabilityTests
 
-using IRDiff, LinearAlgebra, Test
+using SIRGrad, LinearAlgebra, Test
 
-const CC = IRDiff.CC
+const CC = SIRGrad.CC
 
 function typed_code(oc::Core.OpaqueClosure)
     args = typeof(oc).parameters[1].parameters
@@ -21,7 +21,7 @@ resolve(x::QuoteNode) = x.value
 resolve(x::GlobalRef) = isdefined(x.mod, x.name) ? getglobal(x.mod, x.name) : x
 # Julia 1.14: typed code refers to a global by its `Core.BindingPartition`
 function resolve(x::Core.BindingPartition)
-    IRDiff._is_const_partition(x) ? Base.partition_restriction(x) : x
+    SIRGrad._is_const_partition(x) ? Base.partition_restriction(x) : x
 end
 
 # Latest-world calls are `Core.Builtin` on Julia 1.13 and would otherwise be skipped
@@ -32,7 +32,7 @@ const _DYNAMIC_LATEST = (
 
 closure(x) = nothing
 closure(x::Core.OpaqueClosure) = x
-closure(x::IRDiff.MistyClosure) = x.oc
+closure(x::SIRGrad.MistyClosure) = x.oc
 
 # The calls that choose their method when the program runs, in `code` and what it calls, with where they are
 function dispatches!(found, seen, code::Core.CodeInfo, where)
@@ -46,7 +46,7 @@ function dispatches!(found, seen, code::Core.CodeInfo, where)
         if s.head === :invoke
             mi = s.args[1]
             mi isa Core.CodeInstance && (mi = CC.get_ci_mi(mi))
-            mi.def isa Method && mi.def.module === IRDiff && visit!(found, seen, mi)
+            mi.def isa Method && mi.def.module === SIRGrad && visit!(found, seen, mi)
         elseif s.head === :call
             f = resolve(s.args[1])
             f === Core._apply_iterate && (push!(found, where => s); continue)
@@ -153,7 +153,7 @@ end
     Base.visit(Core.methodtable) do m
         # The generators of `@generated` functions run once, at compile time: their file is "none" (Julia 1.14:
         # their name holds `@generator`)
-        m.module === IRDiff && isdefined(m, :source) && string(m.file) != "none" &&
+        m.module === SIRGrad && isdefined(m, :source) && string(m.file) != "none" &&
             !occursin("@generator", string(m.name)) || return
         code = Base.uncompressed_ast(m).code
         any(st -> occursin("Core.Box", string(st)), code) &&

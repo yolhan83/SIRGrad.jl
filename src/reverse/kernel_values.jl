@@ -199,7 +199,7 @@ function _remat_shadow!(ctx::DiffContext, b::SCIBuilder, block::Block, am::Adjoi
         parts = Operand[shadow(x) for x in args[2:end]]
         fields = emit!(b, block, Expr(:call, Core.tuple, _raws(parts)...),
             _builder_tuple_type(b, ctx, parts))
-        Expr(:call, GlobalRef(IRDiff, :shadow_of_new),
+        Expr(:call, GlobalRef(SIRGrad, :shadow_of_new),
             _raw(_remat_val!(ctx, b, block, am, a, loads)), fields,
             Val(_orig_activity(a, ctx.analysis)))
     else

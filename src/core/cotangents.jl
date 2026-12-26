@@ -444,7 +444,7 @@ end
     else
         # Never lose a derivative silently
         throw(ArgumentError(
-            "IRDiff cannot accumulate a derivative in the field `$F` of the immutable `$T`"))
+            "SIRGrad cannot accumulate a derivative in the field `$F` of the immutable `$T`"))
     end
     return nothing
 end

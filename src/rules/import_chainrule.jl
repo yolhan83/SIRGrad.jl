@@ -2,7 +2,7 @@
 
 const _ER = EnzymeCore.EnzymeRules
 
-struct _IRDiffDummyCallable end
+struct _SIRGradDummyCallable end
 
 #=============================================================================
  @import_chainrule macro & registry
@@ -35,7 +35,7 @@ end
 """
     @import_chainrule expr
 
-Explicitly import a `ChainRulesCore.rrule` into `IRDiff`'s rule registry.
+Explicitly import a `ChainRulesCore.rrule` into `SIRGrad`'s rule registry.
 Supports:
 - `@import_chainrule foo`
 - `@import_chainrule MyPkg.foo`
@@ -49,8 +49,8 @@ end
 """
     @ignore_rules expr
 
-IRDiff ignores the rules of `EnzymeRules` and of `ChainRulesCore` for these calls, and differentiates their code. For a
-package that defines rules for other backends, in its extension for IRDiff. `EnzymeRules.inactive` is still respected.
+SIRGrad ignores the rules of `EnzymeRules` and of `ChainRulesCore` for these calls, and differentiates their code. For a
+package that defines rules for other backends, in its extension for SIRGrad. `EnzymeRules.inactive` is still respected.
 Same syntax as [`@import_chainrule`](@ref):
 - `@ignore_rules MyPkg.foo`
 - `@ignore_rules MyPkg.foo(::AbstractArray, ::Real)`

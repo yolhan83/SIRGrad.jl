@@ -1,14 +1,14 @@
 # Standalone binaries (`juliac --trim=safe`)
 
 ```@setup juliac
-using IRDiff
+using SIRGrad
 ```
 
-IRDiff's compiler cannot run inside a trimmed binary (no new code can be compiled at run time), and
+SIRGrad's compiler cannot run inside a trimmed binary (no new code can be compiled at run time), and
 `juliac --trim=safe` refuses calls to `Core.OpaqueClosure`. A derivative prepared **while the binary is built** can
 nevertheless run in a trimmed executable: [`static_prep`](@ref) converts the closures of an [`ADPrep`](@ref) or
 [`ForwardADPrep`](@ref) into ordinary `@generated`-backed functions ([`StaticADPlan`](@ref) /
-[`StaticForwardADPlan`](@ref)), and `juliac` trims IRDiff's compiler away.
+[`StaticForwardADPlan`](@ref)), and `juliac` trims SIRGrad's compiler away.
 
 ## Usage
 
@@ -21,7 +21,7 @@ Prepare the derivative in a `const` binding at the top level of your module and 
 ```julia
 module App
 
-using IRDiff
+using SIRGrad
 
 h(x) = sum(sin.(x) .* x .+ 1.0)
 
@@ -42,7 +42,7 @@ using .App: main
 ```julia
 module App
 
-using IRDiff
+using SIRGrad
 
 h(x) = sum(sin.(x) .* x .+ 1.0)
 
@@ -95,14 +95,14 @@ function and its arguments. The second form converts each inner preparation as i
 
 ```@example juliac
 import DifferentiationInterface as DI
-backend = AutoIRDiff()
+backend = AutoSIRGrad()
 Pg = static_prep(DI.prepare_gradient(h, backend, x0))
 Ph = static_prep(DI.prepare_hessian, h, backend, x0)
 DI.gradient(h, Pg, backend, x0), DI.hessian(h, Ph, backend, x0)
 ```
 
 For a real scalar input and a scalar result, pass `DI.prepare_second_derivative` to `static_prep` with
-`AutoIRDiff()`. This prepares the inner derivative once. Additional arguments can be passed as `DI.Constant`.
+`AutoSIRGrad()`. This prepares the inner derivative once. Additional arguments can be passed as `DI.Constant`.
 
 ```@example juliac
 scalar(t) = sin(t)^2
@@ -112,9 +112,9 @@ DI.value_derivative_and_second_derivative(scalar, Ps, backend, 0.7)
 
 ## ChainRules workaround
 
-`IRDiff` depends on `ChainRules`, which loads the `Distributed` standard library (only for two `@non_differentiable`
+`SIRGrad` depends on `ChainRules`, which loads the `Distributed` standard library (only for two `@non_differentiable`
 declarations). Loading `Distributed` alone is enough for `juliac --trim=safe` to fail on `Base.errormonitor`, even if
-`IRDiff` is never called.
+`SIRGrad` is never called.
 
 **No modified version of `ChainRules` is published.** To build a trimmed executable, create a local copy of
 `ChainRules` (never edit `~/.julia/packages`), remove the `Distributed` dependency from that copy, and `Pkg.develop` it
@@ -139,10 +139,10 @@ for (file, drop) in (
     write(path, join(lines, "\n") * "\n")
 end
 
-# 3. Create the build environment using IRDiff and the local ChainRules copy
+# 3. Create the build environment using SIRGrad and the local ChainRules copy
 env = joinpath(pwd(), "trim_env")
 Pkg.activate(env)
-Pkg.develop([PackageSpec(path = path_to_IRDiff), PackageSpec(path = cr_local)])
+Pkg.develop([PackageSpec(path = path_to_SIRGrad), PackageSpec(path = cr_local)])
 ```
 
 Then build the executable with `juliac` (from the `JuliaC` package):

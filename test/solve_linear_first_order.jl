@@ -47,7 +47,7 @@ const A3, b3 = example(Float64, 3, 3, 0)
     end
     @testset "No ChainRules" begin
         # Its thunks have fields of type `Any`, which `juliac --trim` refuses
-        own = AutoIRDiff(chainrules_fallback = false)
+        own = AutoSIRGrad(chainrules_fallback = false)
         @test DI.gradient(A -> sum(abs2, A \ b3), own, A3) ≈
               DI.gradient(A -> sum(abs2, A \ b3), F, A3)
     end

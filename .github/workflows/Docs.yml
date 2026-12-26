@@ -53,9 +53,9 @@ jobs:
         run: |
           julia --project=docs -e '
             using Documenter: DocMeta, doctest
-            using IRDiff
-            DocMeta.setdocmeta!(IRDiff, :DocTestSetup, :(using IRDiff); recursive=true)
-            doctest(IRDiff)'
+            using SIRGrad
+            DocMeta.setdocmeta!(SIRGrad, :DocTestSetup, :(using SIRGrad); recursive=true)
+            doctest(SIRGrad)'
       - name: Generate and deploy documentation
         run: julia --project=docs docs/make.jl
         env:

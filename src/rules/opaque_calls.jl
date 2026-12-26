@@ -14,7 +14,7 @@ end
 
 # The caller did not see the body of `oc` at compile time, so any active write into a global, capture or constant argument
 # could be read back afterwards without a derivative.
-function _check_opaque_writes(tt::TypeRef, acts::Tuple, config::IRDiffConfig, world::UInt)
+function _check_opaque_writes(tt::TypeRef, acts::Tuple, config::SIRGradConfig, world::UInt)
     active = BitSet(k + 1 for (k, a) in enumerate(acts) if a != ACT_CONST)
     isempty(active) && return nothing
     summary = _memory_summary(tt, config, world)
@@ -28,7 +28,7 @@ end
 
 # As `_call_opaque`: the last plan, for closures with the same code, capture type and creation world, in the current world
 # (so rule additions invalidate the slot).
-@generated function _plan_of_run(config::IRDiffConfig, ::Val{Acts},
+@generated function _plan_of_run(config::SIRGradConfig, ::Val{Acts},
         oc::Core.OpaqueClosure, xs::Tuple) where {Acts}
     cache = _new_opaque_fast_cache(CompiledADPlan)
     return quote
@@ -179,7 +179,7 @@ function _call_opaque_subconfig(config::ReverseConfig, ::Val{N}) where {N}
     return ReverseConfig{result_by_value(config),bvs,must_restore(config)}(config.ad)
 end
 function augmented_rule(config::ReverseConfig, ::typeof(_call_opaque),
-        xs::Tuple{IRDiffConfig,Val,Val,Core.OpaqueClosure,Vararg{Any,M}},
+        xs::Tuple{SIRGradConfig,Val,Val,Core.OpaqueClosure,Vararg{Any,M}},
         dxs::Tuple) where {M}
     cfg, mask, _, oc = xs[1], xs[2], xs[3], xs[4]
     plan = _opaque_call_plan(oc, mask, cfg, xs[5:end])
@@ -192,7 +192,7 @@ function augmented_rule(config::ReverseConfig, ::typeof(_call_opaque),
 end
 function reverse_rule(config::ReverseConfig, ::typeof(_call_opaque), dy,
         (sub_cfg, cl_oc, kept),
-        xs::Tuple{IRDiffConfig,Val,Val,Core.OpaqueClosure,Vararg{Any,M}},
+        xs::Tuple{SIRGradConfig,Val,Val,Core.OpaqueClosure,Vararg{Any,M}},
         dxs::Tuple) where {M}
     call_xs = (cl_oc, xs[4:end]..., true)
     call_dxs = (nothing, dxs[4:end]..., nothing)
@@ -357,18 +357,18 @@ function reverse_rule(outer::ReverseConfig, ::typeof(reverse_rule), d_out,
 end
 
 # Forward mode around `_run_opaque` (e.g. `fwd/rev` on an opaque closure passed as argument, or `FRR` at order 3)
-function _opaque_lanes(outer::IRDiffConfig, xs::Tuple, dxs)
+function _opaque_lanes(outer::SIRGradConfig, xs::Tuple, dxs)
     dxs === nothing && return (xs, ntuple(_ -> map(_ -> nothing, xs), outer.width)...)
     parts = outer.width == 1 || !(dxs isa TangentBatch) ? dxs :
             ntuple(k -> from_directions(outer, map(lane -> lane[k], dxs.vals)), length(xs))
     ds = map(d -> directions(outer, d), full_tangents(outer, xs, Tuple(parts)))
     return (xs, ntuple(b -> map(d -> d[b], ds), outer.width)...)
 end
-function _opaque_result_tangent(outer::IRDiffConfig, lanes::Tuple)
+function _opaque_result_tangent(outer::SIRGradConfig, lanes::Tuple)
     return ntuple(
         k -> from_directions(outer, map(lane -> lane[k], lanes)), length(lanes[1]))
 end
-function forward_rule(outer::IRDiffConfig, ::typeof(augmented_rule),
+function forward_rule(outer::SIRGradConfig, ::typeof(augmented_rule),
         xs::Tuple{ReverseConfig,typeof(_run_opaque),Tuple{Core.OpaqueClosure,Vararg},Tuple},
         dxs::Tuple)
     config, _, args, shadows = xs
@@ -388,7 +388,7 @@ function forward_rule(outer::IRDiffConfig, ::typeof(augmented_rule),
     return (record.ys[1], dys[1], _OpaqueRecord(plan, record)),
     _opaque_result_tangent(outer, lanes)
 end
-function forward_rule(outer::IRDiffConfig, ::typeof(reverse_rule),
+function forward_rule(outer::SIRGradConfig, ::typeof(reverse_rule),
         xs::Tuple{ReverseConfig,typeof(_run_opaque),Any,_OpaqueRecord,
             Tuple{Core.OpaqueClosure{A},Vararg{Any,N}},Tuple},
         dxs::Tuple) where {A,N}

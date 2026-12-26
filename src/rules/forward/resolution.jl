@@ -21,17 +21,17 @@ end
 """
     resolve_forward_rule(f, argtypes, config)::Symbol
 
-Select the forward strategy for `f(::argtypes...)` in strict priority: `:inactive`, `:rule` (those of IRDiff),
+Select the forward strategy for `f(::argtypes...)` in strict priority: `:inactive`, `:rule` (those of SIRGrad),
 `:enzyme` (`EnzymeRules.forward`), `:chainrule` (`frule`), `:recurse` (differentiate its body). With
 `config.reverse_rules`, the rules of the reverse mode: `:transposed_enzyme`, `:transposed_chainrule`.
 """
 function resolve_forward_rule(
-        f::FuncRef, @nospecialize(argtypes), config::IRDiffConfig,
+        f::FuncRef, @nospecialize(argtypes), config::SIRGradConfig,
         world::UInt = get_world_counter())::Symbol
     (f in _INACTIVE_CALLS || is_enzyme_inactive(f, TypeRef(argtypes))) && return :inactive
     own = (f.f !== convert || argtypes <: Tuple{Type{<:Number},Number}) &&
           has_forward_rule(f, TypeRef(Tuple{argtypes.parameters...}))
-    # The rules of IRDiff come first, with keywords too: `sum(x; dims = 1)`
+    # The rules of SIRGrad come first, with keywords too: `sum(x; dims = 1)`
     if !config.reverse_rules && !own
         kw_rule = _kw_enzyme_rule(f, TypeRef(argtypes), config, true)
         kw_rule === :recurse || return kw_rule

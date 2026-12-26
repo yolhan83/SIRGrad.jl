@@ -354,7 +354,7 @@ end
 # Not kept: Base reduces large arrays pairwise, the loops from left to right. The last bits of the result may differ.
 #
 # Whether `T` is a collection that the loops accept. Not `Number`, which has a method of its own in Base, nor `Tuple`
-# and `NamedTuple`, which Base unrolls and IRDiff differentiates as they are, nor the arrays of a GPU, which have rules.
+# and `NamedTuple`, which Base unrolls and SIRGrad differentiates as they are, nor the arrays of a GPU, which have rules.
 # Calls with `dims` or several collections do not come here.
 function _is_mapreduce_redirectable(T::TypeRef)::Bool
     T.type isa DataType || return false
@@ -559,7 +559,7 @@ function _reduce_loop(kw::@NamedTuple{dims::D}, ::typeof(mapreduce), f::F, op::O
     Base._check_valid_region(dims)
     reduced = ntuple(d -> d in dims, Val(N))
     isempty(x) &&
-        throw(ArgumentError("IRDiff reverse mode does not support reductions of empty arrays"))
+        throw(ArgumentError("SIRGrad reverse mode does not support reductions of empty arrays"))
     # The type of the values once reduced: `add_sum` widens the small integers
     E = Base.promote_op(f, T)
     R = Base.promote_op(op, E, E)

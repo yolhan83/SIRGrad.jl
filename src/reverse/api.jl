@@ -2,30 +2,30 @@
  Public High-Level AD API (ADTypes / DifferentiationInterface-aligned)
 =============================================================================#
 
-function prepare_pullback(f, x, contexts...; backend::AutoIRDiff = AutoIRDiff())::ADPrep
+function prepare_pullback(f, x, contexts...; backend::AutoSIRGrad = AutoSIRGrad())::ADPrep
     _check_input(x)
     acts = (ACT_CONST, _arg_activity(x), map(_arg_activity, contexts)...)
-    return prepare_ad(f, x, contexts...; activities = acts, config = IRDiffConfig(backend))
+    return prepare_ad(f, x, contexts...; activities = acts, config = SIRGradConfig(backend))
 end
 
 """
-    prepare_pullback_inplace(f!, y, x, contexts...; backend=AutoIRDiff()) -> ADPrep
+    prepare_pullback_inplace(f!, y, x, contexts...; backend=AutoSIRGrad()) -> ADPrep
 
 Prepare a reverse-mode pullback for an in-place function `f!(y, x, contexts...)`.
 """
 function prepare_pullback_inplace(
-        f!, y, x, contexts...; backend::AutoIRDiff = AutoIRDiff())::ADPrep
+        f!, y, x, contexts...; backend::AutoSIRGrad = AutoSIRGrad())::ADPrep
     _check_input(x)
     acts = (ACT_CONST, ACT_DUPLICATED, _arg_activity(x), map(_arg_activity, contexts)...)
-    cfg = _with_discarded_result(IRDiffConfig(backend), true)
+    cfg = _with_discarded_result(SIRGradConfig(backend), true)
     return prepare_ad(
         f!, y, x, contexts...; activities = acts, config = cfg, inplace = true)
 end
 
-function prepare_gradient(f, x, contexts...; backend::AutoIRDiff = AutoIRDiff())::ADPrep
+function prepare_gradient(f, x, contexts...; backend::AutoSIRGrad = AutoSIRGrad())::ADPrep
     _check_input(x)
     acts = (ACT_CONST, _arg_activity(x), map(_arg_activity, contexts)...)
-    return prepare_ad(f, x, contexts...; activities = acts, config = IRDiffConfig(backend))
+    return prepare_ad(f, x, contexts...; activities = acts, config = SIRGradConfig(backend))
 end
 
 # --- Value and Pullback ---
@@ -75,7 +75,7 @@ end
     end
 end
 
-function value_and_pullback(f, x, dy, contexts...; backend::AutoIRDiff = AutoIRDiff())
+function value_and_pullback(f, x, dy, contexts...; backend::AutoSIRGrad = AutoSIRGrad())
     prep = prepare_pullback(f, x, contexts...; backend = backend)
     return value_and_pullback(prep, f, x, dy, contexts...)
 end
@@ -86,11 +86,11 @@ end
 @inline pullback!(prep::ADPrep, dx, f, x, dy, contexts...) = value_and_pullback!(
     prep, dx, f, x, dy, contexts...)[2]
 
-function pullback(f, x, dy, contexts...; backend::AutoIRDiff = AutoIRDiff())
+function pullback(f, x, dy, contexts...; backend::AutoSIRGrad = AutoSIRGrad())
     return value_and_pullback(f, x, dy, contexts...; backend = backend)[2]
 end
 
-function pullback!(dx, f, x, dy, contexts...; backend::AutoIRDiff = AutoIRDiff())
+function pullback!(dx, f, x, dy, contexts...; backend::AutoSIRGrad = AutoSIRGrad())
     prep = prepare_pullback(f, x, contexts...; backend = backend)
     return pullback!(prep, dx, f, x, dy, contexts...)
 end
@@ -112,7 +112,7 @@ end
     return (y, grad)
 end
 
-function value_and_gradient(f, x, contexts...; backend::AutoIRDiff = AutoIRDiff())
+function value_and_gradient(f, x, contexts...; backend::AutoSIRGrad = AutoSIRGrad())
     prep = prepare_gradient(f, x, contexts...; backend = backend)
     return value_and_gradient(prep, f, x, contexts...)
 end
@@ -130,12 +130,12 @@ end
     return grad
 end
 
-function gradient(f, x, contexts...; backend::AutoIRDiff = AutoIRDiff())
+function gradient(f, x, contexts...; backend::AutoSIRGrad = AutoSIRGrad())
     prep = prepare_gradient(f, x, contexts...; backend = backend)
     return gradient(prep, f, x, contexts...)
 end
 
-function gradient!(grad, f, x, contexts...; backend::AutoIRDiff = AutoIRDiff())
+function gradient!(grad, f, x, contexts...; backend::AutoSIRGrad = AutoSIRGrad())
     prep = prepare_gradient(f, x, contexts...; backend = backend)
     return gradient!(prep, grad, f, x, contexts...)
 end

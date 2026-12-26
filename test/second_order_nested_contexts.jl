@@ -27,7 +27,7 @@ include("helpers/second_order.jl")
             fn, F, x_pf, (v_pf,), DI.Cache(zeros(3)), DI.Constant(a_pf))
         loss_pf = α -> only(DI.pushforward(
             fn, p_pf, F, x_pf, (v_pf,), DI.Cache(zeros(3)), DI.Constant(α)))
-        for b in (R, AutoIRDiffForward(; chunksize = 1), F)
+        for b in (R, AutoSIRGradForward(; chunksize = 1), F)
             @test DI.gradient(loss_pf, b, a_pf)≈ref_pf rtol=1e-12
         end
     end

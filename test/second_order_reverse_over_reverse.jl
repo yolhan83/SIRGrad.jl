@@ -11,7 +11,7 @@ const _RR_LD_PF = DI.prepare_gradient(_rr_ld, F, _RR_LD_A0)
 _rr_quad(x, M) = dot(x, M * x)
 const _RR_QUAD_M = [2.0 0.5; 0.5 3.0]
 const _RR_QUAD_P = DI.prepare_gradient(_rr_quad, R, [1.0, 1.0], DI.Constant(_RR_QUAD_M))
-const _RR_RAW_P = IRDiff.prepare_gradient(_RR_POLY_F, [1.0, 1.0])
+const _RR_RAW_P = SIRGrad.prepare_gradient(_RR_POLY_F, [1.0, 1.0])
 
 @testset "Reverse over reverse without an inner preparation" begin
     rr = SecondOrder(R, R)
@@ -47,9 +47,9 @@ end
     g_quad(x) = sum(DI.gradient(_rr_quad, _RR_QUAD_P, R, x, DI.Constant(_RR_QUAD_M)))
     @test DI.gradient(g_quad, R, [3.0, 2.0]) ≈ [5.0, 7.0]
 
-    # A raw IRDiff `ADPrep` captured as a constant (without DI's workspace rule) is refused
+    # A raw SIRGrad `ADPrep` captured as a constant (without DI's workspace rule) is refused
     @test_throws ArgumentError DI.gradient(
-        x -> sum(IRDiff.gradient(_RR_RAW_P, _RR_POLY_F, x)), R, [3.0, 2.0])
+        x -> sum(SIRGrad.gradient(_RR_RAW_P, _RR_POLY_F, x)), R, [3.0, 2.0])
 end
 
 # The captured plan stays constant. Only its mutable buffers follow the
