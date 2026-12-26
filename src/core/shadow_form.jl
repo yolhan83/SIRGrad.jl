@@ -160,7 +160,6 @@ end
 
 const _MAX_OBJECTS = 8
 # -1 when the type does not tell, or when there are many
-@generated _count_objects(::Type{T}) where {T} = _count_objects!(Any[], T)
 function _count_objects!(path::Vector{Any}, @nospecialize(T))::Int
     Base.isconcretetype(T) || return is_inactive_type(T) ? 0 : -1
     (is_inactive_type(T) || T <: Number) && return 0
@@ -179,6 +178,7 @@ function _count_objects!(path::Vector{Any}, @nospecialize(T))::Int
     pop!(path)
     return n <= _MAX_OBJECTS ? n : -1
 end
+@generated _count_objects(::Type{T}) where {T} = _count_objects!(Any[], T)
 @generated function _objects(x::T) where {T}
     T === Nothing && return ()
     (is_inactive_type(T) || T <: Number) && return ()
