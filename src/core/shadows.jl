@@ -229,13 +229,17 @@ _zero_value(x::Union{Tuple,NamedTuple}, seen) = map(y -> _zero_field(y, seen), x
     end
     return Expr(:block, sets..., :(return x))
 end
-function _zero_nth_field!(x, i::Int, v::V) where {V}
-    is_inactive_type(V) && return nothing
-    z = zero_shadow!(v)
-    # Numbers are replaced, also those inside an immutable value; memory is zeroed in place
-    zero_rgrad(V) === nothing ||
+@generated function _zero_nth_field!(x, i::Int, v::V) where {V}
+    k = classify_type(V)
+    k == ACT_CONST && return :(nothing)
+    # A tuple of buffers is reset in place. Omit the field write entirely so
+    # forward mode never encounters a foreign call on this path.
+    k == ACT_DUPLICATED && return :(zero_shadow!(v); nothing)
+    return quote
+        z = zero_shadow!(v)
         ccall(:jl_set_nth_field, Cvoid, (Any, Csize_t, Any), x, i - 1, z)
-    return nothing
+        return nothing
+    end
 end
 
 # An abstract field may hold memory, which belongs to another value

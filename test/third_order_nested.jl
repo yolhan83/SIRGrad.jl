@@ -25,4 +25,23 @@ include("helpers/second_order.jl")
         @test DI.gradient(loss_h, R, a3)≈ref_lap rtol=1e-10
     end
 end
+
+@testset "Differentiating a cached Hessian twice" begin
+    function energy(x)
+        s = zero(eltype(x))
+        for xi in x
+            s += xi * sin(xi)
+        end
+        return s
+    end
+    loss(x, prep) = sum(DI.hessian(energy, prep, R, x))
+    x = Float32[0.3, 0.7, 1.1, 1.5]
+    prep = DI.prepare_hessian(energy, R, x)
+    for y in (x, 2x, x)
+        @test loss(y, prep) ≈ sum(2 .* cos.(y) .- y .* sin.(y))
+        @test DI.gradient(loss, R, y, DI.Cache(prep)) ≈ -3 .* sin.(y) .- y .* cos.(y)
+        H = Diagonal(-4 .* cos.(y) .+ y .* sin.(y))
+        @test DI.hessian(loss, SecondOrder(F, R), y, DI.Cache(prep)) ≈ H
+    end
+end
 end # module

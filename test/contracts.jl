@@ -23,6 +23,10 @@ _ct_same(a, b) = a === b || (isnan(a) && isnan(b))
 
 _ct_mut!(x) = (x[1] += 1; x[1]^2)
 
+mutable struct _CtBuffers{T}
+    const data::Tuple{Vector{T},Vector{T}}
+end
+
 mutable struct _CtBox{T}
     v::T
 end
@@ -1413,6 +1417,22 @@ end
     end
 
     @testset "zero_shadow! forward rule on shared-reference containers and immutables" begin
+        function reset_buffers(x)
+            a = x .^ 2
+            box = _CtBuffers((a, a))
+            zero_shadow!(box)
+            return sum(a) + x[1]^2
+        end
+        for cs in (1, 2)
+            backend = AutoSIRGradForward(; chunksize = cs)
+            @test DI.gradient(reset_buffers, backend, [2.0, 3.0]) == [4.0, 0.0]
+        end
+        # A mixed field also needs its scalar replaced.
+        mixed_data = [1.0, 2.0]
+        mixed_box = _CtBox((mixed_data, 3.0))
+        zero_shadow!(mixed_box)
+        @test mixed_box.v[1] === mixed_data && iszero(mixed_data) && iszero(mixed_box.v[2])
+
         f_shared(x::Float64) = begin
             v = [x, 2x]
             a = [(v, v)]
