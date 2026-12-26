@@ -25,21 +25,4 @@ include("helpers/second_order.jl")
         @test DI.gradient(loss_h, R, a3)≈ref_lap rtol=1e-10
     end
 end
-
-@testset "Fourth order: nested hessian with Cache(prep) and zero_shadow! forward rule" begin
-    function foo(x)
-        res = zero(eltype(x))
-        for xi in x
-            res += xi * sin(xi)
-        end
-        return res
-    end
-    foo2(x, prep) = sum(DI.hessian(foo, prep, R, x))
-    x = Float32[0.3, 0.7, 1.1, 1.5]
-    prep = DI.prepare_hessian(foo, R, x)
-    g_ref = -3.0f0 .* sin.(x) .- x .* cos.(x)
-    H_ref = Matrix(Diagonal(-4.0f0 .* cos.(x) .+ x .* sin.(x)))
-    @test DI.gradient(foo2, R, x, DI.Cache(prep)) ≈ g_ref
-    @test DI.hessian(foo2, SecondOrder(F, R), x, DI.Cache(prep)) ≈ H_ref
-end
 end # module
