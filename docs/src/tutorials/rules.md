@@ -154,6 +154,47 @@ error that names the function: ignore its rules with `SIRGrad.@ignore_rules` (be
 for it, whose shadow can share the memory of that of the argument. SIRGrad ignores the rules of ComponentArrays itself,
 which are written for Zygote.
 
+### When a rule changes the result type
+
+SIRGrad assumes that each `rrule` follows the ChainRules contract and returns the primal result of the call
+as its first output. If SIRGrad can prove that the two result types are incompatible, it throws an error.
+
+Here `scaled_pair` returns a tuple. The rule accidentally returns a vector with the same two numbers.
+
+```@example mismatched_rule
+using SIRGrad, ChainRulesCore
+import DifferentiationInterface as DI
+
+scaled_pair(x) = (x[1], 2 * x[2])
+function ChainRulesCore.rrule(::typeof(scaled_pair), x::Vector{Float64})
+    pullback(dy) = (NoTangent(), [dy[1], 2 * dy[2]])
+    return [x[1], 2 * x[2]], pullback  # Wrong result type
+end
+
+function loss(x)
+    a, b = scaled_pair(x)
+    return a * b
+end
+
+x = [3.0, 4.0]
+try
+    DI.gradient(loss, AutoSIRGrad(), x)
+    error("Expected an incompatible rule") # hide
+catch err
+    err isa ArgumentError && occursin("rule cannot replace the call", err.msg) || rethrow() # hide
+    println(err.msg)
+end
+```
+
+If you own the rule, change its last line to `return scaled_pair(x), pullback`.
+Otherwise, use [`@ignore_rules`](@ref) on the affected signature to differentiate the function's code.
+Here the loss is `2 * x[1] * x[2]`, so its gradient at `[3.0, 4.0]` is `[8.0, 6.0]`.
+
+```@example mismatched_rule
+SIRGrad.@ignore_rules scaled_pair(::Vector{Float64})
+DI.gradient(loss, AutoSIRGrad(), x)
+```
+
 ## EnzymeRules
 
 These may modify their arguments: an argument given as `Duplicated` holds its value and its derivative, and the rule
