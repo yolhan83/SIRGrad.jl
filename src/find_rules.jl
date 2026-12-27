@@ -41,7 +41,8 @@ const _RULE_SOURCES = Dict(
     :transposed_chainrule => :ChainRules, :recurse => :code)
 
 """
-    find_rules(f, args...; backend = AutoSIRGrad(), recursive = false, hide_sirgrad = true) -> CallRules
+    find_rules(f, args...; backend = AutoSIRGrad(), recursive = false, hide_sirgrad = true,
+               incremental = false, io = stderr) -> CallRules
 
 The rules that exist for the call `f(args...)`, the one that SIRGrad uses to differentiate it first. The others follow in the order of priority of
 [Which rule is used](@ref). `f` is not called. With `backend = AutoSIRGradForward()`, the rules are those of the forward mode. The
@@ -51,6 +52,10 @@ With `recursive = true`, the derivative of `f(args...)` is compiled, and the res
 of the functions that it calls, with the rule that SIRGrad took for each of them. A small function that Julia inlines does not
 appear, but the calls that it makes do. The calls on constants and the operations of the language, such as the reads
 of an array, are left out. So are the calls for which the only rule is that of SIRGrad, unless `hide_sirgrad = false`.
+
+With `recursive = true, incremental = true`, print the decisions to `io` as compilation proceeds.
+Each line is flushed immediately, even if compilation later fails. The trace includes SIRGrad rules
+before `hide_sirgrad` filters the returned report.
 
 # Examples
 
@@ -63,19 +68,24 @@ find_rules(sin, 1.0).rules[1].source    # :SIRGrad
 """
 function find_rules(
         f, args...; backend::Union{AutoSIRGrad,AutoSIRGradForward} = AutoSIRGrad(),
-        recursive::Bool = false, hide_sirgrad::Bool = true)::CallRules
+        recursive::Bool = false, hide_sirgrad::Bool = true,
+        incremental::Bool = false, io::IO = stderr)::CallRules
     # The report says which rules of ChainRules are used
     config = _derived_config(SIRGradConfig(backend); chainrules_warn = false)
     fn, xs = _unwrap_arg(f), map(_unwrap_arg, args)
     argtypes = Tuple{map(Core.Typeof, xs)...}
     hasmethod(fn, argtypes) || throw(MethodError(fn, xs))
     kind = _call_strategy(FuncRef(fn), TypeRef(argtypes), config)
-    recursive && kind === :recurse ||
+    if !recursive || kind !== :recurse
+        recursive && incremental &&
+            _print_trace(io, _RuleTrace(FuncRef(fn), TypeRef(argtypes), kind, 0))
         return _call_rules(FuncRef(fn), TypeRef(argtypes), kind, config, CallRules[], 0)
+    end
     notes = _RuleNotes()
     acts = map(_arg_activity, args)
     # A closure is constant, as in a gradient
-    Base.ScopedValues.with(_RULE_NOTES => notes) do
+    Base.ScopedValues.with(
+        _RULE_NOTES => notes, _RULE_IO => (incremental ? io : nothing)) do
         config.forward ?
         _checked_forward_plan(Tuple{Core.Typeof(fn),argtypes.parameters...},
             (false, map(!=(ACT_CONST), acts)...), config) :
@@ -201,8 +211,9 @@ function _short_type(@nospecialize(T))
         return _function_name(T.instance)
     return string("::", _clip(sprint(show, T; context = :compact => true), 40))
 end
-function _call_label(c::CallRules)::String
-    f, types, keywords = c.f, collect(Any, _params(c.argtypes)), ""
+_call_label(c::CallRules) = _call_label(c.f, c.argtypes)
+function _call_label(@nospecialize(f), @nospecialize(argtypes))::String
+    types, keywords = collect(Any, _params(argtypes)), ""
     if f === Core.kwcall     # `kwcall(keywords, f, args...)`
         keywords = string("; ", join(fieldnames(types[1]), ", "))
         F = types[2]
@@ -212,6 +223,18 @@ function _call_label(c::CallRules)::String
     return string(
         _function_name(f), "(", join(map(_short_type, types), ", "), keywords, ")")
 end
+_emit_diagnostic(t::_RuleTrace) = _print_trace(_RULE_IO[]::IO, t)
+function _print_trace(io::IO, t::_RuleTrace)
+    label = _call_label(t.f.f, t.argtypes.type)
+    marker = t.event === :enter ? "→" :
+             t.event === :leave ? "←" :
+             t.event === :reuse ? "↪" : "✓"
+    source = marker == "✓" ? string("  ", _RULE_SOURCES[t.event]) : ""
+    println(io, "  "^t.depth, marker, " ", label, source)
+    flush(io)
+    return nothing
+end
+
 function _print_source(io::IO, r::AvailableRule, width::Int = 0)
     name, color = _SOURCE_STYLES[r.source]
     printstyled(io, name; color, bold = r.used)

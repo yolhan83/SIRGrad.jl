@@ -373,9 +373,9 @@ function _warn_chainrule(config::SIRGradConfig, F::FuncRef, tt::TypeRef)
     return _warn_rule(F, tt, config.forward, true)
 end
 function _warn_rule(F::FuncRef, tt::TypeRef, forward::Bool, is_used::Bool)::Nothing
-    return _warn(_RuleWarning(F, tt, forward, is_used))
+    return _diagnostic(_RuleWarning(F, tt, forward, is_used))
 end
-# Every warning goes through `_warn`: the logger is chosen by the user, and its type is not known
+# The user chooses the logger and the output stream for compiler diagnostics.
 struct _RuleWarning
     F::FuncRef
     argtypes::TypeRef
@@ -386,11 +386,17 @@ struct _BoxWarning
     name::String
     place::String
 end
-function _warn(w::Union{_RuleWarning,_BoxWarning})::Nothing
-    Base.invokelatest(_emit_warning, w)
+struct _RuleTrace
+    f::FuncRef
+    argtypes::TypeRef
+    event::Symbol
+    depth::Int
+end
+function _diagnostic(w::Union{_RuleWarning,_BoxWarning,_RuleTrace})::Nothing
+    Base.invokelatest(_emit_diagnostic, w)
     return nothing
 end
-function _emit_warning(w::_RuleWarning)
+function _emit_diagnostic(w::_RuleWarning)
     emit = w.is_used ? _emit_chainrule_warning : _emit_ignored_rule_warning
     return emit(w.F.f, w.argtypes.type, w.forward)
 end
@@ -426,7 +432,7 @@ function _emit_chainrule_warning(f, argtypes, forward::Bool)
         (f, argtypes, forward))
     return nothing
 end
-function _emit_warning(w::_BoxWarning)
+function _emit_diagnostic(w::_BoxWarning)
     @warn "The variable `$(w.name)`, captured by the closure at $(w.place), is assigned more than once: Julia keeps it in a box, "*
           "without its type. This can slow down your code and its derivative. Give another name to the new value, or use a `Ref`, or a loop instead of the "*
           "closure. To remove this warning: `boxes_warn = false` in the backend." maxlog=1 _id=hash((

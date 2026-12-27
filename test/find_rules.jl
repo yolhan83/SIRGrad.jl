@@ -173,3 +173,45 @@ end
     @test_throws ArgumentError find_rules(_fr_power, x, 2; recursive = true)
     @test SIRGrad._RULE_NOTES[] === nothing
 end
+
+# Save only what has already been flushed, including on an unsuccessful compilation.
+struct _FrTrace <: IO
+    buffer::IOBuffer
+    lines::Vector{String}
+end
+_FrTrace() = _FrTrace(IOBuffer(), String[])
+Base.write(io::_FrTrace, b::UInt8) = write(io.buffer, b)
+Base.unsafe_write(io::_FrTrace, p::Ptr{UInt8}, n::UInt) = Base.unsafe_write(io.buffer, p, n)
+Base.flush(io::_FrTrace) = push!(io.lines, String(take!(io.buffer)))
+
+@testset "Incremental rule trace" begin
+    x = [0.5, 0.7]
+    io = _FrTrace()
+    plain = find_rules(_fr_outer, x; recursive = true, io)
+    @test isempty(io.lines) && position(io.buffer) == 0
+    traced = find_rules(_fr_outer, x; recursive = true, incremental = true, io)
+    @test _fr_show(traced) == _fr_show(plain)
+    @test startswith(first(io.lines), "→ _fr_outer(")
+    @test startswith(last(io.lines), "← _fr_outer(")
+    @test all(line -> count('\n', line) == 1 && endswith(line, '\n'), io.lines)
+    @test any(startswith("  → _fr_middle("), io.lines)
+    @test any(
+        line -> occursin("✓ _fr_chain(", line) && occursin("ChainRules", line), io.lines)
+    @test any(line -> occursin("↪ _fr_inner(", line), io.lines)
+
+    io = _FrTrace()
+    @test_throws ArgumentError find_rules(
+        _fr_power, x, 2; recursive = true, incremental = true, io)
+    @test startswith(first(io.lines), "→ _fr_power(")
+    @test !any(startswith("← _fr_power("), io.lines)
+    @test SIRGrad._RULE_NOTES[] === nothing && SIRGrad._RULE_IO[] === nothing
+
+    io = _FrTrace()
+    find_rules(_fr_power, x, 2; backend = AutoSIRGradForward(),
+        recursive = true, incremental = true, io)
+    @test startswith(first(io.lines), "→ _fr_power(")
+    @test startswith(last(io.lines), "← _fr_power(")
+    io = _FrTrace()
+    find_rules(sin, 0.5; recursive = true, incremental = true, io)
+    @test only(io.lines) == "✓ sin(::Float64)  SIRGrad\n"
+end
