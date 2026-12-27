@@ -66,6 +66,18 @@ find_rules(loss, [1.0, 2.0]; recursive = true)
 - A small function that Julia inlines does not appear, but the calls that it makes do. The rules of ChainRules.jl for such a function
   (`sort`, `cat`) are used when it is differentiated itself, not inside other code.
 
+If compilation stalls or fails, follow its progress with the same call:
+
+```julia
+find_rules(loss, [1.0, 2.0]; recursive = true, incremental = true)
+```
+
+Each line goes to `stderr` immediately. Pass `io = stream` to redirect it. An arrow `→` starts a plan,
+`←` marks its successful completion, and `↪` reuses a plan already compiled during this report.
+A check mark `✓` shows the rule selected for a call. Look for an unmatched `→` to locate the
+last unfinished compilation. The trace includes internal rules before filtering. The returned
+report still respects `hide_sirgrad`.
+
 This derivative uses the rule of `cube`. To differentiate its code instead, ignore the rule, and check:
 
 ```@example find

@@ -21,6 +21,13 @@ function _RuleNotes()
 end
 const _RULE_NOTES = Base.ScopedValues.ScopedValue{Union{Nothing,_RuleNotes}}(nothing)
 
+const _RULE_IO = Base.ScopedValues.ScopedValue{Union{Nothing,IO}}(nothing)
+
+function _trace_rule(notes::_RuleNotes, call::_NotedCall, event::Symbol)
+    _RULE_IO[] === nothing && return nothing
+    return _diagnostic(_RuleTrace(call.f, call.argtypes, event, length(notes.open) - 1))
+end
+
 function _note_call!(f::FuncRef, argtypes::TypeRef, kind::Symbol)
     notes = _RULE_NOTES[]
     # A broadcast whose functions have their derivatives is already noted (`compiler/derived_functions.jl`)
@@ -39,6 +46,7 @@ function _note_call!(
     end
     call = _NotedCall(f, argtypes, kind, 0)
     push!(calls, call)
+    kind === :recurse || _trace_rule(notes, call, kind)
     return call
 end
 
@@ -52,6 +60,7 @@ function _noted_plan(
     call = _note_call!(notes, f, argtypes, :recurse)
     known = get(notes.plans, key, nothing)
     if known === nothing
+        _trace_rule(notes, call, :enter)
         push!(notes.calls, _NotedCall[])
         k = length(notes.calls)
         push!(notes.open, k)
@@ -61,6 +70,9 @@ function _noted_plan(
             pop!(notes.open)
         end
         notes.plans[key] = known
+        _trace_rule(notes, call, :leave)
+    else
+        _trace_rule(notes, call, :reuse)
     end
     call.plan = known[1]
     return known[2].plan

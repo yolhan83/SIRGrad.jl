@@ -257,7 +257,7 @@ function _warn_boxes(
         types, names = _raw_field_types(F.type), _field_symbols(F)
         for k in eachindex(names)
             types[k].type === Core.Box || continue
-            _warn(_BoxWarning(String(names[k]), _place_of_closure(F, mi, world)))
+            _diagnostic(_BoxWarning(String(names[k]), _place_of_closure(F, mi, world)))
         end
     end
     return nothing
