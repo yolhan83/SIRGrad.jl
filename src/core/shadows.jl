@@ -20,12 +20,16 @@ const _FloatRange{T<:Base.IEEEFloat} = Union{StepRangeLen{T},LinRange{T}}
 @inline make_shadow(x::Transpose) = transpose(make_shadow(parent(x)))
 @inline make_shadow(x::Adjoint) = adjoint(make_shadow(parent(x)))
 # Two components that share their memory have shadows that share theirs, as the fields of a struct do
-@inline make_shadow(x::Union{Tuple,NamedTuple}) = _may_share(typeof(x)) ?
-                                                  _make_component_shadow(
-    x, IdDict{Any,Any}()) : map(make_shadow, x)
+# As in _duplicated_shadow_type, an inactive tuple occupies one nothing slot,
+# even when it is empty or nested inside a container with shared arrays.
+@inline function make_shadow(x::Union{Tuple,NamedTuple})
+    is_inactive_type(typeof(x)) && return nothing
+    return _may_share(typeof(x)) ? _make_component_shadow(x, IdDict{Any,Any}()) :
+           map(make_shadow, x)
+end
 function _make_component_shadow(x::Union{Tuple,NamedTuple}, seen::IdDict{Any,Any})
-    map(
-        y -> _make_component_shadow(y, seen), x)
+    is_inactive_type(typeof(x)) && return nothing
+    return map(y -> _make_component_shadow(y, seen), x)
 end
 function _make_component_shadow(x::T, seen::IdDict{Any,Any}) where {T}
     return is_inactive_type(T) ? nothing : _zero_field(x, seen)

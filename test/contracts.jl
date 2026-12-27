@@ -292,6 +292,27 @@ _struct_product(p) = (v = ones(2); _own_product!(_TwoParts(v, p[1])); 3v[1])
 _struct_view(p) = (v = zeros(2); _own_part!(_TwoParts(view(v, 1:2), p[1])); 3v[1])
 _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
 
+@testset "Inactive tuple components in reverse mode" begin
+    backend = AutoSIRGrad()
+    named_loss(ps) = sum(abs2, ps.a)
+    tuple_loss(ps) = sum(abs2, ps[1])
+    for inactive in (NamedTuple(), (), 1, (n = 1,), (1, ()))
+        ps = (a = [1.0, 2.0], b = inactive)
+        @test DI.gradient(named_loss, backend, ps) == (a = [2.0, 4.0], b = nothing)
+        @test DI.gradient(tuple_loss, backend, values(ps)) == ([2.0, 4.0], nothing)
+        prep = DI.prepare_gradient(named_loss, backend, ps)
+        other = (a = [3.0, 4.0], b = inactive)
+        @test DI.value_and_gradient(named_loss, prep, backend, other) ==
+              (25.0, (a = [6.0, 8.0], b = nothing))
+    end
+    data = [1.0, 2.0]
+    shared = (a = data, inner = (b = NamedTuple(), c = data))
+    shadow = @inferred make_shadow(shared)
+    @test shadow.inner.b === nothing
+    @test shadow.a === shadow.inner.c
+    @test DI.gradient(named_loss, backend, shared).a == [2.0, 4.0]
+end
+
 @testset "Contracts" begin
     @testset "Active values in constant memory" begin
         read_back = (
