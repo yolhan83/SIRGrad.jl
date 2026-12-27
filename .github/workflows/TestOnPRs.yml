@@ -24,6 +24,38 @@ jobs:
     uses: ./.github/workflows/ReusableTest.yml
     with:
       os: ubuntu-latest
-      version: "1.13"
+      version: "pre"
       arch: default
       allow_failure: false
+
+  release-checks:
+    name: "${{ matrix.check }} - Julia 1.13"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: JET
+            project: test/jet
+            script: test/jet/runtests.jl
+          - check: Static
+            project: test
+            script: test/static.jl
+          - check: Aqua
+            project: test
+            script: test/aqua.jl
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1.13"
+      - name: Use Julia cache
+        uses: julia-actions/cache@v3
+      - name: Run ${{ matrix.check }}
+        env:
+          JULIA_PROJECT: ${{ matrix.project }}
+          TEST_SCRIPT: ${{ matrix.script }}
+        run: |
+          julia -e 'using Pkg; Pkg.instantiate()'
+          julia "$TEST_SCRIPT"
