@@ -125,11 +125,20 @@ function compile_ad_plan_by_type(
         @nospecialize(argtypes=_tuple_type(_params_from(tt, 2))),
         outer_config::SIRGradConfig = config
 )::CompiledADPlan
+    return compile_ad_plan_by_type(
+        TypeRef(tt), full_acts, config, world, f, TypeRef(argtypes), outer_config)
+end
+
+# Keep recursive compilation on a positional path so inference need not merge
+# different keyword sets for the initial attempt and the nonempty-splat retry.
+function compile_ad_plan_by_type(tt::TypeRef, @nospecialize(full_acts::Tuple),
+        config::SIRGradConfig, world::UInt, f::FuncRef, argtypes::TypeRef,
+        outer_config::SIRGradConfig)::CompiledADPlan
     discard = config.discard_result
     config = _with_discarded_result(config, false)
-    config = _without_own_rule(f, TypeRef(argtypes), config, world)
+    config = _without_own_rule(f, argtypes, config, world)
     mi, sci, ret_type, config = _capture_reverse(
-        TypeRef(tt), config, world, f, TypeRef(argtypes))
+        tt, config, world, f, argtypes)
     discard || (sci = _fold_array_reduction(sci, config, world))
     if discard && sci.entry.terminator isa ReturnNode
         sci.entry.terminator = ReturnNode(nothing)
@@ -148,7 +157,7 @@ function compile_ad_plan_by_type(
     analysis = analyze_structured_ir(
         sci, ActivityKind[a for a in full_acts],
         _active_numbers(
-            TypeRef(config.numbers.type), TypeRef(tt), full_acts);
+            TypeRef(config.numbers.type), tt, full_acts);
         effects...,
         config.aliased, config.restore_inputs, index)
 
@@ -172,8 +181,8 @@ function compile_ad_plan_by_type(
     ir_rev = lower_to_ir(sci_rev, config.verify_ir)
     fwds_mc = make_misty_closure(ir_fwd; verify = config.verify_ir, world = world)
     rev_mc = make_misty_closure(ir_rev; verify = config.verify_ir, world = world)
-    _check_strict(fwds_mc, "reverse plan (forward pass)", TypeRef(tt))
-    _check_strict(rev_mc, "reverse plan (reverse pass)", TypeRef(tt))
+    _check_strict(fwds_mc, "reverse plan (forward pass)", tt)
+    _check_strict(rev_mc, "reverse plan (reverse pass)", tt)
     register_closure_source!(fwds_mc.oc, sci_fwd)
     register_closure_source!(rev_mc.oc, sci_rev)
 
@@ -236,7 +245,7 @@ function _compile_joined_splats(
         world::UInt, f::FuncRef, argtypes::TypeRef)::CompiledADPlan
     try
         return compile_ad_plan_by_type(
-            tt.type::Type{<:Tuple}, Tuple(acts), config; world, f)
+            tt, Tuple(acts), config, world, f, argtypes, config)
     catch
         _rethrow_interrupt()
         config.nonempty_splats && rethrow()
@@ -244,9 +253,8 @@ function _compile_joined_splats(
         _joins_splats(sci) || rethrow()
         # The plan keeps the configuration that was asked for, which identifies it
         return compile_ad_plan_by_type(
-            tt.type::Type{<:Tuple}, Tuple(acts), _derived_config(
-                config; nonempty_splats = true);
-            world, f, outer_config = config)
+            tt, Tuple(acts), _derived_config(config; nonempty_splats = true),
+            world, f, argtypes, config)
     end
 end
 

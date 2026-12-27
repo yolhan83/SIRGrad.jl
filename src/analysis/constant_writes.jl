@@ -1264,7 +1264,8 @@ function _check_constant_writes(sci::StructuredIRCode, activities, arg_types::Ty
     if lost !== nothing
         # A call without a unique method conservatively writes all of its inputs.
         # Report the dispatch problem before recommending a shadow for a read-only input.
-        if !lost.proven && !flow.known
+        if !lost.proven && !flow.known &&
+           _untyped_global(lost.site, flow.objects) === nothing
             for a in flow.accesses
                 a.write && !a.proven &&
                     _may_be_same(a.site, lost.site, flow.objects, false) &&
@@ -1291,15 +1292,21 @@ function _loses_stored_memory(entry::Block, active::BitSet, arg_types::TypeList,
     end
     return false
 end
+function _untyped_global(x::_Site, objects::Dict{UInt,Constant})
+    x.kind == _SITE_GLOBAL || return nothing
+    g = _global_of(Operand(objects[x.id].value))
+    (g === nothing || isconst(g.mod, g.name)) && return nothing
+    return Base.isconcretetype(TypeRef(Core.get_binding_type(g.mod, g.name)).type) ?
+           nothing : g
+end
 @noinline function _throw_constant_write(
         x::_Site, objects::Dict{UInt,Constant}, arg_types::TypeList, mode::String)
     F = TypeRef(arg_types[1].type)
     label = F.type isa DataType && F.type <: Function ?
             String((F.type.name::Core.TypeName).singletonname::Symbol) :
             _show_string(F.type)
-    g = x.kind == _SITE_GLOBAL ? _global_of(Operand(objects[x.id].value)) : nothing
-    if g !== nothing && !isconst(g.mod, g.name) &&
-       !Base.isconcretetype(TypeRef(Core.get_binding_type(g.mod, g.name)).type)
+    g = _untyped_global(x, objects)
+    if g !== nothing
         throw(ArgumentError("SIRGrad $mode mode cannot differentiate `$label`: the type of the global \
             `$(_show_string(g))` is not known at compile time, so neither is the function that receives it. Declare it \
             `const`, or pass it as an argument."))
