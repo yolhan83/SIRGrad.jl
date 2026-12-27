@@ -107,15 +107,17 @@ _roots(t::_MemoryTrace, v::Operand)::_RootList = _known(t.acts.roots, v)
 
 function _visit!(
         t::_MemoryTrace, block::Block, excluded::Union{Nothing,_ExcludedReads} = nothing)
+    fresh = 0
     for inst in instructions(block)
         inst.ssa_idx in t.acts.work.index.dead && continue
         stmt = _statement(inst)
         if stmt isa ControlFlowOp
+            fresh = 0
             _visit_regions!(t, stmt, excluded)
         else
             t.order += 1
             isempty(t.loops) || (t.constants.loops[inst.ssa_idx] = copy(t.loops))
-            _trace_statement!(t, inst, excluded)
+            fresh = _trace_statement!(t, inst, excluded, fresh)
         end
     end
     return nothing
@@ -179,7 +181,7 @@ end
 const _ALLOCATIONS = (Base.copy, Base.ones, Base.zeros, Base.similar, Base.fill)
 
 function _trace_statement!(
-        t::_MemoryTrace, inst::Instruction, excluded::Union{Nothing,_ExcludedReads})
+        t::_MemoryTrace, inst::Instruction, excluded::Union{Nothing,_ExcludedReads}, fresh::Int)::Int
     idx, stmt, T = inst.ssa_idx, _statement(inst), _result_type(inst)
     callee, args = extract_call_target(stmt)
     raw = _raw_writes(stmt, callee, args)
@@ -189,7 +191,7 @@ function _trace_statement!(
         union!(t.constants.written, _roots(t, x))
         _trace_target!(t, idx, x, excluded)
     end
-    isempty(raw) || return nothing
+    isempty(raw) || return 0
     # Preserve restoration of caller-visible arguments and unknown
     # origins. A lowered array allocation has both a :new wrapper and
     # a memory root. Mark the wrapper only for known local storage.
@@ -198,10 +200,13 @@ function _trace_statement!(
         !isempty(storage) && _all_local(storage, t.constants) &&
             push!(t.constants.local_storage, idx)
     end
-    callee.f === nothing && return nothing
+    callee.f === nothing && return 0
     (callee.f === Core.memorynew || _among(callee.f, _ALLOCATIONS) && T.type <: Array) &&
         push!(t.constants.local_storage, idx)
-    is_inactive_call(stmt) && return nothing
+    # Only the very next instruction in this block can initialize this storage.
+    # A loop carry may refer to a previous execution of the same allocation.
+    allocated = (callee.f === Base.similar || callee.f === _new_gpu_array) ? idx : 0
+    is_inactive_call(stmt) && return allocated
     is_mut, kind, targets, sources = _mutation(callee, args, idx, t.acts.mutated_args)
     if is_mut
         targets = reduce(
@@ -211,13 +216,19 @@ function _trace_statement!(
             union!(t.constants.written, _roots(t, target))
         end
         _trace_sources!(t, idx, kind, args, targets, sources)
+        # These writes initialize the whole destination. Its old contents can
+        # never be needed, even if a loop carry shares its static memory root.
+        initializes = fresh != 0 &&
+                      (kind === :fill! || (kind === :mul! && length(args) == 3)) &&
+                      all(a -> _raw(a) !== SSAValue(fresh), sources)
         for target in targets
-            _trace_target!(t, idx, target, excluded)
+            _trace_target!(
+                t, idx, target, excluded, initializes && _raw(target) === SSAValue(fresh))
         end
     else
         _trace_reads!(t, inst, callee, args)
     end
-    return nothing
+    return allocated
 end
 
 function _push_read!(reads::Vector{_ReadRecord}, t::_MemoryTrace, idx::Int,
@@ -254,14 +265,14 @@ function _trace_sources!(t::_MemoryTrace, idx::Int, kind::Symbol, args::Vector{O
 end
 
 function _trace_target!(t::_MemoryTrace, idx::Int, target::Operand,
-        excluded::Union{Nothing,_ExcludedReads})
+        excluded::Union{Nothing,_ExcludedReads}, initializes::Bool = false)
     roots = _roots_vec(_roots(t, target))
     isempty(roots) && return nothing
     record = _MutRecord(idx, t.order, copy(t.loops), roots,
         _all_local(roots, t.constants) ? excluded : nothing, target)
     if _known_or_memory(t.acts, target) != ACT_CONST
         union!(t.mutated_roots, roots)
-        push!(t.muts, record)
+        initializes || push!(t.muts, record)
     else
         push!(t.constants.muts, record)
         push!(get!(Vector{Operand}, t.constants.targets, idx), target)
