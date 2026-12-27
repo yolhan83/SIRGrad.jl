@@ -17,7 +17,7 @@ function _non_oc_opt_reports(f, argtypes)
     return filter(!_is_concrete_oc_call, JET.get_reports(res))
 end
 
-@testset "JET.jl Static Type Stability & Zero Dynamic Dispatch (Julia 1.13)" begin
+@testset "JET.jl Static Type Stability & Zero Dynamic Dispatch (Julia $VERSION)" begin
     # 1. Core runtime primitives & tape
     s = Stack{Float64}(8)
     JET.@test_call target_modules=(SIRGrad,) push_tape!(s, 1.5)

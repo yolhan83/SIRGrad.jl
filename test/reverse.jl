@@ -821,6 +821,29 @@ end
     end
 end
 
+@noinline B_update!(y, x, w, ::Val{N}; scale = 1.0f0) where {N} = (y .= scale .* x .+ w; y)
+@noinline B_update!(y, x, w, ::Val{1}; scale = 1.0f0) = (y .= scale .* x .- w; y)
+function B_runtime_update(x, w, n)
+    y = similar(x)
+    B_update!(y, x, w, Val(n[]); scale = 1.0f0)
+    return sum(abs2, y)
+end
+function B_typed_update(x, w, tag)
+    y = similar(x)
+    B_update!(y, x, w, tag; scale = 1.0f0)
+    return sum(abs2, y)
+end
+
+@testset "Unresolved dispatch and constant inputs" begin
+    x, w = Float32[1, 2], Float32[3, 4]
+    b = AutoSIRGrad(; chainrules_fallback = false, enzyme_rules = false)
+    @test_throws "unique method" DI.prepare_gradient(
+        B_runtime_update, b, x, DI.Constant(w), DI.Constant(Ref(2)))
+    for (tag, y) in ((Val(1), x .- w), (Val(2), x .+ w))
+        @test DI.gradient(B_typed_update, b, x, DI.Constant(w), DI.Constant(tag)) == 2 .* y
+    end
+end
+
 @testset "Recursive calls with active and constant arguments" begin
     w, x = [1.0, 2.0], [3.0, 4.0]
     backend = AutoSIRGrad()

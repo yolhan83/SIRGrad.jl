@@ -1193,7 +1193,7 @@ function _is_held(x::_Site, flow::_MemorySummary)::Bool
 end
 # The memory without shadow where an active value is written, and that may be read afterwards
 function _lost_write(flow::_MemorySummary, active::BitSet, arg_types::TypeList,
-        aliased::Bool, only_held::Bool)::Union{Nothing,_Site}
+        aliased::Bool, only_held::Bool)::Union{Nothing,_MemoryAccess}
     escaped = union(flow.returned, values(flow.fields)...)
     for w in flow.accesses
         _loses_derivative(w, active) && (!only_held || _is_held(w.site, flow)) || continue
@@ -1204,7 +1204,7 @@ function _lost_write(flow::_MemorySummary, active::BitSet, arg_types::TypeList,
                  _is_memory_arg(TypeRef(arg_types[Int(r.site.id)].type))) &&
                 _may_be_same(r.site, w.site, flow.objects, aliased)
         end || any(x -> _may_be_same(x, w.site, flow.objects, aliased), escaped)
-        read_back && return w.site
+        read_back && return w
     end
     return nothing
 end
@@ -1225,8 +1225,24 @@ function _check_forward_writes(sci::StructuredIRCode, active::BitSet, arg_types:
     flow = _memory_flow(
         sci.entry, index, arg_types, config, world, true, active, false, false)
     lost = _lost_write(flow, active, arg_types, config.aliased, true)
-    lost === nothing || _throw_constant_write(lost, flow.objects, arg_types, "forward")
+    lost === nothing || _throw_constant_write(lost.site, flow.objects, arg_types, "forward")
     return nothing
+end
+
+@noinline function _check_write_dispatch(index::_AnalysisIndex, id::Int,
+        arg_types::TypeList, world::UInt)
+    inst = IRStructurizer.def(index.defs, SSAValue(id))
+    inst isa Instruction || return nothing
+    call = _extract_call(_statement(inst))
+    call.fn.f === nothing && return nothing
+    args = _called_values(call.fn, call.callee, call.args)
+    types = _map_types(a -> _orig_type(a, arg_types, index.types).type, args)
+    all(t -> t.type isa Type, types) || return nothing
+    tt = TypeRef(_tuple_type(types))
+    Base._methods_by_ftype(tt.type, 1, world) === nothing || return nothing
+    throw(ArgumentError("SIRGrad reverse mode cannot choose a unique method for " *
+                        "`$(_show_string(tt.type))`. It cannot determine which arguments the call writes. " *
+                        "Pass the dispatch argument with a concrete type or branch before the call."))
 end
 
 # Returns the writes and the reads found, or `nothing` when no argument is active
@@ -1245,7 +1261,19 @@ function _check_constant_writes(sci::StructuredIRCode, activities, arg_types::Ty
     end
     flow = _memory_flow(sci.entry, index, arg_types, config, world, true, active)
     lost = _lost_write(flow, active, arg_types, config.aliased, false)
-    lost === nothing || _throw_constant_write(lost, flow.objects, arg_types, "reverse")
+    if lost !== nothing
+        # A call without a unique method conservatively writes all of its inputs.
+        # Report the dispatch problem before recommending a shadow for a read-only input.
+        if !lost.proven && !flow.known &&
+           _untyped_global(lost.site, flow.objects) === nothing
+            for a in flow.accesses
+                a.write && !a.proven &&
+                    _may_be_same(a.site, lost.site, flow.objects, false) &&
+                    _check_write_dispatch(index, a.idx, arg_types, world)
+            end
+        end
+        _throw_constant_write(lost.site, flow.objects, arg_types, "reverse")
+    end
     return flow
 end
 # Forward mode finds the writes into constant memory when the code runs, except through an array that has a tangent and is
@@ -1264,15 +1292,21 @@ function _loses_stored_memory(entry::Block, active::BitSet, arg_types::TypeList,
     end
     return false
 end
+function _untyped_global(x::_Site, objects::Dict{UInt,Constant})
+    x.kind == _SITE_GLOBAL || return nothing
+    g = _global_of(Operand(objects[x.id].value))
+    (g === nothing || isconst(g.mod, g.name)) && return nothing
+    return Base.isconcretetype(TypeRef(Core.get_binding_type(g.mod, g.name)).type) ?
+           nothing : g
+end
 @noinline function _throw_constant_write(
         x::_Site, objects::Dict{UInt,Constant}, arg_types::TypeList, mode::String)
     F = TypeRef(arg_types[1].type)
     label = F.type isa DataType && F.type <: Function ?
             String((F.type.name::Core.TypeName).singletonname::Symbol) :
             _show_string(F.type)
-    g = x.kind == _SITE_GLOBAL ? _global_of(Operand(objects[x.id].value)) : nothing
-    if g !== nothing && !isconst(g.mod, g.name) &&
-       !Base.isconcretetype(TypeRef(Core.get_binding_type(g.mod, g.name)).type)
+    g = _untyped_global(x, objects)
+    if g !== nothing
         throw(ArgumentError("SIRGrad $mode mode cannot differentiate `$label`: the type of the global \
             `$(_show_string(g))` is not known at compile time, so neither is the function that receives it. Declare it \
             `const`, or pass it as an argument."))

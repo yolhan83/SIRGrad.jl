@@ -179,6 +179,12 @@ Or convert to a `Matrix`. The function is then called for the zeros too, and a c
 
 ## Types that are not inferred
 
+A constant argument has no derivative, but its contents may still change between calls. For example,
+`DI.Constant(Ref(2))` does not fix the type of `Val(n[])` when `n` is the reference. If a function has both a
+`::Val{1}` method and a `::Val{N} where N` method, reverse mode may not be able to choose a method or determine
+which arguments it writes. Construct the tag before differentiation, pass `DI.Constant(Val(n[]))`, and prepare
+again when the tag type changes. For a finite set of choices, a branch with a concrete tag in each arm also works.
+
 Julia keeps a variable that a closure modifies in a box, without its type. SIRGrad finds the type and differentiates such
 code, in both modes:
 
