@@ -238,3 +238,28 @@ end
     return forward_rule(
         f, (y, Base.tail(Base.tail(xs))...), (dy, Base.tail(Base.tail(dxs))...))
 end
+
+# Keep the fast operation on the primal. User-supplied tangents need not satisfy
+# the primal's fast-math assumptions, in particular at a singular derivative.
+for (fast, op) in ((Base.FastMath.add_fast, +), (Base.FastMath.sub_fast, -),
+    (Base.FastMath.mul_fast, *), (Base.FastMath.min_fast, min), (
+        Base.FastMath.max_fast, max))
+    @eval @inline function forward_rule(
+            ::typeof($fast), xs::Tuple{T,T}, dxs::Tuple) where {T<:Base.IEEEFloat}
+        return ($fast(xs...), last(forward_rule($op, xs, dxs)))
+    end
+end
+@inline function forward_rule(
+        ::typeof(Base.FastMath.sub_fast), xs::Tuple{Base.IEEEFloat}, dxs::Tuple)
+    return (Base.neg_float_fast(xs[1]), _tneg(dxs[1]))
+end
+@inline function forward_rule(::typeof(Base.FastMath.div_fast), xs::Tuple{T,T},
+        dxs::Tuple) where {T<:Base.IEEEFloat}
+    q = Base.div_float_fast(xs...)
+    return (q, _tdiv(_tsub(dxs[1], _tscale(q, dxs[2])), xs[2]))
+end
+@inline function forward_rule(
+        ::typeof(Base.FastMath.sqrt_fast), xs::Tuple{Base.IEEEFloat}, dxs::Tuple)
+    y = Base.sqrt_llvm_fast(xs[1])
+    return (y, _tscale_singular(inv(2 * y), dxs[1]))
+end

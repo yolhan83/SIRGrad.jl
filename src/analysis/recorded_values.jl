@@ -49,7 +49,7 @@ const _NONLINEAR_UNARY_OPS = let s = _functions([
         Base.log, Base.log2, Base.log10, Base.log1p,
         Base.sqrt, Base.cbrt, Base.abs, Base.abs2, Base.inv, Base.sign,
         Base.rad2deg, Base.deg2rad,
-        Core.Intrinsics.sqrt_llvm, Core.Intrinsics.abs_float
+        Core.Intrinsics.sqrt_llvm, Base.sqrt_llvm_fast, Core.Intrinsics.abs_float
     ])
     for sym in (:sin_fast, :cos_fast, :tan_fast, :exp_fast, :exp2_fast, :exp10_fast,
         :log_fast, :log2_fast, :log10_fast)
@@ -61,7 +61,8 @@ end
 # Functions of two numbers or more: their derivative needs all of them as soon as one is active
 const _NONLINEAR_OPS = _functions([
     Base.atan, Base.hypot, Base.max, Base.min, Base.log, Base.copysign, Base.flipsign,
-    Core.Intrinsics.max_float, Core.Intrinsics.min_float, Core.Intrinsics.copysign_float
+    Core.Intrinsics.max_float, Core.Intrinsics.min_float, Base.max_float_fast,
+    Base.min_float_fast, Core.Intrinsics.copysign_float
 ])
 const _POWER_OPS = let s = _functions([Base.:(^)])
     _add_if_defined!(s, Base.Math, :pow_llvm)

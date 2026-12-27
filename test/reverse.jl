@@ -23,6 +23,46 @@ end
 const A = [1.0 2 3; 4 5 7; 7 8 10]
 const x0 = [0.3, 1.2, 0.7]
 
+@fastmath function fast_intrinsics(x)
+    a, b = x[1], x[2]
+    u = -a + b * a - sqrt(a) / b + max(a, b) - min(a, b)
+    return ifelse(a < b && a <= b && a != b && !(a == b), u, b)
+end
+
+@fastmath function fast_sum(x)
+    s = zero(eltype(x))
+    @inbounds for i in eachindex(x)
+        s += x[i] * x[i]
+    end
+    return s
+end
+
+@testset "Fast floating-point intrinsics" begin
+    rev, fwd = AutoSIRGrad(), AutoSIRGradForward()
+    for T in (Float16, Float32, Float64)
+        x = T[1, 2]
+        directions = (T[1, 0], T[0, 1])
+        g = T[-0.25, 2.25]
+        @test DI.gradient(fast_intrinsics, rev, x) == g
+        y, dy = DI.value_and_pushforward(fast_intrinsics, fwd, x, directions)
+        @test y == fast_intrinsics(x)
+        @test dy == Tuple(g)
+        @test DI.gradient(fast_intrinsics, rev, reverse(x)) == T[0, 1]
+        @test DI.gradient(fast_sum, rev, x) == 2x
+        @test DI.pushforward(fast_sum, fwd, x, (x,)) == (T(10),)
+    end
+end
+
+fast_tie(x) = @fastmath max(x[1], x[2]) + 2 * min(x[1], x[2])
+fast_root(x) = @fastmath sqrt(x[1]) + x[2] / 2
+
+@testset "Fast extrema and inactive directions" begin
+    rev, fwd = AutoSIRGrad(), AutoSIRGradForward()
+    @test DI.gradient(fast_tie, rev, ones(2)) == [1.5, 1.5]
+    @test DI.pushforward(fast_tie, fwd, ones(2), ([1.0, 0.0],)) == (1.5,)
+    @test DI.pushforward(fast_root, fwd, [0.0, 2.0], ([0.0, 1.0],)) == (0.5,)
+end
+
 @noinline call_twice(f, x) = f(x) + f(2x)
 @noinline both(x) = (x[1]^2, x .* x[2])
 @noinline squares(x) = x .^ 2

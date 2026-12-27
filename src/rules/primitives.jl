@@ -40,11 +40,14 @@ end
 # told apart by comparisons, not by dispatch.
 const _UNARY_PRIMITIVES = _functions([-, abs, abs2, conj, real, imag, sincos, complex,
     Float64, Float32, Float16, BigFloat, Core.Intrinsics.neg_float,
-    Core.Intrinsics.abs_float, Core.Intrinsics.sqrt_llvm])
+    Core.Intrinsics.abs_float, Core.Intrinsics.sqrt_llvm,
+    Base.neg_float_fast, Base.sqrt_llvm_fast])
 const _BINARY_PRIMITIVES = _functions([
     Core.Intrinsics.add_float, Core.Intrinsics.sub_float, Core.Intrinsics.mul_float,
     Core.Intrinsics.div_float, Core.Intrinsics.max_float, Core.Intrinsics.min_float,
-    Core.Intrinsics.copysign_float, flipsign])
+    Core.Intrinsics.copysign_float, flipsign,
+    Base.add_float_fast, Base.sub_float_fast, Base.mul_float_fast, Base.div_float_fast,
+    Base.min_float_fast, Base.max_float_fast])
 const _TERNARY_PRIMITIVES = _functions([
     muladd, fma, clamp, Core.Intrinsics.fma_float, Core.Intrinsics.muladd_float])
 # Their first argument is a type
@@ -141,12 +144,14 @@ end
 @inline prim_unary_rev(::typeof(-), x, dy) = -dy
 
 @inline function prim_unary_rev(f::Core.IntrinsicFunction, x, dy)
-    if f === Core.Intrinsics.neg_float
+    if f === Core.Intrinsics.neg_float || f === Base.neg_float_fast
         return -dy
     elseif f === Core.Intrinsics.abs_float
         return prim_unary_rev(abs, x, dy)
     elseif f === Core.Intrinsics.sqrt_llvm
         return prim_unary_rev(sqrt, x, dy)
+    elseif f === Base.sqrt_llvm_fast
+        return _singular_product(inv(2 * Base.sqrt_llvm_fast(x)), dy)
     else
         error("Unsupported unary intrinsic in SIRGrad: $f")
     end
@@ -231,19 +236,19 @@ end
 end
 
 @inline function prim_binary_rev(f::Core.IntrinsicFunction, x, y, dy)
-    if f === Core.Intrinsics.add_float
+    if f === Core.Intrinsics.add_float || f === Base.add_float_fast
         return (dy, dy)
-    elseif f === Core.Intrinsics.sub_float
+    elseif f === Core.Intrinsics.sub_float || f === Base.sub_float_fast
         return (dy, -dy)
-    elseif f === Core.Intrinsics.mul_float
+    elseif f === Core.Intrinsics.mul_float || f === Base.mul_float_fast
         return (dy * y, x * dy)
-    elseif f === Core.Intrinsics.div_float
+    elseif f === Core.Intrinsics.div_float || f === Base.div_float_fast
         return _scalar_div_rev(x, y, dy)
     elseif f === Core.Intrinsics.copysign_float
         return prim_binary_rev(copysign, x, y, dy)
-    elseif f === Core.Intrinsics.max_float
+    elseif f === Core.Intrinsics.max_float || f === Base.max_float_fast
         return prim_binary_rev(max, x, y, dy)
-    elseif f === Core.Intrinsics.min_float
+    elseif f === Core.Intrinsics.min_float || f === Base.min_float_fast
         return prim_binary_rev(min, x, y, dy)
     else
         error("Unsupported binary intrinsic in SIRGrad: $f")

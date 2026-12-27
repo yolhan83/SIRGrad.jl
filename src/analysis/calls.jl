@@ -85,6 +85,7 @@ const _INACTIVE_CALLS = let s = _functions([
         Core.Intrinsics.checked_smul_int,
         Core.Intrinsics.lt_float, Core.Intrinsics.le_float, Core.Intrinsics.eq_float,
         Core.Intrinsics.ne_float,
+        Base.lt_float_fast, Base.le_float_fast, Base.eq_float_fast, Base.ne_float_fast,
         Core.Intrinsics.fpiseq, Core.Intrinsics.fptosi, Core.Intrinsics.fptoui,
         Core.Intrinsics.rint_llvm, Core.Intrinsics.floor_llvm, Core.Intrinsics.ceil_llvm,
         Core.Intrinsics.trunc_llvm,
