@@ -20,6 +20,37 @@ include("helpers/silent.jl")
     end
 end
 
+@testset "Reductions of lazy broadcasts" begin
+    b = AutoSIRGrad(; chainrules_fallback = false, enzyme_rules = false)
+    bc = Base.Broadcast.broadcasted
+    x = reshape(Float32.(1:6), 2, 3) ./ 4
+    for A in (Array, JLArray)
+        a = A(x)
+        for (f, expected) in (
+            (x -> sum(bc(abs2, x)), 2 .* x),
+            (x -> mapreduce(abs2, +, bc(sin, x)), sin.(2 .* x)),
+            (x -> sum(bc(*, x, bc(sin, x))), sin.(x) .+ x .* cos.(x)),
+            (x -> maximum(bc(abs2, x)), 2 .* x .* (x .== maximum(x))),
+            (
+                x -> sum(sum(
+                    Base.Broadcast.instantiate(bc(abs2, x)); dims = 1, init = 0.0f0)),
+                2 .* x))
+            @test Array(DI.gradient(f, b, a)) ≈ expected
+        end
+    end
+    with_init(x) = sum(sum(Base.Broadcast.instantiate(bc(abs2, x)); dims = 1, init = x[1]))
+    expected = 2 .* x
+    expected[1] += size(x, 2)
+    @test DI.gradient(with_init, b, x) ≈ expected
+    @test DI.gradient(x -> prod(bc(identity, x)), b, Float32[2, 0, 3]) == Float32[0, 6, 0]
+    a = JLArray(x)
+    @test Array(DI.gradient(x -> sum(sum(bc(abs2, x); dims = 1)), b, a)) ≈ 2 .* x
+    fdim(x) = sum(abs2, sum(bc(abs2, x); dims = 1))
+    @test Array(DI.gradient(fdim, b, a)) ≈ 4 .* x .* sum(abs2, x; dims = 1)
+    fmapped(x) = sum(mapreduce(abs2, +, bc(sin, x); dims = 2))
+    @test Array(DI.gradient(fmapped, b, a)) ≈ sin.(2 .* x)
+end
+
 @testset "Reductions with an active init" begin
     for f in (x -> sum(x[2:3]; init = x[1]^2), x -> sum(sin, x[2:3]; init = x[1]^2),
             x -> maximum(x[2:3]; init = 10x[1]), x -> prod(x[2:3]; init = x[1]^2),

@@ -1090,6 +1090,52 @@ function _rewritten_call(c::_CallSite)::Union{Nothing,Expr,Operand}
     return _with_function(_looped, fn, _LOOPED, nothing, c)
 end
 
+# Keep the lazy input of named reductions and mapreduce. Reuse the same scalar
+# kernels and leaf shadows as materialize, including for a nested broadcast.
+function _lazy_reduction(c::_CallSite)::Union{Nothing,Expr}
+    n = _nargs(c)
+    c.config.forward && return nothing
+    kw = c.fn.f === Core.kwcall
+    kw || _among(c.fn.f, _REDUCTIONS) || return nothing
+    n > 0 && _is_broadcasted(c.types[n]) || return nothing
+    at = kw ? 3 : 1
+    n >= at || return nothing
+    F = kw ? c.types[2] : TypeRef(typeof(c.fn.f))
+    if F.type === typeof(mapreduce) && n == at + 2
+        f = _named_reduction(c.types[at + 1])
+        f.f === nothing && return nothing
+        op = c.args[at + 1]
+    elseif F.type isa DataType && F.type <: _NamedReduction && n in (at, at + 1)
+        f = FuncRef(F.type.instance)
+        op = Operand(_reduction_op(f.f::_NamedReduction))
+    else
+        return nothing
+    end
+    if kw && !(c.types[1].type <: _DimsKw)
+        f.f === sum &&
+            c.types[1].type <: Union{NamedTuple{(:dims, :init)},
+                NamedTuple{(:init, :dims)},NamedTuple{(:init,)}} || return nothing
+    end
+    B, v = c.types[n], c.args[n]
+    gpu = _type_contains_gpu(B)
+    (gpu || _is_array_broadcast(B)) && _follows_broadcast_rule(B, c) && !_runs_once(B) ||
+        return nothing
+    g = Operand(identity)
+    if n > at && c.types[at].type !== typeof(identity)
+        G = c.types[at]
+        Base.issingletontype(G.type) &&
+            !_has_state(FuncRef(_call_element),
+                TypeRef(Tuple{G.type,_broadcast_eltype(B).type})) || return nothing
+        k = _kernel_function(G, TypeList((_broadcast_eltype(B).type,)), c.config, gpu)
+        k === nothing && return nothing
+        g = _make_function!(c, c.args[at], G, k)
+    end
+    _holds_active_number(B) && !_is_made_here(c.block, v, B) && (v = _rebuild!(c, v, B))
+    tree, _ = _broadcast_with_kernels!(c, v, B, gpu)
+    return Expr(:call, _lazy_reduce, kw ? _raw(c.args[1]) : NamedTuple(),
+        _raw(g), _raw(op), _raw(tree))
+end
+
 function _rewrite_calls!(
         block::Block, arg_types::TypeList, ssa_types::TypeMap, numbers::TypeRef, config::SIRGradConfig)
     for inst in collect(instructions(block))
@@ -1123,6 +1169,11 @@ function _rewrite_calls!(
         types = _map_types(a -> _orig_type(a, arg_types, ssa_types).type, args)
         site = _CallSite(
             block, inst, fn, args, types, numbers, config, arg_types, ssa_types)
+        lazy = _lazy_reduction(site)
+        if lazy !== nothing
+            _replace_statement!(block, inst.ssa_idx, lazy)
+            continue
+        end
         rebuilt = _rebuild_broadcasts!(site)
         rebuilt = _derive_gpu_functions!(site) || rebuilt
         new = _with_derivatives!(site, _rewritten_call(site))
@@ -1194,7 +1245,8 @@ function _collect_broadcast_defs!(
                 _raw(v) isa SSAValue && push!(roots, _id(v))
             end
         elseif !_among(
-            f.f, (Base.Broadcast.materialize, Base.Broadcast.materialize!, _broadcast_once))
+            f.f, (Base.Broadcast.materialize, Base.Broadcast.materialize!,
+                _broadcast_once, _lazy_reduce))
             if stmt isa Expr && (stmt.head === :call || stmt.head === :invoke)
                 _raw(call.callee) isa SSAValue && push!(roots, _id(call.callee))
                 _push_ssa_roots!(roots, args)

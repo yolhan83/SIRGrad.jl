@@ -50,14 +50,23 @@ end
 end
 
 # The cotangent of the argument `I`
-@inline @generated function _bc_arg_deriv(
+@inline @generated function _bc_arg_broadcast(
         f::F, ::Val{I}, dy, flat_args::A) where {F,I,A<:Tuple}
     mask = ntuple(==(I), fieldcount(A))
-    return :(_Cotangent{I}(_Cotangents{$mask}(f)).(dy, flat_args...))
+    return :(Base.Broadcast.broadcasted(
+        _Cotangent{I}(_Cotangents{$mask}(f)), dy, flat_args...))
 end
+@inline _bc_arg_deriv(f, i, dy, args) = Base.Broadcast.materialize(_bc_arg_broadcast(
+    f, i, dy, args))
 @inline function _bc_arg_add_inplace!(
         dx::AbstractArray, f::F, i::Val, dy, flat_args::Tuple) where {F}
-    dval = _bc_arg_deriv(f, i, dy, flat_args)
+    bc = _bc_arg_broadcast(f, i, dy, flat_args)
+    # Fuse the update unless the leaf itself needs a reduction.
+    if (dx isa Array || dx isa AbstractGPUArray) && axes(dx) == axes(bc)
+        dx .+= bc
+        return dx
+    end
+    dval = Base.Broadcast.materialize(bc)
     return dx isa PartialMatrix ? _accumulate_broadcast!(dx, dval) :
            unbroadcast_add!(dx, dval)
 end
