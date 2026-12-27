@@ -62,6 +62,46 @@ function EnzymeCore.EnzymeRules.reverse(
     return (nothing,)
 end
 
+@noinline _audit_nested(m::_AuditBuffers, use_leaf::Bool) = (use_leaf ? m.leaf.a : 2.0) *
+                                                            sum(m.v)
+
+function EnzymeCore.EnzymeRules.augmented_primal(
+        cfg::EnzymeCore.EnzymeRules.RevConfigWidth{1},
+        ::EnzymeCore.Const{typeof(_audit_nested)}, ::Type{<:EnzymeCore.Active},
+        m::EnzymeCore.MixedDuplicated{_AuditBuffers}, use_leaf::EnzymeCore.Const{Bool})
+    scale = use_leaf.val ? m.val.leaf.a : 2.0
+    total = sum(m.val.v)
+    y = EnzymeCore.EnzymeRules.needs_primal(cfg) ? scale * total : nothing
+    return EnzymeCore.EnzymeRules.AugmentedReturn(y, nothing, (scale, total))
+end
+function EnzymeCore.EnzymeRules.reverse(
+        ::EnzymeCore.EnzymeRules.RevConfigWidth{1},
+        ::EnzymeCore.Const{typeof(_audit_nested)}, dr::EnzymeCore.Active, tape,
+        m::EnzymeCore.MixedDuplicated{_AuditBuffers}, use_leaf::EnzymeCore.Const{Bool})
+    scale, total = tape
+    m.dval[].v .+= dr.val * scale
+    if use_leaf.val
+        d = m.dval[]
+        m.dval[] = _AuditBuffers(d.v, _AuditLeaf(d.leaf.a + dr.val * total, d.leaf.n))
+    end
+    return (nothing, nothing)
+end
+
+@testset "Concrete nested shadows for MixedDuplicated" begin
+    u = [2.0, 3.0, 5.0]
+    m = _AuditBuffers(u, _AuditLeaf(1.0, 7))
+    sh = SIRGrad.extract_fshadow(m)
+    d = @inferred SIRGrad._to_mixed_ref(m, sh)
+    @test d[].leaf === _AuditLeaf(0.0, 7)
+    @test d[].v === sh.v
+
+    unused(x) = _audit_nested(_AuditBuffers(x, _AuditLeaf(1.0, 7)), false)
+    used(x) = _audit_nested(_AuditBuffers(x, _AuditLeaf(x[1], 7)), true)
+    @test SIRGrad.find_rules(_audit_nested, m, true).rules[1].source === :EnzymeRules
+    @test DI.gradient(unused, _AUDIT_R, u) == fill(2.0, 3)
+    @test DI.gradient(used, _AUDIT_R, u) == [12.0, 2.0, 2.0]
+end
+
 module _AuditShadowBase
 using ChainRulesCore
 for fn in (:length, :size, :getindex, :axes, :eltype, :iterate, :foo)
