@@ -128,18 +128,21 @@ _lazy_reduce(kw, g, op, bc) = mapreduce(_plain_function(g), op, _plain(bc); kw..
 keep(::ReverseConfig, ::typeof(_lazy_reduce), y, ::Tuple{Any,Any,Any,Any}) = y
 function reverse_rule(config::ReverseConfig, ::typeof(_lazy_reduce), dy, y,
         (kw, g, op, bc)::Tuple{Any,Any,Any,Any}, (_, _, _, sh)::Tuple)
-    seed = _natural(dy)
+    upstream = _natural(dy)
     tree = g === identity ? bc : Base.Broadcast.broadcasted(g, bc)
-    if !_is_sum(op)
+    seed = if _is_sum(op)
+        upstream
+    else
         x = Base.Broadcast.materialize(_plain(tree))
         f = _is_product(op) ? prod : op === max ? maximum : minimum
-        seed = _gpu_reduce_rev!(f, zero(x), x, y, seed, get(kw, :dims, Colon()))
+        _gpu_reduce_rev!(f, zero(x), x, y, upstream, get(kw, :dims, Colon()))
     end
     gpu_materialize_rev!(_flatten_bc_shadows(sh, bc), seed, tree)
     dkw = if by_value(config, 1) && haskey(kw, :init)
+        total = sum(upstream)
         map(
             z -> z isa Union{AbstractFloat,Complex} ?
-                 _project_number(typeof(z), sum(seed)) : nothing,
+                 _project_number(typeof(z), total) : nothing,
             kw)
     end
     return (dkw, nothing, nothing, nothing)

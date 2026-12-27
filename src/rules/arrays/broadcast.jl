@@ -60,13 +60,16 @@ end
     f, i, dy, args))
 @inline function _bc_arg_add_inplace!(
         dx::AbstractArray, f::F, i::Val, dy, flat_args::Tuple) where {F}
-    bc = _bc_arg_broadcast(f, i, dy, flat_args)
-    # Fuse the update unless the leaf itself needs a reduction.
-    if (dx isa Array || dx isa AbstractGPUArray) && axes(dx) == axes(bc)
-        dx .+= bc
-        return dx
+    # Keep the device broadcast separate: differentiating a fused update
+    # can otherwise pass a host closure to the kernel.
+    if dx isa Array
+        bc = _bc_arg_broadcast(f, i, dy, flat_args)
+        if axes(dx) == axes(bc)
+            dx .+= bc
+            return dx
+        end
     end
-    dval = Base.Broadcast.materialize(bc)
+    dval = _bc_arg_deriv(f, i, dy, flat_args)
     return dx isa PartialMatrix ? _accumulate_broadcast!(dx, dval) :
            unbroadcast_add!(dx, dval)
 end
