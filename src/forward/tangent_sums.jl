@@ -42,8 +42,8 @@ function _collect_loop_sums!(sums::Set{Int}, op::ForOp)
         for inst in instructions(op.body)
             call = _extract_call(_statement(inst))
             length(call.args) == 2 || continue
-            n = call.fn.f === Core.Intrinsics.add_float ? 2 :
-                call.fn.f === Core.Intrinsics.sub_float ? 1 : 0
+            n = (call.fn.f === Base.add_float || call.fn.f === Base.add_float_fast) ? 2 :
+                (call.fn.f === Base.sub_float || call.fn.f === Base.sub_float_fast) ? 1 : 0
             for a in call.args[1:n]
                 key = _ir_key(a)
                 (key == start || key !== nothing && haskey(previous, key)) || continue

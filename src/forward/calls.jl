@@ -193,13 +193,13 @@ end
 const _INTRINSIC_RULES = IdDict{Any,Any}(
     Core.Intrinsics.add_float => +, Core.Intrinsics.sub_float => -,
     Core.Intrinsics.mul_float => *, Core.Intrinsics.div_float => /,
-    Core.Intrinsics.add_float_fast => +, Core.Intrinsics.sub_float_fast => -,
-    Core.Intrinsics.mul_float_fast => *, Core.Intrinsics.div_float_fast => /,
-    Core.Intrinsics.neg_float => -, Core.Intrinsics.neg_float_fast => -,
+    Core.Intrinsics.add_float_fast => Base.FastMath.add_fast, Core.Intrinsics.sub_float_fast => Base.FastMath.sub_fast,
+    Core.Intrinsics.mul_float_fast => Base.FastMath.mul_fast, Core.Intrinsics.div_float_fast => Base.FastMath.div_fast,
+    Core.Intrinsics.neg_float => -, Core.Intrinsics.neg_float_fast => Base.FastMath.sub_fast,
     Core.Intrinsics.abs_float => abs, Core.Intrinsics.copysign_float => copysign,
-    Core.Intrinsics.sqrt_llvm => sqrt, Core.Intrinsics.sqrt_llvm_fast => sqrt,
+    Core.Intrinsics.sqrt_llvm => sqrt, Core.Intrinsics.sqrt_llvm_fast => Base.FastMath.sqrt_fast,
     Core.Intrinsics.max_float => max, Core.Intrinsics.min_float => min,
-    Core.Intrinsics.max_float_fast => max, Core.Intrinsics.min_float_fast => min,
+    Core.Intrinsics.max_float_fast => Base.FastMath.max_fast, Core.Intrinsics.min_float_fast => Base.FastMath.min_fast,
     Core.Intrinsics.fma_float => fma, Core.Intrinsics.muladd_float => muladd
 )
 
@@ -223,7 +223,11 @@ function _forward_intrinsic!(c::_FwdCall)
         _primal!(c)
     elseif c.idx in c.b.sums && !any(_is_nothing, c.ds)
         _primal!(c)
-        d = _emit!(c, Expr(:call, c.fn.f, _raws(c.ds)...), c.typ)
+        # _loop_sums only selects additions and subtractions. Reassociate the
+        # tangent sum without transferring other fast-math flags to the seeds.
+        op = (c.fn.f === Base.add_float || c.fn.f === Base.add_float_fast) ?
+             Base.add_float : Base.sub_float
+        d = _emit!(c, Expr(:call, op, _raws(c.ds)...), c.typ)
         push!(c.b.tangent_sums, _id(Operand(d)))
         _set_tangent!(c, d)
     elseif rule.f !== nothing

@@ -3,11 +3,14 @@
  reverse pass: it costs less than a store and a load, and leaves the loops without memory traffic.
 =#
 const _REMAT_INT_OPS = (Base.add_int, Base.sub_int, Base.mul_int)
-const _REMAT_FLOAT_OPS = (Base.add_float, Base.sub_float, Base.mul_float, Base.neg_float)
+const _REMAT_FLOAT_OPS = (Base.add_float, Base.sub_float, Base.mul_float, Base.neg_float,
+    Base.add_float_fast, Base.sub_float_fast, Base.mul_float_fast, Base.neg_float_fast)
 const _MAX_REMAT_SIZE = 6
 # Count each SSA definition once, as _remat_val! caches it in the local
 # adjoint map. Loads and products cost two units, simple arithmetic one.
-_remat_weight(fn::FuncRef) = fn.f === Base.mul_float || fn.f === Base.mul_int ? 2 : 1
+function _remat_weight(fn::FuncRef)
+    fn.f === Base.mul_float || fn.f === Base.mul_float_fast || fn.f === Base.mul_int ? 2 : 1
+end
 function _remat_cost(ctx::DiffContext, a::Operand)::Int
     if _raw(a) isa SSAValue
         id = _id(a)

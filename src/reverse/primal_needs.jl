@@ -127,10 +127,11 @@ function _need_operands!(u::_NeedSite, inst::Instruction)
     return nothing
 end
 
-const _LINEAR_FUNCTIONS = (Base.add_float, Base.sub_float, Base.neg_float, Base.fpext,
+const _LINEAR_FUNCTIONS = (Base.add_float, Base.sub_float, Base.neg_float,
+    Base.add_float_fast, Base.sub_float_fast, Base.neg_float_fast, Base.fpext,
     Base.fptrunc, Base.real, Base.imag, Base.conj, Base.complex, Float64, Float32, Float16,
     BigFloat, Base.:+, Base.:-)
-const _PRODUCTS = (Base.mul_float, Base.:*)
+const _PRODUCTS = (Base.mul_float, Base.mul_float_fast, Base.:*)
 const _MULTIPLY_ADDS = (Base.fma_float, Base.muladd_float, Base.fma, Base.muladd)
 
 # Functions whose reverse needs only some of the arguments. A method returns `false` for the calls that need all.

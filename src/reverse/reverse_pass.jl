@@ -459,20 +459,20 @@ function _reverse_float!(s::_RevStmt, fn::FuncRef, args::Vector{Operand})::Bool
     dy, n = s.dy, length(args)
     active(k) = _orig_activity(s, args[k]) != ACT_CONST
     val(k) = resolve_val(s, args[k])
-    if fn.f === Base.add_float && n == 2
+    if (fn.f === Base.add_float || fn.f === Base.add_float_fast) && n == 2
         active(1) && accum_adj!(s, args[1], s.dy)
         active(2) && accum_adj!(s, args[2], s.dy)
-    elseif fn.f === Base.sub_float && n == 2
+    elseif (fn.f === Base.sub_float || fn.f === Base.sub_float_fast) && n == 2
         active(1) && accum_adj!(s, args[1], s.dy)
         active(2) && accum_adj!(s, args[2], _float!(s, args[2], Base.neg_float, dy))
-    elseif fn.f === Base.neg_float && n == 1
+    elseif (fn.f === Base.neg_float || fn.f === Base.neg_float_fast) && n == 1
         active(1) && accum_adj!(s, args[1], _float!(s, args[1], Base.neg_float, dy))
-    elseif fn.f === Base.mul_float && n == 2 ||
+    elseif (fn.f === Base.mul_float || fn.f === Base.mul_float_fast) && n == 2 ||
            (fn.f === Base.fma_float || fn.f === Base.muladd_float) && n == 3
         active(1) && accum_adj!(s, args[1], _float!(s, args[1], Base.mul_float, dy, val(2)))
         active(2) && accum_adj!(s, args[2], _float!(s, args[2], Base.mul_float, dy, val(1)))
         n == 3 && active(3) && accum_adj!(s, args[3], s.dy)
-    elseif fn.f === Base.div_float && n == 2
+    elseif (fn.f === Base.div_float || fn.f === Base.div_float_fast) && n == 2
         active(1) && accum_adj!(s, args[1], _float!(s, args[1], Base.div_float, dy, val(2)))
         if active(2)
             q = _float!(s, args[2], Base.div_float, val(1), val(2))

@@ -219,7 +219,10 @@ function _tangent_call_edges!(flow::_FlowQuery, b::FwdBuilder, dst::_FlowKey,
         _flow_edge!(flow, args[3], dst)
     elseif fn.f isa Core.IntrinsicFunction
         rule = FuncRef(get(_INTRINSIC_RULES, fn.f, nothing))
-        if _among(rule.f, (+, -, *, /, sqrt, abs, fma, muladd)) ||
+        if _among(rule.f,
+               (+, -, *, /, sqrt, abs, fma, muladd, Base.FastMath.add_fast,
+                   Base.FastMath.sub_fast, Base.FastMath.mul_fast,
+                   Base.FastMath.div_fast, Base.FastMath.sqrt_fast)) ||
            fn.f === Core.Intrinsics.fpext || fn.f === Core.Intrinsics.fptrunc
             for v in args
                 _flow_edge!(flow, v, dst)
