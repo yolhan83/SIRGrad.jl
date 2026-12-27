@@ -1073,7 +1073,12 @@ function _memory_summary(tt::TypeRef, config::SIRGradConfig, world::UInt,
         return _unknown_summary(types, any_memory, any_memory)
     end
     in_progress = get!(() -> _Key[], task_local_storage(), :SIRGrad_summaries)::Vector{_Key}
-    key in in_progress && return _unknown_summary(types, any_memory, suppose)
+    if key in in_progress
+        # A recursive call may still read or return its inputs. Julia can prove
+        # that it does not write them even when it cannot prove termination.
+        writes = suppose && !_is_effect_free_call(types, config, world)
+        return _unknown_summary(types, any_memory, writes)
+    end
     push!(in_progress, key)
     summary = try
         _, sci, _ = capture_structured_ir_by_type(tt.type, config; world)

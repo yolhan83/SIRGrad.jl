@@ -501,6 +501,24 @@ function B_f_recur(x, n)
     return B_f_recur(x, n - 1) + 1.0
 end
 B_f_r(x) = B_f_recur(x, 3)
+@noinline B_rec_read(v::Vector{Float64}, n::Int) = n <= 0 ? length(v) : B_rec_read(v, n - 1)
+@noinline function B_check_tuple(t::Tuple{Vector{Float64},Vector{Float64}})
+    return B_rec_read(t[1], 1) + B_rec_read(t[2], 1)
+end
+function B_read_loss(w, x)
+    B_check_tuple((w, x))
+    return sum(w .* x)
+end
+@noinline B_rec_trait(p, n::Int) = n <= 0 ? 1 : B_rec_trait(p, n - 1)
+@noinline function B_rec_write(p, n::Int)
+    n <= 0 && return (p[2][1] = p[1][1]; 1)
+    return B_rec_write(p, n - 1)
+end
+@noinline B_rec_alias(w, x) = (B_rec_trait((w, x), 1); w)
+@noinline B_rec_store(w, x) = (B_rec_write((w, x), 1); w)
+B_trait_loss(w, x) = B_rec_trait((w, x), 1) * sum(w .* x)
+B_alias_loss(w, x) = sum(B_rec_alias(w, x) .* x)
+B_store_loss(w, x) = sum(B_rec_store(w, x) .* x)
 B_f_mr(x) = mapreduce(i -> x^i, +, 1:5)
 B_f_fib(n) = n <= 1 ? Float64(n) : B_f_fib(n - 1) + B_f_fib(n - 2)
 B_f_fibx(x) = B_f_fib(6) * x
@@ -761,6 +779,16 @@ end
             @test d_fwd == d_rev
         end
     end
+end
+
+@testset "Recursive calls with active and constant arguments" begin
+    w, x = [1.0, 2.0], [3.0, 4.0]
+    backend = AutoSIRGrad()
+    @test DI.gradient(B_read_loss, backend, w, DI.Constant(x)) == x
+    @test DI.gradient(B_trait_loss, backend, w, DI.Constant(x)) == x
+    # Returning an alias requires the full memory summary of the callee.
+    @test DI.gradient(B_alias_loss, backend, w, DI.Constant(x)) == x
+    @test_throws ArgumentError DI.gradient(B_store_loss, backend, w, DI.Constant(x))
 end
 
 @testset "Recursion: supported with a rule, clear error without" begin
