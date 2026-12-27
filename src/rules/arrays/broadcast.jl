@@ -50,13 +50,25 @@ end
 end
 
 # The cotangent of the argument `I`
-@inline @generated function _bc_arg_deriv(
+@inline @generated function _bc_arg_broadcast(
         f::F, ::Val{I}, dy, flat_args::A) where {F,I,A<:Tuple}
     mask = ntuple(==(I), fieldcount(A))
-    return :(_Cotangent{I}(_Cotangents{$mask}(f)).(dy, flat_args...))
+    return :(Base.Broadcast.broadcasted(
+        _Cotangent{I}(_Cotangents{$mask}(f)), dy, flat_args...))
 end
+@inline _bc_arg_deriv(f, i, dy, args) = Base.Broadcast.materialize(_bc_arg_broadcast(
+    f, i, dy, args))
 @inline function _bc_arg_add_inplace!(
         dx::AbstractArray, f::F, i::Val, dy, flat_args::Tuple) where {F}
+    # Keep the device broadcast separate: differentiating a fused update
+    # can otherwise pass a host closure to the kernel.
+    if dx isa Array
+        bc = _bc_arg_broadcast(f, i, dy, flat_args)
+        if axes(dx) == axes(bc)
+            dx .+= bc
+            return dx
+        end
+    end
     dval = _bc_arg_deriv(f, i, dy, flat_args)
     return dx isa PartialMatrix ? _accumulate_broadcast!(dx, dval) :
            unbroadcast_add!(dx, dval)

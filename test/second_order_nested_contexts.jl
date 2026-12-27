@@ -2,6 +2,35 @@
 module SecondOrderNestedContextsTests
 include("helpers/second_order.jl")
 
+function _broadcast_steps(x)
+    y = [0.0, 0.0]
+    v = [x[1] * cos(x[2]), x[1] * sin(x[2])]
+    for _ in 1:8
+        y .+= 0.01 .* v
+        v .*= 0.999
+        v[2] -= 0.0981
+    end
+    return y[1]
+end
+
+function _broadcast_alias(x)
+    y = copy(x)
+    y .+= y .* y
+    return sum(y)
+end
+
+@testset "In-place broadcasts in a differentiated reverse pass" begin
+    x = [10.0, 0.8]
+    r = AutoSIRGrad()
+    h = DI.SecondOrder(AutoSIRGradForward(), r)
+    k = 0.01 * sum(0.999^i for i in 0:7)
+    s, c = sincos(x[2])
+    @test DI.gradient(_broadcast_steps, r, x) ≈ k .* [c, -x[1] * s]
+    @test DI.hessian(_broadcast_steps, h, x) ≈ k .* [0.0 -s; -s -x[1]*c]
+    @test DI.gradient(_broadcast_alias, r, x) ≈ (1 .+ 2 .* x)
+    @test DI.hessian(_broadcast_alias, h, x) ≈ [2.0 0.0; 0.0 2.0]
+end
+
 @testset "Nested preparations with active contexts, caches, and batched Hessians" begin
     # 1) Captured ForwardADPrep with DI.Cache in both outer R and outer F
     x_pf = [1.0, 2.0, 3.0]

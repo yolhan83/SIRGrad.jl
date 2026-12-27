@@ -28,7 +28,6 @@ end
 @inline zero_rgrad(::Type{T}) where {T<:Integer} = nothing
 @inline zero_rgrad(::Type{Bool}) = nothing
 @inline zero_rgrad(::Type{Symbol}) = nothing
-@inline zero_rgrad(::Type{Tuple{}}) = ()
 @inline @generated function zero_rgrad(::Type{T}) where {T<:Tuple}
     N = fieldcount(T)
     # Same type as `cotangent_type`
@@ -73,8 +72,9 @@ end
     k = classify_type(T)
     if k == ACT_CONST || k == ACT_ACTIVE
         return :(nothing)
-    elseif k == ACT_DUPLICATED &&
-           (ismutabletype(T) || T <: AbstractArray || T <: Base.RefValue)
+    elseif k == ACT_DUPLICATED
+        # As in _mixed_fshadow_type, a duplicated subtree has its own shadow
+        # representation, including immutable wrappers around mutable fields.
         return :(make_shadow(x))
     elseif T <: Tuple
         N = fieldcount(T)
