@@ -306,6 +306,9 @@ end
 
 function _materialize_zero_val!(
         rev_b::SCIBuilder, block::Block, vt::TypeRef, ct::TypeRef)
+    # An unused result can be typed Any. Its zero_rgrad is always nothing,
+    # so keep that fact when a higher derivative selects the rule to call.
+    vt.type === Any && return nothing
     ct.type === Float64 && return 0.0
     ct.type === Float32 && return 0.0f0
     ct.type === Float16 && return Float16(0.0)

@@ -172,7 +172,7 @@ end
     if bc isa Base.Broadcast.Broadcasted
         flat_dargs = _flatten_bc_shadows(sh_bc, bc)
         need_save = rtape !== nothing
-        is_accum = (bc.f === Base.:+ && length(bc.args) == 2 && bc.args[1] === dest)
+        is_accum = _accumulates_into(bc, dest)
         if is_accum
             gpu_materialize_inplace_rev!(
                 ddest, flat_dargs, dest, rtape, bc, Val(need_save), Val(true))

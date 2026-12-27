@@ -153,6 +153,14 @@ Saves `copy(dest)` only when `NeedSave == true`.
     return (dest, saved)
 end
 
+# Elementwise differentiation wraps the scalar operation in _Derived.
+# Only bypass its partials for ordinary floating-point addition.
+@inline _is_accum_add(f) = f === (+)
+@inline _is_accum_add(::_Derived{T,typeof(+)}) where {T<:Tuple{Base.IEEEFloat,Base.IEEEFloat}} = true
+@inline function _accumulates_into(bc, dest)
+    return _is_accum_add(bc.f) && length(bc.args) == 2 && bc.args[1] === dest
+end
+
 """
     gpu_materialize_inplace_rev!(ddest, dargs, dest, saved_dest, bc, ::Val{NeedSave}, ::Val{IsAccum})
 
@@ -180,7 +188,7 @@ function gpu_materialize_inplace_rev!(
         return dargs
     end
     # Fast accumulation path: y .+= rhs, ONLY valid when rhs does not alias y!
-    if bc.f === Base.:+ && length(bc.args) == 2 && bc.args[1] === dest
+    if _accumulates_into(bc, dest)
         rhs = bc.args[2]
         if rhs isa Base.Broadcast.Broadcasted
             rhs_flat = _flatten(rhs)

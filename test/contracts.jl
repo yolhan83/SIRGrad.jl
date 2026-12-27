@@ -292,6 +292,35 @@ _struct_product(p) = (v = ones(2); _own_product!(_TwoParts(v, p[1])); 3v[1])
 _struct_view(p) = (v = zeros(2); _own_part!(_TwoParts(view(v, 1:2), p[1])); 3v[1])
 _tuple_arrays(p) = (v = zeros(2); _own_arrays!((v, p)); 3v[1])
 
+@testset "Duplicated subtrees of mixed reverse arguments" begin
+    backend = AutoSIRGrad()
+    loss(p, x) = sum(abs2, p.v.v .* (x .+ p.a))
+    deep_loss(p) = p.a * sum(abs2, p.v[1].v.v)
+    for T in (Float32, Float64)
+        x = T[1, 2, 3, 4]
+        p = _TwoParts(_TwoParts(ones(T, 4), identity), T(1e-5))
+        prep = DI.prepare_gradient(loss, backend, p, DI.Constant(x))
+        for scale in (one(T), T(2))
+            q = _TwoParts(_TwoParts(fill(scale, 4), identity), p.a)
+            g = DI.gradient(loss, prep, backend, q, DI.Constant(x))
+            @test g.v.v ≈ 2scale .* (x .+ q.a) .^ 2
+            @test g.a ≈ 2scale^2 * sum(x .+ q.a)
+        end
+        nested = _TwoParts((_TwoParts(p.v, 42), ()), T(3))
+        @test typeof(SIRGrad.zero_rgrad(typeof(nested))) ===
+              SIRGrad.cotangent_type(typeof(nested))
+        g = DI.gradient(deep_loss, backend, nested)
+        @test g.v[1].v.v == fill(T(6), 4)
+        @test g.v[2] === nothing
+        @test g.a == T(4)
+    end
+    a = [1.0, 2.0]
+    shared = _TwoParts(_TwoParts(a, a), 1.0)
+    sh = SIRGrad.extract_fshadow(shared)
+    @test sh.v.v === sh.v.a
+    @test sh.v.v !== a
+end
+
 @testset "Inactive tuple components in reverse mode" begin
     backend = AutoSIRGrad()
     named_loss(ps) = sum(abs2, ps.a)
