@@ -2,6 +2,76 @@
 module SilentLossGPUSymmetricTests
 include("helpers/silent.jl")
 
+@testset "Fresh products and in-place broadcasts" begin
+    b = AutoSIRGrad(; chainrules_fallback = false, enzyme_rules = false)
+    function layers(W, h)
+        for _ in 1:3
+            y = similar(h)
+            mul!(y, W, h)
+            y .= max.(y, 0.0f0)
+            h = y
+        end
+        return sum(abs2, h)
+    end
+    function reference(W, h)
+        for _ in 1:3
+            h = max.(W * h, 0.0f0)
+        end
+        return sum(abs2, h)
+    end
+    W = JLArray(Float32[1 -0.5; 0.25 1])
+    h = DI.Constant(JLArray(Float32[2 -1; 0.5 3]))
+    p = DI.prepare_gradient(layers, b, W, h)
+    # The activation still needs the old primal. The initial mul! does not.
+    slots = p.adprep.plan.tape_layout.slots
+    @test count(s -> s.kind === :single_use_tape && s.eltype.type === typeof(W), slots) == 1
+    for A in (W, -W, W)
+        @test Array(DI.gradient(layers, p, b, A, h)) ≈
+              Array(DI.gradient(reference, b, A, h))
+    end
+
+    # A previous use of the same buffer must still see the earlier values.
+    function reuse(W, h)
+        y = similar(h)
+        mul!(y, W, h)
+        a = sum(abs2, y)
+        mul!(y, W, W)
+        return a + sum(abs2, y)
+    end
+    expected(A, x) = sum(abs2, A * x) + sum(abs2, A * A)
+    @test Array(DI.gradient(reuse, b, W, h)) ≈ Array(DI.gradient(expected, b, W, h))
+end
+
+@testset "The broadcast destination is also an input" begin
+    for A in (Array, JLArray)
+        x = A(Float32[1, 2, 3])
+        y = A(Float32[5, 6, 7])
+        dx = A(Float32[1, 1, 1])
+        dy = A(Float32[2, 3, 4])
+        bc = Base.Broadcast.broadcasted(*, x, y)
+        # dx uses the original seed before the update of dy.
+        result = SIRGrad._replace_seed!(dy, y, (dx, dy), bc, Val(1))
+        @test result === (dx, dy)
+        @test Array(dx) == Float32[11, 19, 29]
+        @test Array(dy) == Float32[2, 6, 12]
+
+        twice = Base.Broadcast.broadcasted(*, y, y)
+        @test SIRGrad._replace_seed!(dy, y, (dy, dy), twice, Val(1)) === nothing
+        SIRGrad.gpu_materialize_inplace_rev!(
+            dy, (dy, dy), y, nothing, twice, Val(false), Val(false))
+        @test Array(dy) == Float32[20, 72, 168]
+    end
+    x = Float32[1, 2, 3]
+    dx = Float32[2, 3, 4]
+    rev = view(x, 3:-1:1)
+    drev = view(dx, 3:-1:1)
+    bc = Base.Broadcast.broadcasted(*, x, rev)
+    @test SIRGrad._replace_seed!(dx, x, (dx, drev), bc, Val(1)) === nothing
+    SIRGrad.gpu_materialize_inplace_rev!(
+        dx, (dx, drev), x, nothing, bc, Val(false), Val(false))
+    @test dx == Float32[18, 12, 6]
+end
+
 # A lazy broadcast that holds an active number, made elsewhere than where it is used
 @noinline lazy_product(x) = Base.Broadcast.broadcasted(*, x[1], x)
 @noinline of_lazy(bc) = Base.Broadcast.materialize(bc)

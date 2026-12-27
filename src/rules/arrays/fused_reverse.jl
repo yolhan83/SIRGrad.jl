@@ -222,6 +222,20 @@ function gpu_materialize_inplace_rev!(
         ddest, dargs, dest, nothing, bc, Val(false), Val(false))
 end
 
+# Consume the original seed for every other input before replacing it in place.
+# A second alias (including a view) needs the general copy-and-accumulate path.
+@inline function _replace_seed!(ddest, dest, dargs, bc, ::Val{I}) where {I}
+    I > length(dargs) && return nothing
+    dargs[I] === ddest || return _replace_seed!(ddest, dest, dargs, bc, Val(I + 1))
+    others = Base.setindex(dargs, nothing, I)
+    _any_alias(others, ddest) && return nothing
+    flat = _flatten_derived(bc)
+    flat.args[I] === dest && axes(dest) == axes(ddest) || return nothing
+    grads = _bc_rev_steps(others, ddest, flat.f, flat.args)
+    Base.Broadcast.materialize!(ddest, _bc_arg_broadcast(flat.f, Val(I), ddest, flat.args))
+    return Base.setindex(grads, ddest, I)
+end
+
 function gpu_materialize_inplace_rev!(
         ddest,
         dargs::Tuple,
@@ -239,6 +253,10 @@ function gpu_materialize_inplace_rev!(
         return dargs
     end
     aliased = _any_alias(dargs, ddest)
+    if aliased && ddest isa Union{Array{<:AbstractFloat},AbstractGPUArray{<:AbstractFloat}}
+        replaced = _replace_seed!(ddest, dest, dargs, bc, Val(1))
+        replaced === nothing || return replaced
+    end
     dy_prop = aliased ? copy(_natural(ddest)) : _natural(ddest)
     if aliased
         fill!(ddest, zero(eltype(ddest)))
