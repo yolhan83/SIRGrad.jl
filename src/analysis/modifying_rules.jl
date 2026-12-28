@@ -109,13 +109,20 @@ end
 # A rule creates a separate shadow for its result. If it returns an argument
 # (possibly inside a field), a later write through either name breaks that model.
 # Record the shared sites at the call's position, including local allocations.
-function _watch_rule_storage!(sites::Vector{_MemoryAccess}, s::_MemoryFlow,
-        call::CallParts, T::TypeRef)
+function _watch_rule_storage!(watch::_RuleWatch, s::_MemoryFlow,
+        call::CallParts, T::TypeRef, out::_Value)
+    s.recording[] || watch.nested || return nothing
     args = _called_values(call.fn, call.callee, call.args)
     types = _map_types(a -> _operand_type(s, a).type, args)
-    sub = _memory_summary(TypeRef(_tuple_type(types)), s.config, s.world)
+    sub = _memory_summary(TypeRef(_tuple_type(types)), s.config, s.world,
+        false, true, !watch.direct)
+    if !watch.direct
+        isempty(sub.rules) && return nothing
+        s.recording[] && append!(watch.rules, sub.rules)
+    end
     function mark(x::_Site)
-        push!(sites,
+        s.recording[] || return
+        push!(watch.sites,
             _MemoryAccess(false, s.current[], x, BitSet(), Set{_Site}(),
                 s.order[], copy(s.loops), copy(s.arms), false, false))
     end
@@ -123,11 +130,29 @@ function _watch_rule_storage!(sites::Vector{_MemoryAccess}, s::_MemoryFlow,
         x.kind == _SITE_ARG && x.id <= length(args) || return
         a = args[Int(x.id)]
         _is_memory_arg(_operand_type(s, a)) || return
-        for y in _reach(s, _value(s, a))
-            mark(_field_site!(s, y, _field_bits(x.path)))
+        source = _value(s, a)
+        fields = _field_bits(x.path)
+        storage = source.sites
+        for shift in (0, 16, 32)
+            field = (fields >> shift) & 0xffff
+            field == 0 && break
+            storage = _fields(s, storage, field)
         end
-        # Direct array results already have a runtime mightalias check.
-        T.type <: AbstractArray || mark(_Site(_SITE_LOCAL, UInt(s.current[]), path))
+        for y in _reach(s, storage)
+            mark(y)
+        end
+        # The runtime check only compares arrays passed directly.
+        watch.direct && !watch.nested && T.type <: AbstractArray &&
+            _operand_type(s, a).type <: AbstractArray && return
+        result = _Site(_SITE_LOCAL, UInt(s.current[]), path)
+        mark(result)
+        # Keep the shared sites visible to subsequent rules and callers.
+        watch.nested || return
+        if path == 0
+            union!(out.sites, storage)
+        else
+            _store!(s, result, BitSet(), storage)
+        end
     end
     for x in sub.returned
         shared(x, UInt(0))
@@ -160,31 +185,35 @@ end
 function _without_unsafe_rules(sci::StructuredIRCode, arg_types::TypeList,
         index::_AnalysisIndex, activities::Vector{ActivityKind},
         config::SIRGradConfig, world::UInt)::SIRGradConfig
-    watch = Dict{Int,Vector{_MemoryAccess}}()
-    config = _without_unsafe_rules(
-        sci.entry, sci.entry, arg_types, index.types, activities, config, world, watch)
-    isempty(watch) && return config
+    # Dropping one rule exposes the aliases in its body to subsequent calls.
+    # Repeat only when the set of ignored signatures grows.
     active = BitSet(i for i in eachindex(activities) if activities[i] != ACT_CONST)
-    flow = _memory_flow(sci.entry, index, arg_types, config, world, true, active; watch)
-    for (id, sites) in watch
-        _written_after_rule(flow, sites, index.types, activities, config.aliased) ||
-            continue
-        inst = IRStructurizer.def(index.defs, SSAValue(id))::Instruction
-        (; fn, args) = _extract_call(_statement(inst))
-        types = _map_types(a -> _orig_type(a, arg_types, index.types).type, args)
-        config = _without_rule(fn, TypeRef(_tuple_type(types)), config)
+    while true
+        watch = Dict{Int,_RuleWatch}()
+        previous = config.ignored_rules
+        config = _without_unsafe_rules(
+            sci.entry, sci.entry, arg_types, index.types, activities, config, world, watch)
+        isempty(watch) && return config
+        flow = _memory_flow(sci.entry, index, arg_types, config, world, true, active; watch)
+        for w in values(watch)
+            _written_after_rule(flow, w.sites, index.types, activities, config.aliased) ||
+                continue
+            for (fn, types) in w.rules
+                config = _without_rule(fn, types, config)
+            end
+        end
+        previous.type === config.ignored_rules.type && return config
     end
-    return config
 end
 function _without_unsafe_rules(block::Block, entry::Block, arg_types::TypeList,
         ssa_types::TypeMap, activities::Vector{ActivityKind},
-        config::SIRGradConfig, world::UInt, watch::Dict{Int,Vector{_MemoryAccess}})::SIRGradConfig
+        config::SIRGradConfig, world::UInt, watch::Dict{Int,_RuleWatch}, nested::Bool = false)::SIRGradConfig
     for (at, inst) in enumerate(instructions(block))
         stmt = _statement(inst)
         if stmt isa ControlFlowOp
             for b in _child_blocks(stmt)
                 config = _without_unsafe_rules(
-                    b, entry, arg_types, ssa_types, activities, config, world, watch)
+                    b, entry, arg_types, ssa_types, activities, config, world, watch, nested)
             end
             continue
         end
@@ -194,7 +223,12 @@ function _without_unsafe_rules(block::Block, entry::Block, arg_types::TypeList,
         types = _map_types(a -> _orig_type(a, arg_types, ssa_types).type, args)
         (all(T -> T.type isa Type, types) && any(_is_memory_arg, types)) || continue
         argtypes = TypeRef(_tuple_type(types))
-        resolve_call_rule(fn, argtypes, config) === :chainrule || continue
+        rule = resolve_call_rule(fn, argtypes, config)
+        if rule === :recurse && _is_memory_arg(_result_type(inst)) &&
+           !_is_alias_call(fn, args) && !_is_alloc_fn(fn) && !_has_known_targets(fn)
+            watch[inst.ssa_idx] = _RuleWatch(false, nested, _RuleTarget[], _MemoryAccess[])
+        end
+        rule === :chainrule || continue
         is_safe = true
         modified = _modified_by_rule(fn, argtypes, config, world)
         for k in modified
@@ -219,7 +253,8 @@ function _without_unsafe_rules(block::Block, entry::Block, arg_types::TypeList,
                 end
                 exclusive && continue
             end
-            watch[inst.ssa_idx] = _MemoryAccess[]
+            watch[inst.ssa_idx] = _RuleWatch(
+                true, nested, _RuleTarget[(fn, argtypes)], _MemoryAccess[])
         end
     end
     return config

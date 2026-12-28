@@ -594,6 +594,85 @@ end
     end
 end
 
+# The same storage may pass through several rule boundaries before the write.
+@noinline _wrapped(x) = MixedConstructor(x, 2.0, Val(true))
+@noinline _relay(x) = _wrapped(x)
+@noinline _unpacked(x) = _wrapped(x).u
+_rewrap(b) = MixedConstructor{Float64}(b.u, b.scale)
+_extract(b) = b.u
+
+function ChainRulesCore.rrule(::typeof(_rewrap), b::MixedConstructor)
+    function pb(d)
+        constructor_pullbacks[] += 1
+        return (NoTangent(), unthunk(d))
+    end
+    return _rewrap(b), pb
+end
+function ChainRulesCore.rrule(::typeof(_extract), b::MixedConstructor)
+    function pb(d)
+        constructor_pullbacks[] += 1
+        return (NoTangent(), Tangent{typeof(b)}(; u = unthunk(d)))
+    end
+    return _extract(b), pb
+end
+
+@noinline _relay_rules(x) = _rewrap(MixedConstructor(x, 2.0, Val(true)))
+@testset "Shared storage across calls and successive rules" begin
+    paths = (_unpacked, x -> _relay(x).u, x -> _relay_rules(x).u,
+        x -> _rewrap(MixedConstructor(x, 2.0, Val(true))).u,
+        x -> _extract(MixedConstructor{Float64}(x, 2.0)),
+        x -> _extract(MixedConstructor(x, 2.0, Val(true))))
+    for path in paths
+        constructor_pullbacks[] = 0
+        @test DI.gradient(x -> sum(path(x)), _AUDIT_R, [1.0, 3.0]) == [1.0, 1.0]
+        @test constructor_pullbacks[] > 0
+        for through_result in (false, true)
+            function loss(x)
+                u = copy(x)
+                y = path(u)
+                dest = through_result ? y : u
+                dest[1] = 2 * x[2]
+                return sum(y) + 3 * sum(u)
+            end
+            @test DI.gradient(loss, _AUDIT_R, [1.0, 3.0]) == [0.0, 12.0]
+        end
+    end
+end
+
+# A pullback may give back the same mixed cotangent it received, or
+# represent the same fields in the primal type.
+_copy_fields(b) = MixedConstructor{Float64}(copy(b.u), b.scale)
+function ChainRulesCore.rrule(::typeof(_copy_fields), b::MixedConstructor)
+    function pb(d)
+        constructor_pullbacks[] += 1
+        t = unthunk(d)
+        return (NoTangent(), MixedConstructor{Float64}(t.u, t.scale))
+    end
+    return _copy_fields(b), pb
+end
+@testset "Mixed pullbacks preserve both parts of the cotangent" begin
+    for f in (_rewrap, _copy_fields)
+        function mixed_loss(x)
+            b = f(MixedConstructor(x, x[1], Val(true)))
+            return sum(b.u) * b.scale
+        end
+        constructor_pullbacks[] = 0
+        @test DI.gradient(mixed_loss, _AUDIT_R, [2.0, 3.0]) == [7.0, 2.0]
+        @test constructor_pullbacks[] == 2
+    end
+end
+
+@testset "Two rules using the same input" begin
+    function siblings(x)
+        u = copy(x)
+        b = _rewrap(MixedConstructor(u, 2.0, Val(true)))
+        a = MixedConstructor(u, 2.0, Val(true))
+        a.u[1] = x[2]
+        return sum(abs2, b.u) + sum(abs2, u)
+    end
+    @test DI.gradient(siblings, _AUDIT_R, [1.0, 3.0]) == [0.0, 24.0]
+end
+
 struct _SharedFields
     data::Vector{Float64}
     index::Base.RefValue{Int}

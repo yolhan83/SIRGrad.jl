@@ -313,6 +313,14 @@ end
     return _apply_mixed_struct_tangent!(shadow, x, ChainRulesCore.backing(tang))
 end
 @inline function chainrule_apply_tangent!(::Val{ACT_MIXED}, shadow, tang, x)
+    if typeof(tang) === typeof(x)
+        parts = mixed_cotangent(x, tang)
+        accumulate_natural!(shadow isa Mixed ? shadow.fshadow : shadow, parts.fshadow)
+        return parts.rgrad
+    elseif tang isa NamedTuple
+        return _apply_mixed_struct_tangent!(
+            shadow isa Mixed ? shadow.fshadow : shadow, x, tang)
+    end
     return _active_tangent_to_value(x, tang)
 end
 

@@ -82,7 +82,16 @@ struct _MemoryAccess
     elem::Bool
 end
 
+const _RuleTarget = Tuple{FuncRef,TypeRef}
+struct _RuleWatch
+    direct::Bool
+    nested::Bool
+    rules::Vector{_RuleTarget}
+    sites::Vector{_MemoryAccess}
+end
+
 struct _MemorySummary
+    rules::Vector{_RuleTarget}
     accesses::Vector{_MemoryAccess}
     objects::Dict{UInt,Constant}     # objects of the global sites
     returned::Set{_Site}             # objects that the result may be
@@ -108,7 +117,7 @@ end
 _Value() = _Value(BitSet(), Set{_Site}())
 
 struct _MemoryFlow
-    watch::Union{Nothing,Dict{Int,Vector{_MemoryAccess}}}
+    watch::Union{Nothing,Dict{Int,_RuleWatch}}
     index::_AnalysisIndex
     arg_types::TypeList
     config::SIRGradConfig
@@ -908,8 +917,8 @@ function _memory_block!(s::_MemoryFlow, block::Block)
             g = _global_of(v)
             g !== nothing && !isconst(g.mod, g.name) && _read_binding!(s, out, T)
         end
-        if s.recording[] && s.watch !== nothing && haskey(s.watch, id)
-            _watch_rule_storage!(s.watch[id], s, _extract_call(stmt), T)
+        if s.watch !== nothing && haskey(s.watch, id)
+            _watch_rule_storage!(s.watch[id], s, _extract_call(stmt), T, out)
         end
         _join_result!(s, _FlowKey(_ssa_key(id), 0), out, T)
     end
@@ -944,7 +953,7 @@ end
 function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
         config::SIRGradConfig, world::UInt, deep::Bool, active::BitSet = BitSet(),
         any_memory::Bool = false, suppose::Bool = true;
-        watch::Union{Nothing,Dict{Int,Vector{_MemoryAccess}}} = nothing)::_MemorySummary
+        watch::Union{Nothing,Dict{Int,_RuleWatch}} = nothing)::_MemorySummary
     s = _MemoryFlow(
         watch, index, arg_types, config, world, active, deep,
         suppose, any_memory, Dict{_FlowKey,_Value}(),
@@ -997,8 +1006,16 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
             end
         end
     end
+    rules = _RuleTarget[]
+    if watch !== nothing
+        for (id, w) in watch
+            any(x -> x.kind == _SITE_LOCAL && x.id == id, kept) || continue
+            isempty(w.sites) || append!(rules, w.rules)
+        end
+        unique!(rules)
+    end
     return _MemorySummary(
-        s.accesses, s.objects, returned, fields, result, kept, _held_objects(s), s.known[])
+        rules, s.accesses, s.objects, returned, fields, result, kept, _held_objects(s), s.known[])
 end
 # Forward mode does not differentiate the code of such a function, so it makes no copy of what this code stores: a rule
 # looks at the derivatives that it writes into constant memory
@@ -1036,7 +1053,7 @@ function _unknown_summary(types::TypeList, any_memory::Bool, suppose::Bool)
                                  false, true)
                              for x in sites for write in (true, false)
                              if suppose || !write]
-    return _MemorySummary(accesses, Dict{UInt,Constant}(), sites,
+    return _MemorySummary(_RuleTarget[], accesses, Dict{UInt,Constant}(), sites,
         Dict{UInt,Set{_Site}}(), every, Set{_Site}(), Set{_Site}(), false)
 end
 
@@ -1082,8 +1099,8 @@ function _for_callers!(summary::_MemorySummary)::_MemorySummary
 end
 
 function _memory_summary(tt::TypeRef, config::SIRGradConfig, world::UInt,
-        any_memory::Bool = false, suppose::Bool = true)::_MemorySummary
-    key = _Key((tt.type, world, config, any_memory, suppose))
+        any_memory::Bool = false, suppose::Bool = true, follow::Bool = false)::_MemorySummary
+    key = _Key((tt.type, world, config, any_memory, suppose, follow))
     cached = lock(() -> get(_MEMORY_SUMMARIES, key, nothing), _PLAN_CACHE_LOCK)
     cached === nothing || return cached
     types = _params_from(tt.type, 1)
@@ -1106,9 +1123,20 @@ function _memory_summary(tt::TypeRef, config::SIRGradConfig, world::UInt,
         _, sci, _ = capture_structured_ir_by_type(tt.type, config; world)
         arg_types = _map_types(widen_type, sci.argtypes)
         rewrite_calls!(sci, arg_types, config)
-        _for_callers!(_memory_flow(
-            sci.entry, _analysis_index(sci), arg_types, config,
-            world, true, BitSet(), any_memory, suppose))
+        index = _analysis_index(sci)
+        flow = if follow
+            watch = Dict{Int,_RuleWatch}()
+            _without_unsafe_rules(sci.entry, sci.entry, arg_types, index.types,
+                ActivityKind[], config, world, watch, true)
+            nested = _memory_flow(sci.entry, index, arg_types, config,
+                world, true, BitSet(), any_memory, suppose; watch)
+            filter!(a -> a.site.kind != _SITE_LOCAL, nested.accesses)
+            nested
+        else
+            _memory_flow(sci.entry, index, arg_types, config,
+                world, true, BitSet(), any_memory, suppose)
+        end
+        _for_callers!(flow)
     catch
         _rethrow_interrupt()
         _unknown_summary(types, any_memory, suppose)
