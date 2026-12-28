@@ -629,13 +629,25 @@ function _argument_tuples!(s::_RevStmt, args::Vector{Operand})::Tuple{SSAValue,S
     return tuple!(_resolve_all(s, args)), tuple!(_shadows_of(s, args))
 end
 
+# A rule can return a primal-shaped value even when the internal cotangent
+# drops inactive fields. Convert before asserting the result type.
+function _accum_rule_part!(s::_RevStmt, a::Operand, ds::Operand, k::Int)
+    C = _cotangent_type(s, a)
+    convert_it = _has_inactive_parts(_orig_type(s, a))
+    g = emit_getfield!(s, ds, k, convert_it ? TypeRef(Any) : C)
+    convert_it &&
+        (g = emit!(s, Expr(:call, GlobalRef(SIRGrad, :_to_cotangent), C.type, g), C))
+    accum_adj!(s, a, Operand(g))
+    return nothing
+end
+
 function _reverse_chainrule!(s::_RevStmt, args::Vector{Operand}, tape, d::Operand)
     acts = Operand(Val(Tuple(_orig_activity(s, a) for a in args)))
     xs, dxs = _argument_tuples!(s, args)
     grads = emit!(
         s, Expr(:call, chainrule_rev, tape, _raw(d), _raw(acts), xs, dxs), TypeRef(Tuple))
     for (k, a) in enumerate(args)
-        _has_cotangent(s, a) && _accum_part!(s, a, Operand(grads), k)
+        _has_cotangent(s, a) && _accum_rule_part!(s, a, Operand(grads), k)
     end
     return nothing
 end
@@ -658,14 +670,7 @@ function _reverse_enzyme!(s::_RevStmt, call::CallParts, tape, d::Operand)
         TypeRef(Tuple)))
     for (k, a) in enumerate(args)
         if _is_active(s, a)
-            C = _cotangent_type(s, a)
-            # The rule gives a value of the type of the argument
-            convert_it = _has_inactive_parts(_orig_type(s, a))
-            g = emit_getfield!(s, res, k, convert_it ? TypeRef(Any) : C)
-            convert_it &&
-                (g = emit!(
-                    s, Expr(:call, GlobalRef(SIRGrad, :_to_cotangent), C.type, g), C))
-            accum_adj!(s, a, Operand(g))
+            _accum_rule_part!(s, a, res, k)
         elseif _raw(given[k].ref) !== nothing
             ret = emit_getfield!(s, res, k, TypeRef(Any))
             g = emit!(s,

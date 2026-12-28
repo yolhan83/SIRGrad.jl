@@ -392,10 +392,15 @@ function should_block_inlining(interp::SIRGradInterpreter, mi::MethodInstance)::
     _is_array_operation(f, args, types, forward) && return true
     _is_spectral_call(f, types) && return true
     (_is_sort_algorithm(f, types) || _random_fill_target(f, types) != 0) && return true
+    # Unwrapping a constructor signature such as Type{Vector{T}} where T
+    # can expose free parameters even in an otherwise closed argument tuple.
+    if G !== f && (Base.has_free_typevars(F.type) || Base.has_free_typevars(T.type))
+        G = f
+    end
     if forward
         f.f === Core.kwcall && length(args) == 3 && args[2].type === typeof(sort) &&
             _is_sort_call(f, args) && return true
-        if G !== f && !interp.config.reverse_rules && !Base.has_free_typevars(T.type)
+        if G !== f && !interp.config.reverse_rules
             tt = TypeRef(_tuple_type(args))
             !ignores_rules(G, tt) && has_frule(G, tt, interp.config) && return true
         end
@@ -496,9 +501,6 @@ function _has_reverse_rule(
     config.enzyme_rules && has_enzyme_rule(f, tt) && return true
     # A constructor is called on T, not on Type{T}.
     if target !== f
-        # Unwrapping a partially specialized method (e.g. Vector{T}(undef, n))
-        # can expose free parameters that cannot be passed to return type inference.
-        Base.has_free_typevars(_unwrap_type(TypeRef(mi.specTypes)).type) && return false
         return !ignores_rules(target, tt) && has_chainrule(target, tt, config)
     end
     is_imported_chainrule(f, tt) && return true

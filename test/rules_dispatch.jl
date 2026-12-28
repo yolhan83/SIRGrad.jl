@@ -533,6 +533,23 @@ end
     end
 end
 
+struct _RuleProperties
+    flag::Bool
+    weight::Float64
+end
+_rule_weight(p::_RuleProperties) = p.weight
+function ChainRulesCore.rrule(::typeof(_rule_weight), p::_RuleProperties)
+    return _rule_weight(p), dy -> (NoTangent(), _RuleProperties(false, dy))
+end
+
+@testset "Primal-shaped rule result with inactive fields" begin
+    loss(x) = _rule_weight(_RuleProperties(true, x[1])) * x[2]
+    @test DI.gradient(loss, _AUDIT_R, [2.0, 3.0]) == [3.0, 2.0]
+    C = @NamedTuple{cache::@NamedTuple{data::Nothing}, weight::Float64}
+    @test SIRGrad._to_cotangent(C, (nothing, 2.0)) ===
+          (cache = (data = nothing,), weight = 2.0)
+end
+
 const _cache_calls = Ref(0)
 struct _CachedInput{C}
     u::Vector{Float64}
