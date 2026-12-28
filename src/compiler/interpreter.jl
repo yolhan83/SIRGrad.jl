@@ -396,9 +396,9 @@ function should_block_inlining(interp::SIRGradInterpreter, mi::MethodInstance)::
         f.f === Core.kwcall && length(args) == 3 && args[2].type === typeof(sort) &&
             _is_sort_call(f, args) && return true
         _should_block_inlining_forward(interp, mi, f, args) && return true
-        return interp.config.reverse_rules && _has_reverse_rule(interp, mi, f, args)
+        return interp.config.reverse_rules && _has_reverse_rule(interp, mi, G, args)
     end
-    return _is_rewritten_operation(f, args, types) || _has_reverse_rule(interp, mi, f, args)
+    return _is_rewritten_operation(f, args, types) || _has_reverse_rule(interp, mi, G, args)
 end
 
 # CRITICAL: Block array getindex/setindex! to keep ForOp clean (no boundscheck CFG pollution)

@@ -726,6 +726,8 @@ function _augment_chainrule!(s::_FwdStmt, call::CallParts, types::TypeRef)
         sh = Operand(emit!(s, Expr(:call, make_shadow, val), T))
         _set_shadow!(s, sh)
         _record_shadow!(s, sh, T, :shadow_alloc)
+    elseif s.act == ACT_MIXED
+        _new_result_shadow!(s, val)
     end
     return nothing
 end

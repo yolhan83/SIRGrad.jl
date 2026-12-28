@@ -493,4 +493,44 @@ end
     end
 end
 
+struct MixedConstructor{T}
+    u::Vector{T}
+    scale::T
+end
+
+@inline MixedConstructor(u::Vector{T}, scale::T, ::Val{true}) where {T} =
+    MixedConstructor{T}(u, scale)
+@noinline MixedConstructor(u::Vector{T}, scale::T, ::Val{false}) where {T} =
+    MixedConstructor{T}(u, scale)
+
+struct ConstructorWrapper{T}
+    inner::MixedConstructor{T}
+end
+
+const constructor_pullbacks = Ref(0)
+function ChainRulesCore.rrule(
+        ::Type{MixedConstructor}, u::Vector{T}, scale::T, flag::Val) where {T}
+    function pb(dy)
+        constructor_pullbacks[] += 1
+        d = ChainRulesCore.unthunk(dy)
+        return (NoTangent(), d.u, d.scale, NoTangent())
+    end
+    return MixedConstructor(u, scale, flag), pb
+end
+
+function constructor_loss(u, flag)
+    o = ConstructorWrapper(MixedConstructor(u, 2.0, flag))
+    return sum(o.inner.u) * o.inner.scale
+end
+
+@testset "Constructor rrules with mixed results survive inlining" begin
+    backend = AutoSIRGrad(chainrules_warn = false, enzyme_rules = false)
+    for flag in (Val(true), Val(false))
+        constructor_pullbacks[] = 0
+        g = DI.gradient(constructor_loss, backend, ones(5), DI.Constant(flag))
+        @test g == fill(2.0, 5)
+        @test constructor_pullbacks[] == 1
+    end
+end
+
 end # module
