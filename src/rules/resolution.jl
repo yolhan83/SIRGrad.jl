@@ -85,8 +85,9 @@ function resolve_call_rule(
     _kw_enzyme_rule(f, argtypes, config, false) === :enzyme && return :enzyme
     ignored = ignores_rules(f, argtypes)
     # A rule that this call cannot take, because its function modifies an argument used elsewhere
-    chainrules = config.ignored_rules.type === Union{} ||
-                 !(_call_signature(f, argtypes).type <: config.ignored_rules.type)
+    chainrules = !_structural_constructor(f) &&
+                 (config.ignored_rules.type === Union{} ||
+                  !(_call_signature(f, argtypes).type <: config.ignored_rules.type))
     if _is_immutable_array_call(f, argtypes) ||
        _is_struct_number_call(f, argtypes, TypeRef(config.numbers.type))
         ignored && return :recurse

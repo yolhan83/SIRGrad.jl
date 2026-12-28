@@ -402,8 +402,8 @@ function _emit_diagnostic(w::_RuleWarning)
 end
 function _emit_ignored_rule_warning(f, argtypes, forward::Bool)
     sig, rule = _warning_signature(f, argtypes), forward ? "frule" : "rrule"
-    @warn "SIRGrad does not use the `$(rule)` of `$(sig)`: this function modifies an argument that the code uses "*
-          "elsewhere, which a rule of ChainRules cannot describe. SIRGrad tries to differentiate the code of the function "*
+    @warn "SIRGrad does not use the `$(rule)` of `$(sig)`: an argument shares memory that the code modifies "*
+          "and the rule cannot track. SIRGrad tries to differentiate the code of the function "*
           "instead. If that fails, give a copy to the function, or write a rule of `EnzymeRules`. To remove this "*
           "warning: `SIRGrad.@ignore_rules $(sig)`, or `chainrules_warn = false` in the backend." maxlog=1 _id=hash((
         f, argtypes, forward, :modifies))

@@ -508,9 +508,20 @@ function _reverse_general!(s::_RevStmt, call::CallParts)
         slot, T = ctx.rule_tape_slots[s.idx]
         tape = slot == 0 ? nothing : emit_pop!(s, slot, T)
         if kind === :chainrule
+            if s.act == ACT_MIXED
+                sh = get_shadow(s, _result(s))
+                R = TypeRef(widen_type(s.typ.type))
+                dy = _raw(s.dy) === nothing ?
+                     Operand(_materialize_zero_val!(s.b, s.block, R,
+                    TypeRef(cotangent_type(R.type)))) : s.dy
+                d = Operand(emit!(s,
+                    Expr(:call, reconstruct_mixed_tangent, _raw(sh), _raw(dy), R.type),
+                    TypeRef(Any)))
+            end
             _raw(d) === nothing || _reverse_chainrule!(s, args, tape, d)
             _has_overwritten(s) &&
-                _restore_rule_arrays!(ctx, s.b, s.block, s.am, s.idx, args)
+                emit!(s, Expr(:call, _restore_memory!, _pop_overwritten!(s)),
+                    TypeRef(Nothing))
         elseif kind === :enzyme
             _reverse_enzyme!(s, call, tape, d)
         elseif kind === :rule
@@ -618,13 +629,25 @@ function _argument_tuples!(s::_RevStmt, args::Vector{Operand})::Tuple{SSAValue,S
     return tuple!(_resolve_all(s, args)), tuple!(_shadows_of(s, args))
 end
 
+# A rule can return a primal-shaped value even when the internal cotangent
+# drops inactive fields. Convert before asserting the result type.
+function _accum_rule_part!(s::_RevStmt, a::Operand, ds::Operand, k::Int)
+    C = _cotangent_type(s, a)
+    convert_it = _has_inactive_parts(_orig_type(s, a))
+    g = emit_getfield!(s, ds, k, convert_it ? TypeRef(Any) : C)
+    convert_it &&
+        (g = emit!(s, Expr(:call, GlobalRef(SIRGrad, :_to_cotangent), C.type, g), C))
+    accum_adj!(s, a, Operand(g))
+    return nothing
+end
+
 function _reverse_chainrule!(s::_RevStmt, args::Vector{Operand}, tape, d::Operand)
     acts = Operand(Val(Tuple(_orig_activity(s, a) for a in args)))
     xs, dxs = _argument_tuples!(s, args)
     grads = emit!(
         s, Expr(:call, chainrule_rev, tape, _raw(d), _raw(acts), xs, dxs), TypeRef(Tuple))
     for (k, a) in enumerate(args)
-        _has_cotangent(s, a) && _accum_part!(s, a, Operand(grads), k)
+        _has_cotangent(s, a) && _accum_rule_part!(s, a, Operand(grads), k)
     end
     return nothing
 end
@@ -647,14 +670,7 @@ function _reverse_enzyme!(s::_RevStmt, call::CallParts, tape, d::Operand)
         TypeRef(Tuple)))
     for (k, a) in enumerate(args)
         if _is_active(s, a)
-            C = _cotangent_type(s, a)
-            # The rule gives a value of the type of the argument
-            convert_it = _has_inactive_parts(_orig_type(s, a))
-            g = emit_getfield!(s, res, k, convert_it ? TypeRef(Any) : C)
-            convert_it &&
-                (g = emit!(
-                    s, Expr(:call, GlobalRef(SIRGrad, :_to_cotangent), C.type, g), C))
-            accum_adj!(s, a, Operand(g))
+            _accum_rule_part!(s, a, res, k)
         elseif _raw(given[k].ref) !== nothing
             ret = emit_getfield!(s, res, k, TypeRef(Any))
             g = emit!(s,

@@ -375,6 +375,27 @@ end
     @test rule.source === :EnzymeRules && rule.used
 end
 
+const _audit_copy_calls = Ref(0)
+function _audit_bulk_copy(x)
+    y = similar(x)
+    return unsafe_copyto!(y, 1, x, 1, length(x))
+end
+function ChainRulesCore.rrule(::typeof(_audit_bulk_copy), x::Vector{Float64})
+    _audit_copy_calls[] += 1
+    return _audit_bulk_copy(x), dy -> (NoTangent(), unthunk(dy))
+end
+
+@testset "Bulk copies retain values without sharing numeric storage" begin
+    function write_after_copy(x)
+        y = _audit_bulk_copy(x)
+        x[1] = x[2]
+        return sum(y) + x[1]
+    end
+    _audit_copy_calls[] = 0
+    @test DI.gradient(write_after_copy, _AUDIT_R, [1.0, 2.0]) == [1.0, 2.0]
+    @test _audit_copy_calls[] == 1
+end
+
 # The result of an `rrule` that shares the memory of an argument, and in which the code writes later: the rule does not
 # see the write. An explicit error, which names `@ignore_rules`; with it, the code of the function is differentiated.
 _audit_first2(x) = view(x, 1:2)
@@ -393,6 +414,13 @@ _audit_view_write(x) = (w = copy(x); _audit_first2(w)[1] = x[3] * 3; sum(w .^ 2)
     x = [0.7, 1.3, -0.4]
     # Read only: the rule applies
     @test DI.gradient(x -> sum(_audit_first2(x) .^ 2), _AUDIT_R, x) ≈ [1.4, 2.6, 0.0]
+    # The same view, but the write is through the original array.
+    function write_source(x)
+        v = _audit_first2(x)
+        x[1] = x[3]
+        return sum(v)
+    end
+    @test DI.gradient(write_source, _AUDIT_R, copy(x)) == [0.0, 1.0, 1.0]
     # A new array, in which the code writes: the rule applies
     @test DI.gradient(
         x -> (y = _audit_fresh2(x); y[1] = x[3]; sum(y .^ 2)), _AUDIT_R, x) ≈
@@ -490,6 +518,286 @@ end
         x -> sum(sum(reshape(x, 3, 4) .^ 2; dims = 1, init = 0.0))]
     for f in fs, b in (AutoSIRGradForward(), AutoSIRGradForward(chunksize = 3))
         @test DI.gradient(f, b, x) ≈ grad(central_fdm(5, 1), f, x)[1]
+    end
+end
+
+struct MixedConstructor{T}
+    u::Vector{T}
+    scale::T
+end
+
+@inline MixedConstructor(u::Vector{T}, scale::T, ::Val{true}) where {T} = MixedConstructor{T}(
+    u, scale)
+@noinline MixedConstructor(u::Vector{T}, scale::T, ::Val{false}) where {T} = MixedConstructor{T}(
+    u, scale)
+
+struct ConstructorWrapper{T}
+    inner::MixedConstructor{T}
+end
+
+const constructor_pullbacks = Ref(0)
+function ChainRulesCore.rrule(
+        ::Type{MixedConstructor}, u::Vector{T}, scale::T, flag::Val) where {T}
+    function pb(dy)
+        constructor_pullbacks[] += 1
+        d = ChainRulesCore.unthunk(dy)
+        return (NoTangent(), d.u, d.scale, NoTangent())
+    end
+    return MixedConstructor(u, scale, flag), pb
+end
+
+function constructor_loss(u, flag)
+    o = ConstructorWrapper(MixedConstructor(u, 2.0, flag))
+    return sum(o.inner.u) * o.inner.scale
+end
+
+@testset "Constructor rrules with mixed results survive inlining" begin
+    backend = AutoSIRGrad(chainrules_warn = false, enzyme_rules = false)
+    for flag in (Val(true), Val(false))
+        constructor_pullbacks[] = 0
+        g = DI.gradient(constructor_loss, backend, ones(5), DI.Constant(flag))
+        @test g == fill(2.0, 5)
+        @test constructor_pullbacks[] == 1
+    end
+end
+
+function _write_input(x, flag)
+    b = MixedConstructor(x, 2.0, flag)
+    x[1] = x[2]
+    return sum(b.u) * b.scale
+end
+function _write_field(x, flag)
+    b = MixedConstructor(x, 2.0, flag)
+    b.u[1] = x[2]
+    return sum(x) * b.scale
+end
+function _write_local(x, flag)
+    u = copy(x)
+    b = MixedConstructor(u, 2.0, flag)
+    u[1] = u[2]
+    return sum(b.u) * b.scale
+end
+function _write_before(x, flag)
+    x[1] = x[2]
+    b = MixedConstructor(x, 2.0, flag)
+    return sum(b.u) * b.scale
+end
+
+@testset "Writes through either name of a constructor's shared storage" begin
+    b = AutoSIRGrad(chainrules_warn = false, enzyme_rules = false)
+    for flag in (Val(true), Val(false))
+        for f in (_write_input, _write_field, _write_local, _write_before)
+            constructor_pullbacks[] = 0
+            @test DI.gradient(f, b, [1.0, 3.0], DI.Constant(flag)) == [0.0, 4.0]
+            @test constructor_pullbacks[] == Int(f === _write_before)
+        end
+    end
+end
+
+# The same storage may pass through several rule boundaries before the write.
+@noinline _wrapped(x) = MixedConstructor(x, 2.0, Val(true))
+@noinline _relay(x) = _wrapped(x)
+@noinline _unpacked(x) = _wrapped(x).u
+_rewrap(b) = MixedConstructor{Float64}(b.u, b.scale)
+_extract(b) = b.u
+
+function ChainRulesCore.rrule(::typeof(_rewrap), b::MixedConstructor)
+    function pb(d)
+        constructor_pullbacks[] += 1
+        return (NoTangent(), unthunk(d))
+    end
+    return _rewrap(b), pb
+end
+function ChainRulesCore.rrule(::typeof(_extract), b::MixedConstructor)
+    function pb(d)
+        constructor_pullbacks[] += 1
+        return (NoTangent(), Tangent{typeof(b)}(; u = unthunk(d)))
+    end
+    return _extract(b), pb
+end
+
+@noinline _relay_rules(x) = _rewrap(MixedConstructor(x, 2.0, Val(true)))
+@testset "Shared storage across calls and successive rules" begin
+    paths = (_unpacked, x -> _relay(x).u, x -> _relay_rules(x).u,
+        x -> _rewrap(MixedConstructor(x, 2.0, Val(true))).u,
+        x -> _extract(MixedConstructor{Float64}(x, 2.0)),
+        x -> _extract(MixedConstructor(x, 2.0, Val(true))))
+    for path in paths
+        constructor_pullbacks[] = 0
+        @test DI.gradient(x -> sum(path(x)), _AUDIT_R, [1.0, 3.0]) == [1.0, 1.0]
+        @test constructor_pullbacks[] > 0
+        for through_result in (false, true)
+            function loss(x)
+                u = copy(x)
+                y = path(u)
+                dest = through_result ? y : u
+                dest[1] = 2 * x[2]
+                return sum(y) + 3 * sum(u)
+            end
+            @test DI.gradient(loss, _AUDIT_R, [1.0, 3.0]) == [0.0, 12.0]
+        end
+    end
+end
+
+# A pullback may give back the same mixed cotangent it received, or
+# represent the same fields in the primal type.
+_copy_fields(b) = MixedConstructor{Float64}(copy(b.u), b.scale)
+function ChainRulesCore.rrule(::typeof(_copy_fields), b::MixedConstructor)
+    function pb(d)
+        constructor_pullbacks[] += 1
+        t = unthunk(d)
+        return (NoTangent(), MixedConstructor{Float64}(t.u, t.scale))
+    end
+    return _copy_fields(b), pb
+end
+@testset "Mixed pullbacks preserve both parts of the cotangent" begin
+    for f in (_rewrap, _copy_fields)
+        function mixed_loss(x)
+            b = f(MixedConstructor(x, x[1], Val(true)))
+            return sum(b.u) * b.scale
+        end
+        constructor_pullbacks[] = 0
+        @test DI.gradient(mixed_loss, _AUDIT_R, [2.0, 3.0]) == [7.0, 2.0]
+        @test constructor_pullbacks[] == 2
+    end
+end
+
+@testset "Two rules using the same input" begin
+    function siblings(x)
+        u = copy(x)
+        b = _rewrap(MixedConstructor(u, 2.0, Val(true)))
+        a = MixedConstructor(u, 2.0, Val(true))
+        a.u[1] = x[2]
+        return sum(abs2, b.u) + sum(abs2, u)
+    end
+    @test DI.gradient(siblings, _AUDIT_R, [1.0, 3.0]) == [0.0, 24.0]
+end
+
+struct _SharedFields
+    data::Vector{Float64}
+    index::Base.RefValue{Int}
+end
+struct _SharedResult
+    fields::_SharedFields
+    scale::Float64
+end
+_shared_result(x) = _SharedResult(_SharedFields(x, Ref(0)), 2.0)
+function ChainRulesCore.rrule(::typeof(_shared_result), x)
+    function pb(d)
+        constructor_pullbacks[] += 1
+        return (NoTangent(), unthunk(d).fields.data)
+    end
+    return _shared_result(x), pb
+end
+function _write_index(x)
+    b = _shared_result(x)
+    b.fields.index[] = 1
+    return sum(b.fields.data) * b.scale
+end
+function _write_nested(x)
+    b = _shared_result(x)
+    b.fields.data[1] = x[2]
+    return sum(x) * b.scale
+end
+
+@testset "Shared data and a private cache in the same field" begin
+    constructor_pullbacks[] = 0
+    @test DI.gradient(_write_index, _AUDIT_R, [1.0, 3.0]) == [2.0, 2.0]
+    @test constructor_pullbacks[] == 1
+    constructor_pullbacks[] = 0
+    @test DI.gradient(_write_nested, _AUDIT_R, [1.0, 3.0]) == [0.0, 4.0]
+    @test constructor_pullbacks[] == 0
+end
+
+struct _RuleProperties
+    flag::Bool
+    weight::Float64
+end
+_rule_weight(p::_RuleProperties) = p.weight
+function ChainRulesCore.rrule(::typeof(_rule_weight), p::_RuleProperties)
+    return _rule_weight(p), dy -> (NoTangent(), _RuleProperties(false, dy))
+end
+
+@testset "Primal-shaped rule result with inactive fields" begin
+    loss(x) = _rule_weight(_RuleProperties(true, x[1])) * x[2]
+    @test DI.gradient(loss, _AUDIT_R, [2.0, 3.0]) == [3.0, 2.0]
+    C = @NamedTuple{cache::@NamedTuple{data::Nothing}, weight::Float64}
+    @test SIRGrad._to_cotangent(C, (nothing, 2.0)) ===
+          (cache = (data = nothing,), weight = 2.0)
+end
+
+const _cache_calls = Ref(0)
+struct _CachedInput{C}
+    u::Vector{Float64}
+    cache::C
+end
+_rule_pair(u, t) = (u, t)
+function ChainRulesCore.rrule(::typeof(_rule_pair), u, t)
+    return _rule_pair(u, t), dy -> (NoTangent(), dy[1], dy[2])
+end
+function _cached_sum(d::_CachedInput)
+    d.cache.index[] = 42
+    return 2sum(d.u)
+end
+function ChainRulesCore.rrule(::typeof(_cached_sum), d::_CachedInput)
+    function pb(dy)
+        _cache_calls[] += 1
+        return (NoTangent(), Tangent{typeof(d)}(; u = fill(2dy, length(d.u))))
+    end
+    return _cached_sum(d), pb
+end
+function _cached_loss(u, t)
+    v, grid = _rule_pair(u, t)
+    return _cached_sum(_CachedInput(v, (grid = grid, index = Ref(0))))
+end
+
+function _store_sum(x, buffer)
+    buffer[1] = 3.0
+    return sum(x)
+end
+function ChainRulesCore.rrule(::typeof(_store_sum), x, buffer)
+    function pb(dy)
+        _cache_calls[] += 1
+        return (NoTangent(), fill(dy, length(x)), ZeroTangent())
+    end
+    return _store_sum(x, buffer), pb
+end
+_store_loss(x, buffer) = dot(x, buffer) + _store_sum(x, buffer)
+_active_store_loss(x) = _store_sum(x, x) + sum(x)
+function _active_write(x, buffer)
+    buffer[1] = x[1]
+    return sum(x)
+end
+function ChainRulesCore.rrule(::typeof(_active_write), x, buffer)
+    return _active_write(x, buffer), dy -> (NoTangent(), fill(dy, length(x)), ZeroTangent())
+end
+_lost_write(x, buffer) = _active_write(x, buffer) + buffer[1]
+
+@testset "ChainRules writes respect the activity of the destination" begin
+    x = [1.0, 2.0]
+    for enabled in (true, false)
+        b = AutoSIRGrad(chainrules_fallback = enabled, enzyme_rules = false,
+            chainrules_warn = false)
+        _cache_calls[] = 0
+        @test DI.gradient(_cached_loss, b, x, DI.Constant([0.0, 1.0])) == [2.0, 2.0]
+        @test _cache_calls[] == Int(enabled)
+        _cache_calls[] = 0
+        @test DI.gradient(_store_loss, b, x, DI.Constant([5.0, 6.0])) == [6.0, 7.0]
+        @test _cache_calls[] == Int(enabled)
+        _cache_calls[] = 0
+        @test DI.gradient(_active_store_loss, b, copy(x)) == [0.0, 2.0]
+        @test _cache_calls[] == 0
+        @test_throws ArgumentError DI.gradient(_lost_write, b, x, DI.Constant(zeros(2)))
+    end
+end
+
+@testset "Structured constructors preserve backing storage" begin
+    A = [1.0 2.0; 3.0 4.0]
+    for W in (UpperTriangular, LowerTriangular, UnitUpperTriangular,
+        UnitLowerTriangular, Symmetric, Hermitian)
+        f = x -> sum(abs2, parent(Base.@noinline W(x)))
+        @test DI.gradient(f, _AUDIT_R, A) == 2A
+        @test DI.gradient(f, _AUDIT_F, A) == 2A
     end
 end
 

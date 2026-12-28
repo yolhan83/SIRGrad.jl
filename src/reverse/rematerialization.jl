@@ -449,14 +449,13 @@ end
     (S === T || !(S <: Union{NamedTuple,Tuple})) && return :sh
     args = Any[]
     for i in 1:fieldcount(T)
-        ft = fieldtype(T, i)
-        if S <: Union{NamedTuple,Tuple} && fieldtype(S, i) !== Nothing
+        if fieldtype(S, i) !== Nothing
             # A field that holds both numbers and memory has such a shadow too
             push!(args, :(_build_mixed_shadow(getfield(x, $i), getfield(sh, $i))))
-        elseif is_inactive_type(ft)
-            push!(args, :(getfield(x, $i)))
         else
-            push!(args, :(zero_rgrad($ft)))
+            # Enzyme needs the primal field type, including inactive fields that
+            # zero_rgrad would represent by nothing in a structural cotangent.
+            push!(args, :(_zero_field_noshare(getfield(x, $i))))
         end
     end
     return T <: Tuple ? Expr(:tuple, args...) : Expr(:new, T, args...)

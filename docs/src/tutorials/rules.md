@@ -160,11 +160,31 @@ derivatives too: SIRGrad gives it the first values again for each direction.
 SIRGrad reads the code of the function to find what it modifies, and knows BLAS and LAPACK. It cannot see what another C
 library writes: such a function needs a rule of `EnzymeRules`.
 
-The result of an `rrule` must not share the memory of an argument when the code writes in it later, as in
-`getproperty(u, :b)[1] = 0.0` for a `ComponentVector`: the rule does not see this write. SIRGrad then stops with an
-error that names the function: ignore its rules with `SIRGrad.@ignore_rules` (below), or write a rule of `EnzymeRules`
-for it, whose shadow can share the memory of that of the argument. SIRGrad ignores the rules of ComponentArrays itself,
+An `rrule` can return an argument or a struct containing it when the shared memory is only read.
+A later write through either name can make the derivatives disagree, because the rule has a separate
+shadow for its result. When SIRGrad identifies such a write through an argument or a field of a
+structured result, it differentiates the function body instead. For array results written directly,
+SIRGrad also checks for shared storage at runtime and can raise an error naming the rule.
+Use `SIRGrad.@ignore_rules` to differentiate the body or write an `EnzymeRules` rule that preserves
+the sharing between shadows. SIRGrad ignores the rules of ComponentArrays itself,
 which are written for Zygote.
+
+A write to a constant argument or an inactive cache field does not by itself
+disqualify an `rrule`. SIRGrad still checks for active values written into constant
+memory and read back later. If the destination cannot be identified as inactive,
+the usual restrictions on mutation apply.
+
+### Structured results
+
+SIRGrad differentiates the constructors of symmetric, Hermitian, symmetric
+tridiagonal and triangular wrappers structurally. For example,
+`sum(abs2, parent(UpperTriangular(A)))` depends on the entire backing matrix.
+A triangular cotangent alone cannot communicate the lower triangle.
+
+For other types, a ChainRules rule must support the way its result is used.
+If a wrapper hides part of its storage and the loss reads that storage directly,
+a rule for the mathematical value can silently drop derivatives. Use
+`@ignore_rules` to differentiate the body in that case.
 
 ### When a rule changes the result type
 

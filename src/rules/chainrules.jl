@@ -17,10 +17,23 @@ function _is_concrete_rrule_method(m::Method, f_param_idx::Int)::Bool
     return true
 end
 
+# The storage of these wrappers is observable through parent. A logical matrix
+# tangent can omit stored entries, or count them twice. Differentiate construction
+# structurally, whether or not Julia inlines it, in both modes.
+function _structural_constructor(f::FuncRef)
+    _is_type_below(f,
+        Union{Symmetric,Hermitian,SymTridiagonal,UpperTriangular,LowerTriangular,
+            UnitUpperTriangular,UnitLowerTriangular})
+end
+
 # The functions that SIRGrad differentiates itself, such as `fill!`: the rules of ChainRules.jl do not replace it.
 # Those of `task_local_storage(key, value)` say that it has no derivative, and lose the one of the value. That of `filter`
 # would call the function of the user again for each direction.
 function _skips_chainrules(f::FuncRef, argtypes::TypeRef)::Bool
+    # Array(undef, ...) has no differentiable inputs, but its storage can
+    # become active through later writes. Keep the allocation visible to AD.
+    _is_type_below(f, Array) && argtypes.type <: Tuple{UndefInitializer,Vararg{Any}} &&
+        return true
     return _has_known_targets(f) || f.f === filter ||
            f.f === task_local_storage && length(_type_list(argtypes.type)) <= 2
 end
@@ -75,6 +88,7 @@ while explicit user-defined rules are always respected. A rule that always retur
 """
 function has_chainrule(f::FuncRef, argtypes::TypeRef, config::SIRGradConfig;
         user_only::Bool = false)::Bool
+    _structural_constructor(f) && return false
     is_imported_chainrule(f, argtypes) && return true
     config.chainrules_fallback || return false
     skip_chainrules = user_only || _skips_chainrules(f, argtypes)
@@ -299,6 +313,14 @@ end
     return _apply_mixed_struct_tangent!(shadow, x, ChainRulesCore.backing(tang))
 end
 @inline function chainrule_apply_tangent!(::Val{ACT_MIXED}, shadow, tang, x)
+    if typeof(tang) === typeof(x)
+        parts = mixed_cotangent(x, tang)
+        accumulate_natural!(shadow isa Mixed ? shadow.fshadow : shadow, parts.fshadow)
+        return parts.rgrad
+    elseif tang isa NamedTuple
+        return _apply_mixed_struct_tangent!(
+            shadow isa Mixed ? shadow.fshadow : shadow, x, tang)
+    end
     return _active_tangent_to_value(x, tang)
 end
 

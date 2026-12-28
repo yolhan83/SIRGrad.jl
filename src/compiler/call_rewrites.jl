@@ -1151,6 +1151,10 @@ function _rewrite_calls!(
         F = _orig_type(callee, arg_types, ssa_types)
         if fn.f === nothing && F.type isa DataType && Base.issingletontype(F.type)
             fn = FuncRef(F.type.instance)
+        elseif fn.f === nothing && F.type isa DataType && Base.isType(F.type) &&
+               !Base.has_free_typevars(F.type)
+            # A captured Type{T} identifies the constructor even when T is a UnionAll.
+            fn = FuncRef(_params(F.type)[1])
         end
         if fn.f === nothing
             # Its code is only known when it runs

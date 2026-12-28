@@ -31,6 +31,8 @@ end
     T <: C && return :x
     C === Nothing && return nothing
     C <: Union{Real,Complex} && return :(_project_number($C, x))
+    # A nested cotangent containing only nothing still has a concrete layout.
+    T === Nothing && Base.issingletontype(C) && return QuoteNode(C.instance)
     T === Nothing && return :(zero_rgrad($C))
     if C isa DataType && !isabstracttype(C) && !Base.isvatuple(C) &&
        (C <: Tuple || isstructtype(C)) &&
