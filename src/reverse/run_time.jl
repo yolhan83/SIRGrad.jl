@@ -125,7 +125,7 @@ end
 function _is_memory_field(S::TypeRef, T::TypeRef)::Bool
     S, T = TypeRef(widen_type(S.type)), TypeRef(widen_type(T.type))
     S.type isa Type && S.type <: Array && return false
-    _struct_store(S.type) && _field_storage(T.type) !== T.type && return true
+    _struct_store(S) && _field_storage(T).type !== T.type && return true
     return !isbitstype(T.type) && _holds_memory(T) && !_inactive(T.type) &&
            _activity(T.type) != ACT_ACTIVE
 end

@@ -191,7 +191,7 @@ function _reverse_new!(s::_RevStmt, parts::Vector{Operand})
         _raw(ds) === nothing && _throw_lost_shadow(s.typ, "its creation")
         for (k, a) in enumerate(parts)
             _is_active(s, a) || continue
-            if _struct_store(widen_type(s.typ.type))
+            if _struct_store(TypeRef(widen_type(s.typ.type)))
                 accum_adj!(s,
                     a,
                     Operand(emit!(
@@ -238,7 +238,7 @@ function _reverse_field!(::typeof(Core.getfield), s::_RevStmt, call::CallParts):
         end
         # With the order of the read, in an atomic field
         is_atomic = length(call.args) >= 3 && _raw(call.args[3]) isa QuoteNode
-        read, write = (is_atomic || _struct_store(widen_type(T.type))) ?
+        read, write = (is_atomic || _struct_store(TypeRef(widen_type(T.type)))) ?
                       (
             GlobalRef(SIRGrad, :_read_field), GlobalRef(SIRGrad, :_write_field!)) :
                       (Core.getfield, Core.setfield!)

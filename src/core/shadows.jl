@@ -8,22 +8,38 @@ mutable struct _FieldStore{T,S}
     fields::S
 end
 # Storage follows the type of the shadow of each component, retaining scalar fields.
-function _field_storage(T)
-    T isa DataType && isconcretetype(T) || return T
-    T <: _FloatRange && return Vector{eltype(T)}
-    T <: Union{AbstractArray,Number,Core.GenericMemory,
+# The compiler handles types as data. A cycle has no finite structural shadow.
+function _field_storage(T::TypeRef, parents::TypeList)::Union{Nothing,TypeRef}
+    T.type isa DataType && Base.isconcretetype(T.type) || return T
+    T.type <: _FloatRange && return TypeRef(Vector{_params(T.type)[1]})
+    T.type <: Union{AbstractArray,Number,Core.GenericMemory,
         Core.GenericMemoryRef,Type,Symbol,AbstractString} && return T
-    isstructtype(T) && fieldcount(T) > 0 && !_is_recursive_type(T) || return T
-    fs = fieldtypes(T)
-    ds = map(_field_storage, fs)
-    ds == fs && return T
-    T <: Tuple && return Tuple{ds...}
-    S = NamedTuple{fieldnames(T),Tuple{ds...}}
-    return ismutabletype(T) ? _FieldStore{T,S} : S
+    isstructtype(T.type) && fieldcount(T.type) > 0 || return T
+    T in parents && return nothing
+    push!(parents, T)
+    fields = TypeList()
+    changed = false
+    for F in _field_types(T.type)
+        D = _field_storage(F, parents)
+        D === nothing && return nothing
+        changed |= D.type !== F.type
+        push!(fields, D)
+    end
+    pop!(parents)
+    changed || return T
+    T.type <: Tuple && return TypeRef(_tuple_type(fields))
+    S = TypeRef(NamedTuple{Tuple(_field_symbols(T)),_tuple_type(fields)})
+    return ismutabletype(T.type) ? TypeRef(_FieldStore{T.type,S.type}) : S
 end
-Base.@assume_effects :foldable function _struct_store(@nospecialize(T))::Bool
-    return T isa DataType && ismutabletype(T) && _field_storage(T) <: _FieldStore
+Base.@assume_effects :foldable function _field_storage(T::TypeRef)::TypeRef
+    return something(_field_storage(T, TypeList()), T)
 end
+_field_storage(@nospecialize(T)) = _field_storage(TypeRef(T)).type
+function _struct_store(T::TypeRef)::Bool
+    return T.type isa DataType && ismutabletype(T.type) &&
+           _field_storage(T).type <: _FieldStore
+end
+_struct_store(@nospecialize(T)) = _struct_store(TypeRef(T))
 @inline _read_field(x::_FieldStore, k) = getfield(x.fields, k)
 @inline _field_index(T, k::Int) = k
 @inline _field_index(T, k::Symbol) = Base.fieldindex(T, k)

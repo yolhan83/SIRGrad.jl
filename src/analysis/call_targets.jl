@@ -118,8 +118,9 @@ end
 # Reverse indexing scatters into the shadow. A floating-point range has
 # a dense vector shadow, even though its primal does not implement setindex!.
 function _writable_shadow(A::TypeRef, world::UInt)::Bool
-    T = widen_type(A.type)
-    return (Base.isconcretetype(T) && T <: _FloatRange) || _is_writable_array(A, world)
+    T = TypeRef(widen_type(A.type))
+    return (Base.isconcretetype(T.type) && T.type <: _FloatRange) ||
+           _is_writable_array(A, world)
 end
 
 # Whether `A` can be written through `setindex!` (or has a dedicated `prim_getindex_rev!` / GPU gather).

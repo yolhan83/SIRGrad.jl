@@ -237,7 +237,7 @@ function _augment_getfield!(
     obj_sh = get_shadow(s, obj)
     has_sh = _raw(obj_sh) !== nothing && _has_shadow(s.act)
     # The shadow of an array of tuples holds tuples of numbers, also where they carry no derivative
-    separate = has_sh && _struct_store(widen_type(_orig_type(s, obj).type))
+    separate = has_sh && _struct_store(TypeRef(widen_type(_orig_type(s, obj).type)))
     reshape_sh = has_sh && s.typ.type <: Union{Tuple,NamedTuple} &&
                  _orig_activity(s, obj) == ACT_DUPLICATED
     # Read again from the argument by the reverse pass, instead of recorded
@@ -308,7 +308,7 @@ function _augment_memory_field!(
         s.b.has_overwrites = true
         dv = _shadow_to_store!(s, val, dv, V)
         s.act == ACT_CONST || _set_shadow!(s, dv)
-        separate = _struct_store(widen_type(_orig_type(s, obj).type))
+        separate = _struct_store(TypeRef(widen_type(_orig_type(s, obj).type)))
         separate || (dv = _full_shadow!(s, val, dv, V))
     end
     F = _stored_field_type(_orig_type(s, obj), fld)
@@ -323,7 +323,7 @@ function _augment_memory_field!(
     _is_overwrite(s) && save!(s.ctx.ow_slots, x, F)
     if _raw(dx) !== nothing
         # The shadow is always restored: its cleanup must only reach the memory that it was created with
-        D = separate ? TypeRef(_field_storage(F.type)) : F
+        D = separate ? _field_storage(F) : F
         save!(s.ctx.ow_shadow_slots, dx, D)
         write = separate ? GlobalRef(SIRGrad, :_write_field!) : Core.setfield!
         emit!(s, Expr(:call, write, _raw(dx), _raw(fld), _raw(dv)), D)
