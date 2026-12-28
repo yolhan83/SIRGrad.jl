@@ -210,12 +210,14 @@ function _without_unsafe_rules(block::Block, entry::Block, arg_types::TypeList,
         elseif !_is_zero_copy_view_fn(fn) && _is_memory_arg(_result_type(inst))
             # A mutating rule may return its destination. If every input is
             # given away, only the returned array can still be used, even in a loop.
-            if !isempty(modified) && _result_type(inst).type <: AbstractArray &&
-               all(
-                   a -> _is_given_away(block, at, entry, a, arg_types, ssa_types,
-                       config, world),
-                   args)
-                continue
+            if !isempty(modified) && _result_type(inst).type <: AbstractArray
+                exclusive = true
+                for a in args
+                    exclusive = exclusive &&
+                                _is_given_away(block, at, entry, a, arg_types, ssa_types,
+                        config, world)
+                end
+                exclusive && continue
             end
             watch[inst.ssa_idx] = _MemoryAccess[]
         end
