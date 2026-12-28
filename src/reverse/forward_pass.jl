@@ -708,7 +708,7 @@ function _augment_chainrule!(s::_FwdStmt, call::CallParts, types::TypeRef)
     _check_rrule_type(ctx, fn, types, s.typ)
     _warn_chainrule(ctx.config, fn, types)
     # The code before the call may need, in reverse, what the function overwrites
-    if _is_overwrite(s)
+    if haskey(ctx.analysis.restored_targets, s.idx)
         # A written cache may be inside a struct. Save only targets needed
         # by earlier statements, using the same snapshots as constant writes.
         targets = ctx.analysis.restored_targets[s.idx]

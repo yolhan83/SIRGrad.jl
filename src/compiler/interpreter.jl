@@ -395,8 +395,8 @@ function should_block_inlining(interp::SIRGradInterpreter, mi::MethodInstance)::
     if forward
         f.f === Core.kwcall && length(args) == 3 && args[2].type === typeof(sort) &&
             _is_sort_call(f, args) && return true
-        if G !== f && !interp.config.reverse_rules
-            tt = TypeRef(_tuple_type(types))
+        if G !== f && !interp.config.reverse_rules && !Base.has_free_typevars(T.type)
+            tt = TypeRef(_tuple_type(args))
             !ignores_rules(G, tt) && has_frule(G, tt, interp.config) && return true
         end
         _should_block_inlining_forward(interp, mi, f, args) && return true
@@ -496,6 +496,9 @@ function _has_reverse_rule(
     config.enzyme_rules && has_enzyme_rule(f, tt) && return true
     # A constructor is called on T, not on Type{T}.
     if target !== f
+        # Unwrapping a partially specialized method (e.g. Vector{T}(undef, n))
+        # can expose free parameters that cannot be passed to return type inference.
+        Base.has_free_typevars(_unwrap_type(TypeRef(mi.specTypes)).type) && return false
         return !ignores_rules(target, tt) && has_chainrule(target, tt, config)
     end
     is_imported_chainrule(f, tt) && return true
