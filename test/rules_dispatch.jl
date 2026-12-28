@@ -393,6 +393,13 @@ _audit_view_write(x) = (w = copy(x); _audit_first2(w)[1] = x[3] * 3; sum(w .^ 2)
     x = [0.7, 1.3, -0.4]
     # Read only: the rule applies
     @test DI.gradient(x -> sum(_audit_first2(x) .^ 2), _AUDIT_R, x) ≈ [1.4, 2.6, 0.0]
+    # The same view, but the write is through the original array.
+    function write_source(x)
+        v = _audit_first2(x)
+        x[1] = x[3]
+        return sum(v)
+    end
+    @test DI.gradient(write_source, _AUDIT_R, copy(x)) == [0.0, 1.0, 1.0]
     # A new array, in which the code writes: the rule applies
     @test DI.gradient(
         x -> (y = _audit_fresh2(x); y[1] = x[3]; sum(y .^ 2)), _AUDIT_R, x) ≈
@@ -531,6 +538,75 @@ end
         @test g == fill(2.0, 5)
         @test constructor_pullbacks[] == 1
     end
+end
+
+function _write_input(x, flag)
+    b = MixedConstructor(x, 2.0, flag)
+    x[1] = x[2]
+    return sum(b.u) * b.scale
+end
+function _write_field(x, flag)
+    b = MixedConstructor(x, 2.0, flag)
+    b.u[1] = x[2]
+    return sum(x) * b.scale
+end
+function _write_local(x, flag)
+    u = copy(x)
+    b = MixedConstructor(u, 2.0, flag)
+    u[1] = u[2]
+    return sum(b.u) * b.scale
+end
+function _write_before(x, flag)
+    x[1] = x[2]
+    b = MixedConstructor(x, 2.0, flag)
+    return sum(b.u) * b.scale
+end
+
+@testset "Writes through either name of a constructor's shared storage" begin
+    b = AutoSIRGrad(chainrules_warn = false, enzyme_rules = false)
+    for flag in (Val(true), Val(false))
+        for f in (_write_input, _write_field, _write_local, _write_before)
+            constructor_pullbacks[] = 0
+            @test DI.gradient(f, b, [1.0, 3.0], DI.Constant(flag)) == [0.0, 4.0]
+            @test constructor_pullbacks[] == Int(f === _write_before)
+        end
+    end
+end
+
+struct _SharedFields
+    data::Vector{Float64}
+    index::Base.RefValue{Int}
+end
+struct _SharedResult
+    fields::_SharedFields
+    scale::Float64
+end
+_shared_result(x) = _SharedResult(_SharedFields(x, Ref(0)), 2.0)
+function ChainRulesCore.rrule(::typeof(_shared_result), x)
+    function pb(d)
+        constructor_pullbacks[] += 1
+        return (NoTangent(), unthunk(d).fields.data)
+    end
+    return _shared_result(x), pb
+end
+function _write_index(x)
+    b = _shared_result(x)
+    b.fields.index[] = 1
+    return sum(b.fields.data) * b.scale
+end
+function _write_nested(x)
+    b = _shared_result(x)
+    b.fields.data[1] = x[2]
+    return sum(x) * b.scale
+end
+
+@testset "Shared data and a private cache in the same field" begin
+    constructor_pullbacks[] = 0
+    @test DI.gradient(_write_index, _AUDIT_R, [1.0, 3.0]) == [2.0, 2.0]
+    @test constructor_pullbacks[] == 1
+    constructor_pullbacks[] = 0
+    @test DI.gradient(_write_nested, _AUDIT_R, [1.0, 3.0]) == [0.0, 4.0]
+    @test constructor_pullbacks[] == 0
 end
 
 struct _RuleProperties

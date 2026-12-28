@@ -153,7 +153,7 @@ function compile_ad_plan_by_type(tt::TypeRef, @nospecialize(full_acts::Tuple),
         _hoist_invariants!(sci, config.verify_ir, true)
     end
     index = _analysis_index(sci)
-    config = _without_unsafe_rules(sci, arg_types, index.types, activities, config, world)
+    config = _without_unsafe_rules(sci, arg_types, index, activities, config, world)
     effects = collect_call_effects(sci, arg_types, config, world, index.types)
     analysis = analyze_structured_ir(
         sci, activities,

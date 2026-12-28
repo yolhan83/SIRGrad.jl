@@ -108,6 +108,7 @@ end
 _Value() = _Value(BitSet(), Set{_Site}())
 
 struct _MemoryFlow
+    watch::Union{Nothing,Dict{Int,Vector{_MemoryAccess}}}
     index::_AnalysisIndex
     arg_types::TypeList
     config::SIRGradConfig
@@ -289,7 +290,7 @@ function _access!(
         proven::Set{_Site}, elem::Bool = false)
     s.recording[] || return nothing
     for x in sites
-        x.kind == _SITE_LOCAL && continue
+        x.kind == _SITE_LOCAL && s.watch === nothing && continue
         push!(s.accesses,
             _MemoryAccess(
                 write, s.current[], x, copy(deps), objects,
@@ -890,6 +891,9 @@ function _memory_block!(s::_MemoryFlow, block::Block)
             g = _global_of(v)
             g !== nothing && !isconst(g.mod, g.name) && _read_binding!(s, out, T)
         end
+        if s.recording[] && s.watch !== nothing && haskey(s.watch, id)
+            _watch_rule_storage!(s.watch[id], s, _extract_call(stmt), T)
+        end
         _join_result!(s, _FlowKey(_ssa_key(id), 0), out, T)
     end
     return nothing
@@ -922,9 +926,10 @@ end
 
 function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
         config::SIRGradConfig, world::UInt, deep::Bool, active::BitSet = BitSet(),
-        any_memory::Bool = false, suppose::Bool = true)::_MemorySummary
+        any_memory::Bool = false, suppose::Bool = true;
+        watch::Union{Nothing,Dict{Int,Vector{_MemoryAccess}}} = nothing)::_MemorySummary
     s = _MemoryFlow(
-        index, arg_types, config, world, active, deep,
+        watch, index, arg_types, config, world, active, deep,
         suppose, any_memory, Dict{_FlowKey,_Value}(),
         Dict{_Site,Dict{UInt,BitSet}}(), Dict{_Site,Dict{UInt,Set{_Site}}}(), Set{_Site}(),
         Set{_Site}(),

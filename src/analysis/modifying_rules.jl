@@ -106,22 +106,85 @@ function _without_own_rule(
     return config
 end
 
-# The configuration in which the rules that the calls of `sci` cannot take are ignored
+# A rule creates a separate shadow for its result. If it returns an argument
+# (possibly inside a field), a later write through either name breaks that model.
+# Record the shared sites at the call's position, including local allocations.
+function _watch_rule_storage!(sites::Vector{_MemoryAccess}, s::_MemoryFlow,
+        call::CallParts, T::TypeRef)
+    args = _called_values(call.fn, call.callee, call.args)
+    types = _map_types(a -> _operand_type(s, a).type, args)
+    sub = _memory_summary(TypeRef(_tuple_type(types)), s.config, s.world)
+    function mark(x::_Site)
+        push!(sites,
+            _MemoryAccess(false, s.current[], x, BitSet(), Set{_Site}(),
+                s.order[], copy(s.loops), copy(s.arms), false, false))
+    end
+    function shared(x::_Site, path::UInt)
+        x.kind == _SITE_ARG && x.id <= length(args) || return
+        a = args[Int(x.id)]
+        _is_memory_arg(_operand_type(s, a)) || return
+        for y in _reach(s, _value(s, a))
+            mark(_field_site!(s, y, _field_bits(x.path)))
+        end
+        # Direct array results already have a runtime mightalias check.
+        T.type <: AbstractArray || mark(_Site(_SITE_LOCAL, UInt(s.current[]), path))
+    end
+    for x in sub.returned
+        shared(x, UInt(0))
+    end
+    for (path, inner) in sub.fields, x in inner
+        shared(x, path)
+    end
+    return nothing
+end
+
+function _written_after_rule(flow::_MemorySummary, sites::Vector{_MemoryAccess},
+        types::TypeMap, activities::Vector{ActivityKind}, aliased::Bool)
+    for w in flow.accesses
+        w.write || continue
+        for r in sites
+            w.site.kind == r.site.kind || continue
+            (w.site.id == r.site.id || aliased && w.site.kind == _SITE_ARG) || continue
+            _overlap(w.site.path, r.site.path) && _may_follow(w, r) || continue
+            # A field may hold both a shared vector and a private inactive cache.
+            if w.site.kind == _SITE_LOCAL && w.site.id == r.idx
+                _constant_destination(TypeRef(types[r.idx]), _field_bits(w.site.path),
+                    Operand(nothing), nothing, activities, aliased) && continue
+            end
+            return true
+        end
+    end
+    return false
+end
+
 function _without_unsafe_rules(sci::StructuredIRCode, arg_types::TypeList,
-        ssa_types::TypeMap, activities::Vector{ActivityKind},
+        index::_AnalysisIndex, activities::Vector{ActivityKind},
         config::SIRGradConfig, world::UInt)::SIRGradConfig
-    return _without_unsafe_rules(
-        sci.entry, sci.entry, arg_types, ssa_types, activities, config, world)
+    watch = Dict{Int,Vector{_MemoryAccess}}()
+    config = _without_unsafe_rules(
+        sci.entry, sci.entry, arg_types, index.types, activities, config, world, watch)
+    isempty(watch) && return config
+    active = BitSet(i for i in eachindex(activities) if activities[i] != ACT_CONST)
+    flow = _memory_flow(sci.entry, index, arg_types, config, world, true, active; watch)
+    for (id, sites) in watch
+        _written_after_rule(flow, sites, index.types, activities, config.aliased) ||
+            continue
+        inst = IRStructurizer.def(index.defs, SSAValue(id))::Instruction
+        (; fn, args) = _extract_call(_statement(inst))
+        types = _map_types(a -> _orig_type(a, arg_types, index.types).type, args)
+        config = _without_rule(fn, TypeRef(_tuple_type(types)), config)
+    end
+    return config
 end
 function _without_unsafe_rules(block::Block, entry::Block, arg_types::TypeList,
         ssa_types::TypeMap, activities::Vector{ActivityKind},
-        config::SIRGradConfig, world::UInt)::SIRGradConfig
+        config::SIRGradConfig, world::UInt, watch::Dict{Int,Vector{_MemoryAccess}})::SIRGradConfig
     for (at, inst) in enumerate(instructions(block))
         stmt = _statement(inst)
         if stmt isa ControlFlowOp
             for b in _child_blocks(stmt)
                 config = _without_unsafe_rules(
-                    b, entry, arg_types, ssa_types, activities, config, world)
+                    b, entry, arg_types, ssa_types, activities, config, world, watch)
             end
             continue
         end
@@ -141,8 +204,11 @@ function _without_unsafe_rules(block::Block, entry::Block, arg_types::TypeList,
                       _is_given_away(
                           block, at, entry, args[k], arg_types, ssa_types, config, world)
         end
-        is_safe && continue
-        config = _without_rule(fn, argtypes, config)
+        if !is_safe
+            config = _without_rule(fn, argtypes, config)
+        elseif !_is_zero_copy_view_fn(fn) && _is_memory_arg(_result_type(inst))
+            watch[inst.ssa_idx] = _MemoryAccess[]
+        end
     end
     return config
 end
