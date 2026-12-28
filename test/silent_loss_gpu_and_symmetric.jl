@@ -50,13 +50,13 @@ end
         dy = A(Float32[2, 3, 4])
         bc = Base.Broadcast.broadcasted(*, x, y)
         # dx uses the original seed before the update of dy.
-        result = SIRGrad._replace_seed!(dy, y, (dx, dy), bc, Val(1))
+        result = SIRGrad._replace_seed!(dy, y, (dx, dy), bc)
         @test result === (dx, dy)
         @test Array(dx) == Float32[11, 19, 29]
         @test Array(dy) == Float32[2, 6, 12]
 
         twice = Base.Broadcast.broadcasted(*, y, y)
-        @test SIRGrad._replace_seed!(dy, y, (dy, dy), twice, Val(1)) === nothing
+        @test SIRGrad._replace_seed!(dy, y, (dy, dy), twice) === nothing
         SIRGrad.gpu_materialize_inplace_rev!(
             dy, (dy, dy), y, nothing, twice, Val(false), Val(false))
         @test Array(dy) == Float32[20, 72, 168]
@@ -66,7 +66,8 @@ end
     rev = view(x, 3:-1:1)
     drev = view(dx, 3:-1:1)
     bc = Base.Broadcast.broadcasted(*, x, rev)
-    @test SIRGrad._replace_seed!(dx, x, (dx, drev), bc, Val(1)) === nothing
+    @test SIRGrad._replace_seed!(dx, x, (nothing, drev), bc) === nothing
+    @test SIRGrad._replace_seed!(dx, x, (dx, drev), bc) === nothing
     SIRGrad.gpu_materialize_inplace_rev!(
         dx, (dx, drev), x, nothing, bc, Val(false), Val(false))
     @test dx == Float32[18, 12, 6]
