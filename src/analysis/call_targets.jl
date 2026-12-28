@@ -115,6 +115,13 @@ function _array_ndims(T::TypeRef)::Int
         S = supertype(S)::DataType
     end
 end
+# Reverse indexing scatters into the shadow. A floating-point range has
+# a dense vector shadow, even though its primal does not implement setindex!.
+function _writable_shadow(A::TypeRef, world::UInt)::Bool
+    T = widen_type(A.type)
+    return (Base.isconcretetype(T) && T <: _FloatRange) || _is_writable_array(A, world)
+end
+
 # Whether `A` can be written through `setindex!` (or has a dedicated `prim_getindex_rev!` / GPU gather).
 # Read-only `AbstractArray` wrappers that compute elements on the fly (e.g. `_BatchBroadcastArray`, custom views)
 # do not define `setindex!`: differentiating `getindex` by recursing into its body handles them in general.

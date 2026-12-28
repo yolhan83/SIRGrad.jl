@@ -1,3 +1,4 @@
+const _FloatRange{T<:Base.IEEEFloat} = Union{StepRangeLen{T},LinRange{T}}
 # Classification of the types: whether their values carry a derivative, and how
 # Strictly type-stable via multiple dispatch (zero Union-splitting / zero scalar GPU indexing).
 
@@ -109,22 +110,32 @@ end
     return ex
 end
 
+function _range_field(T)
+    T <: _FloatRange ||
+        (T <: Union{Tuple,NamedTuple} && isconcretetype(T) &&
+         any(_range_field, fieldtypes(T)))
+end
 @inline @generated function _classify_struct_fields(::Type{T})::ActivityKind where {T}
+    if !(T <: Tuple || T <: NamedTuple) && any(_range_field, fieldtypes(T))
+        return :(ACT_MIXED)
+    end
     fc = fieldcount(T)
     fc == 0 && return :(ACT_CONST)
     stmts = Expr[:(has_active = false), :(has_dup = false)]
     for i in 1:fc
         ft = fieldtype(T, i)
-        push!(stmts, quote
-            k = classify_type($ft)
-            if k == ACT_MIXED
-                return ACT_MIXED
-            elseif k == ACT_ACTIVE
-                has_active = true
-            elseif k == ACT_DUPLICATED
-                has_dup = true
-            end
-        end)
+        push!(stmts,
+            quote
+                k = classify_type($ft)
+                if k == ACT_MIXED ||
+                   (!($T <: Union{Tuple,NamedTuple}) && _struct_store($ft))
+                    return ACT_MIXED
+                elseif k == ACT_ACTIVE
+                    has_active = true
+                elseif k == ACT_DUPLICATED
+                    has_dup = true
+                end
+            end)
     end
     push!(stmts, quote
         has_active && has_dup && return ACT_MIXED
@@ -143,6 +154,19 @@ Base.@assume_effects :foldable function _is_choice_of_tuples(@nospecialize(T))
     return all(F -> all(Base.isconcretetype, Base.uniontypes(F)), fieldtypes(T))
 end
 
+# Immutable array wrappers can themselves be wrapped. Stop at storage or at a recursive type.
+function _range_wrapper_field(T, seen)
+    _range_field(T) && return true
+    T isa DataType && isconcretetype(T) && !ismutabletype(T) || return false
+    T <: Union{Tuple,NamedTuple,AbstractArray} || return false
+    T <: Union{AbstractRange,DenseArray,SubArray,Base.ReshapedArray} && return false
+    T in seen && return false
+    push!(seen, T)
+    return any(F -> _range_wrapper_field(F, seen), fieldtypes(T))
+end
+@generated function _range_wrapper(::Type{T}) where {T}
+    return !(T <: AbstractRange) && _range_wrapper_field(T, Base.IdSet{Type}())
+end
 @inline function classify_type(::Type{T})::ActivityKind where {T}
     T === Union{} && return ACT_CONST
     T === Any && return ACT_ACTIVE
@@ -157,6 +181,7 @@ end
     end
     if T <: AbstractArray || T <: Core.GenericMemory || T <: Core.GenericMemoryRef
         is_inactive_type(eltype(T)) && return ACT_CONST
+        T <: AbstractArray && _range_wrapper(T) && return ACT_MIXED
         return _is_value_array(T) && !_wraps_memory(T) ? ACT_ACTIVE : ACT_DUPLICATED
     end
     if T <: Base.RefValue

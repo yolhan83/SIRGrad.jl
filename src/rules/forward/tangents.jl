@@ -121,16 +121,8 @@ end
                 return y
             end
         end
-        n_min = Int(Core.Compiler.datatype_min_ninitialized(T))
-        syms = [gensym(:f) for _ in 1:n]
-        binds = [:($(syms[i]) = zero_component(getfield(x, $i))) for i in 1:n_min]
-        ex = Expr(:new, T, syms[1:n_min]...)
-        for k in (n_min + 1):n
-            ex = :(isdefined(x, $k) ?
-                   ($(syms[k]) = zero_component(getfield(x, $k));
-            $(Expr(:new, T, syms[1:k]...))) : $ex)
-        end
-        return Expr(:block, binds..., ex)
+        fields = [:(zero_component(getfield(x, $i))) for i in 1:n]
+        return _new_initialized_prefix(T, fields)
     end
     return Expr(:new, T, (:(zero_component(getfield(x, $i))) for i in 1:n)...)
 end
@@ -151,16 +143,8 @@ _zero_shared(x) = _zero_shared(x, IdDict{Any,Any}())
     if T <: Tuple
         return Expr(:tuple, (:(_zero_shared(getfield(x, $i), seen)) for i in 1:n)...)
     end
-    n_min = Int(Core.Compiler.datatype_min_ninitialized(T))
-    syms = [gensym(:f) for _ in 1:n]
-    binds = [:($(syms[i]) = _zero_shared(getfield(x, $i), seen)) for i in 1:n_min]
-    ex = Expr(:new, T, syms[1:n_min]...)
-    for k in (n_min + 1):n
-        ex = :(isdefined(x, $k) ?
-               ($(syms[k]) = _zero_shared(getfield(x, $k), seen);
-        $(Expr(:new, T, syms[1:k]...))) : $ex)
-    end
-    return Expr(:block, binds..., ex)
+    fields = [:(_zero_shared(getfield(x, $i), seen)) for i in 1:n]
+    return _new_initialized_prefix(T, fields)
 end
 function _zero_shared(x::T, seen::IdDict{Any,Any}) where {T}
     _is_fwd_inactive(T) && return x

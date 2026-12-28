@@ -12,7 +12,8 @@ function _needs_tbr_push(
     (wt.type === Nothing || isbitstype(wt.type) && sizeof(wt.type) == 0) && return false
     (ssa_idx in ctx.analysis.tbr_ssas || ssa_idx in extra_tbr) && return true
     # The analysis is exact for numbers; rules may need any array or struct that they were called with
-    return ssa_idx in ctx.rev_needed && (_holds_memory(wt) || _is_boxed_number(wt)) &&
+    return ssa_idx in ctx.rev_needed &&
+           (_holds_memory(wt) || _is_boxed_number(wt) || _has_shadow(_activity(wt.type))) &&
            !(wt.type <: Union{Core.GenericMemory,Core.GenericMemoryRef})
 end
 

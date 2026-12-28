@@ -120,7 +120,7 @@ function _accepts(::typeof(LinearAlgebra.axpby!), ts::TypeList)
 end
 function _accepts(::typeof(getindex), ts::TypeList)
     length(ts) >= 2 && _is_array_type(ts[1]) &&
-        _is_writable_array(ts[1], get_world_counter())
+        _writable_shadow(ts[1], get_world_counter())
 end
 _accepts(::typeof(setindex!), ts::TypeList) = length(ts) >= 3 && _is_array_type(ts[1])
 _accepts(::Union{typeof(ifelse),typeof(Core.ifelse)}, ts::TypeList) = length(ts) == 3
