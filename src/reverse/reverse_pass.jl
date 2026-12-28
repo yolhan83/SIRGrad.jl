@@ -513,7 +513,7 @@ function _reverse_general!(s::_RevStmt, call::CallParts)
                 R = TypeRef(widen_type(s.typ.type))
                 dy = _raw(s.dy) === nothing ?
                      Operand(_materialize_zero_val!(s.b, s.block, R,
-                         TypeRef(cotangent_type(R.type)))) : s.dy
+                    TypeRef(cotangent_type(R.type)))) : s.dy
                 d = Operand(emit!(s,
                     Expr(:call, reconstruct_mixed_tangent, _raw(sh), _raw(dy), R.type),
                     TypeRef(Any)))

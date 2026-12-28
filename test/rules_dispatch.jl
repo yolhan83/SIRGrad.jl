@@ -498,10 +498,10 @@ struct MixedConstructor{T}
     scale::T
 end
 
-@inline MixedConstructor(u::Vector{T}, scale::T, ::Val{true}) where {T} =
-    MixedConstructor{T}(u, scale)
-@noinline MixedConstructor(u::Vector{T}, scale::T, ::Val{false}) where {T} =
-    MixedConstructor{T}(u, scale)
+@inline MixedConstructor(u::Vector{T}, scale::T, ::Val{true}) where {T} = MixedConstructor{T}(
+    u, scale)
+@noinline MixedConstructor(u::Vector{T}, scale::T, ::Val{false}) where {T} = MixedConstructor{T}(
+    u, scale)
 
 struct ConstructorWrapper{T}
     inner::MixedConstructor{T}

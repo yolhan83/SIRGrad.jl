@@ -396,9 +396,10 @@ function should_block_inlining(interp::SIRGradInterpreter, mi::MethodInstance)::
         f.f === Core.kwcall && length(args) == 3 && args[2].type === typeof(sort) &&
             _is_sort_call(f, args) && return true
         _should_block_inlining_forward(interp, mi, f, args) && return true
-        return interp.config.reverse_rules && _has_reverse_rule(interp, mi, G, args)
+        return interp.config.reverse_rules && _has_reverse_rule(interp, mi, f, G, args)
     end
-    return _is_rewritten_operation(f, args, types) || _has_reverse_rule(interp, mi, G, args)
+    return _is_rewritten_operation(f, args, types) ||
+           _has_reverse_rule(interp, mi, f, G, args)
 end
 
 # CRITICAL: Block array getindex/setindex! to keep ForOp clean (no boundscheck CFG pollution)
@@ -476,7 +477,7 @@ end
 
 # The rules of SIRGrad, those of `EnzymeRules`, and those imported from ChainRules (`src/rules/`)
 function _has_reverse_rule(
-        interp::SIRGradInterpreter, mi::MethodInstance, f::FuncRef, args::TypeList)::Bool
+        interp::SIRGradInterpreter, mi::MethodInstance, f::FuncRef, target::FuncRef, args::TypeList)::Bool
     config = interp.config
     tt = TypeRef(try
         Tuple{_raw_types(args)...}
@@ -489,6 +490,12 @@ function _has_reverse_rule(
     # Its code is differentiated
     ignores_rules(f, tt) && return false
     config.enzyme_rules && has_enzyme_rule(f, tt) && return true
+    # Look up constructor rrules on the type object itself. Keep wrapper constructors
+    # transparent to AD unless the user supplies a rule: parent can expose all storage.
+    if target !== f
+        return !ignores_rules(target, tt) &&
+               has_chainrule(target, tt, config; user_only = true)
+    end
     is_imported_chainrule(f, tt) && return true
     # The rules of ChainRules.jl for Base functions are slower than differentiating their body
     in_linalg = mi.def isa Method && mi.def.module === LinearAlgebra
