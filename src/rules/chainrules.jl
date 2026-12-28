@@ -30,6 +30,10 @@ end
 # Those of `task_local_storage(key, value)` say that it has no derivative, and lose the one of the value. That of `filter`
 # would call the function of the user again for each direction.
 function _skips_chainrules(f::FuncRef, argtypes::TypeRef)::Bool
+    # Array(undef, ...) has no differentiable inputs, but its storage can
+    # become active through later writes. Keep the allocation visible to AD.
+    _is_type_below(f, Array) && argtypes.type <: Tuple{UndefInitializer,Vararg{Any}} &&
+        return true
     return _has_known_targets(f) || f.f === filter ||
            f.f === task_local_storage && length(_type_list(argtypes.type)) <= 2
 end
