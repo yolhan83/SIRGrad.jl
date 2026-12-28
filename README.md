@@ -43,13 +43,16 @@ A loop, arrays modified in place, no special type and no rewriting.
 
 ## Installation
 
-SIRGrad needs Julia 1.13 or 1.14.
+SIRGrad needs Julia 1.13 or 1.14. Once SIRGrad is in the General registry, run
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/yolhan83/SIRGrad.jl")
+Pkg.add("SIRGrad")
 Pkg.add("DifferentiationInterface")
 ```
+
+For the development version, or while registration is pending, replace `Pkg.add("SIRGrad")` with
+`Pkg.add(url = "https://github.com/yolhan83/SIRGrad.jl")`.
 
 ## A quick tour
 

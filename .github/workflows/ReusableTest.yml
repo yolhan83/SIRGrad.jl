@@ -24,9 +24,6 @@ on:
         required: false
         type: boolean
         default: false
-    secrets:
-      codecov_token:
-        required: false
 
 jobs:
   test:
@@ -42,6 +39,9 @@ jobs:
     env:
       # The groups of `test/runtests.jl` compile in parallel
       JULIA_NUM_THREADS: auto
+      # Group 4 covers structured matrices, factorizations and sparse arrays.
+      # Keep coverage instrumentation away from tests that measure allocations.
+      RUN_CODECOV: ${{ inputs.run_codecov && matrix.group == 4 }}
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -51,18 +51,17 @@ jobs:
       - name: Use Julia cache
         uses: julia-actions/cache@v3
       - uses: julia-actions/julia-buildpkg@v1
-      # Coverage changes the compiled code: the tests that count allocations would fail
       - uses: julia-actions/julia-runtest@v1
         with:
-          coverage: ${{ inputs.run_codecov }}
+          coverage: ${{ env.RUN_CODECOV }}
           test_args: "group=${{ matrix.group }}"
       - uses: julia-actions/julia-processcoverage@v1
-        if: ${{ inputs.run_codecov }}
+        if: ${{ env.RUN_CODECOV == 'true' }}
       - uses: codecov/codecov-action@v7
-        if: ${{ inputs.run_codecov }}
+        if: ${{ env.RUN_CODECOV == 'true' }}
         with:
           files: lcov.info
-          token: ${{ secrets.codecov_token }}
+          use_oidc: true
 
   jet:
     name: "JET - Julia ${{ inputs.version }}"
