@@ -748,4 +748,27 @@ end
     end
 end
 
+struct _BorderValue{T,I}
+    active::T
+    inactive::I
+end
+mutable struct _BorderWrapper{T}
+    data::Vector{Float64}
+    border::T
+end
+@noinline function _copy_border!(w::_BorderWrapper, x)
+    w.data[1] = x * w.border.active
+    return w
+end
+function _border_loss(x)
+    w = _BorderWrapper([0.0, 0.0], _BorderValue(x, 42))
+    _copy_border!(w, 2.0)
+    _copy_border!(w, 3.0)
+    return w.data[1]
+end
+@testset "Active immutable fields with inactive components in mutable storage" begin
+    backend = AutoSIRGrad(chainrules_fallback = false, enzyme_rules = false)
+    @test DI.gradient(_border_loss, backend, 2.0) == 3.0
+end
+
 end # module

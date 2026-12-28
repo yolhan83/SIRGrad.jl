@@ -191,15 +191,11 @@ function _reverse_new!(s::_RevStmt, parts::Vector{Operand})
         _raw(ds) === nothing && _throw_lost_shadow(s.typ, "its creation")
         for (k, a) in enumerate(parts)
             _is_active(s, a) || continue
-            if _struct_store(TypeRef(widen_type(s.typ.type)))
-                accum_adj!(s,
-                    a,
-                    Operand(emit!(
-                        s, Expr(:call, GlobalRef(SIRGrad, :_read_field), _raw(ds), k),
-                        _cotangent_type(s, a))))
-            else
-                _accum_part!(s, a, ds, k)
-            end
+            V = _orig_type(s, a)
+            read = _struct_store(TypeRef(widen_type(s.typ.type))) ?
+                   GlobalRef(SIRGrad, :_read_field) : Core.getfield
+            dv = emit!(s, Expr(:call, read, _raw(ds), k), V)
+            accum_adj!(s, a, Operand(_emit_element_cotangent!(s.b, s.block, dv, ds, V)))
         end
     end
     return nothing
@@ -243,8 +239,14 @@ function _reverse_field!(::typeof(Core.getfield), s::_RevStmt, call::CallParts):
             GlobalRef(SIRGrad, :_read_field), GlobalRef(SIRGrad, :_write_field!)) :
                       (Core.getfield, Core.setfield!)
         cur = emit!(s, Expr(:call, read, _raw(sh), _raw(fld)), s.typ)
+        # The field stores the primal layout, but inactive cotangent components are nothing.
+        dc = _emit_element_cotangent!(s.b, s.block, cur, sh, s.typ)
         new = emit!(s,
-            Expr(:call, GlobalRef(SIRGrad, :accumulate_tangent), cur, _raw(s.dy)), s.typ)
+            Expr(:call, GlobalRef(SIRGrad, :accumulate_tangent), dc, _raw(s.dy)),
+            _has_inactive_parts(s.typ) ? TypeRef(cotangent_type(s.typ.type)) : s.typ)
+        if _has_inactive_parts(s.typ)
+            new = emit!(s, Expr(:call, GlobalRef(SIRGrad, :_shadow_like), cur, new), s.typ)
+        end
         _run!(s, Expr(:call, write, _raw(sh), _raw(fld), new))
     end
     return true
@@ -284,7 +286,8 @@ function _reverse_field!(::typeof(Core.setfield!), s::_RevStmt, call::CallParts)
                     :call, GlobalRef(SIRGrad, :_restore_field!), _raw(o), _raw(name), saved))
         end
         act = _orig_activity(s, v)
-        act == ACT_ACTIVE && accum_adj!(s, v, Operand(dv))
+        act == ACT_ACTIVE &&
+            accum_adj!(s, v, Operand(_emit_element_cotangent!(s.b, s.block, dv, dx, V)))
         act == ACT_DUPLICATED && _accum_shadow!(s, v, dv)
         return true
     end
@@ -295,7 +298,8 @@ function _reverse_field!(::typeof(Core.setfield!), s::_RevStmt, call::CallParts)
         _raw(dx) === nothing ? TypeRef(Nothing) : V)
     if _raw(dx) !== nothing
         act = _orig_activity(s, v)
-        act == ACT_ACTIVE && accum_adj!(s, v, Operand(dv))
+        act == ACT_ACTIVE &&
+            accum_adj!(s, v, Operand(_emit_element_cotangent!(s.b, s.block, dv, dx, V)))
         act == ACT_DUPLICATED && _accum_shadow!(s, v, dv)
     end
     return true
