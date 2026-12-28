@@ -196,7 +196,8 @@ function _without_unsafe_rules(block::Block, entry::Block, arg_types::TypeList,
         argtypes = TypeRef(_tuple_type(types))
         resolve_call_rule(fn, argtypes, config) === :chainrule || continue
         is_safe = true
-        for k in _modified_by_rule(fn, argtypes, config, world)
+        modified = _modified_by_rule(fn, argtypes, config, world)
+        for k in modified
             k != 0 &&
                 _only_constant_writes(fn, argtypes, k, args[k], block,
                     activities, config, world) && continue
@@ -207,6 +208,15 @@ function _without_unsafe_rules(block::Block, entry::Block, arg_types::TypeList,
         if !is_safe
             config = _without_rule(fn, argtypes, config)
         elseif !_is_zero_copy_view_fn(fn) && _is_memory_arg(_result_type(inst))
+            # A mutating rule may return its destination. If every input is
+            # given away, only the returned array can still be used, even in a loop.
+            if !isempty(modified) && _result_type(inst).type <: AbstractArray &&
+               all(
+                   a -> _is_given_away(block, at, entry, a, arg_types, ssa_types,
+                       config, world),
+                   args)
+                continue
+            end
             watch[inst.ssa_idx] = _MemoryAccess[]
         end
     end
