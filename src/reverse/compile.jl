@@ -136,7 +136,8 @@ function compile_ad_plan_by_type(tt::TypeRef, @nospecialize(full_acts::Tuple),
         outer_config::SIRGradConfig)::CompiledADPlan
     discard = config.discard_result
     config = _with_discarded_result(config, false)
-    config = _without_own_rule(f, argtypes, config, world)
+    activities = ActivityKind[a for a in full_acts]
+    config = _without_own_rule(f, argtypes, activities, config, world)
     mi, sci, ret_type, config = _capture_reverse(
         tt, config, world, f, argtypes)
     discard || (sci = _fold_array_reduction(sci, config, world))
@@ -152,10 +153,10 @@ function compile_ad_plan_by_type(tt::TypeRef, @nospecialize(full_acts::Tuple),
         _hoist_invariants!(sci, config.verify_ir, true)
     end
     index = _analysis_index(sci)
-    config = _without_unsafe_rules(sci, arg_types, index.types, config, world)
+    config = _without_unsafe_rules(sci, arg_types, index.types, activities, config, world)
     effects = collect_call_effects(sci, arg_types, config, world, index.types)
     analysis = analyze_structured_ir(
-        sci, ActivityKind[a for a in full_acts],
+        sci, activities,
         _active_numbers(
             TypeRef(config.numbers.type), tt, full_acts);
         effects...,

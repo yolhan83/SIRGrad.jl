@@ -533,4 +533,79 @@ end
     end
 end
 
+const _cache_calls = Ref(0)
+struct _CachedInput{C}
+    u::Vector{Float64}
+    cache::C
+end
+_rule_pair(u, t) = (u, t)
+function ChainRulesCore.rrule(::typeof(_rule_pair), u, t)
+    return _rule_pair(u, t), dy -> (NoTangent(), dy[1], dy[2])
+end
+function _cached_sum(d::_CachedInput)
+    d.cache.index[] = 42
+    return 2sum(d.u)
+end
+function ChainRulesCore.rrule(::typeof(_cached_sum), d::_CachedInput)
+    function pb(dy)
+        _cache_calls[] += 1
+        return (NoTangent(), Tangent{typeof(d)}(; u = fill(2dy, length(d.u))))
+    end
+    return _cached_sum(d), pb
+end
+function _cached_loss(u, t)
+    v, grid = _rule_pair(u, t)
+    return _cached_sum(_CachedInput(v, (grid = grid, index = Ref(0))))
+end
+
+function _store_sum(x, buffer)
+    buffer[1] = 3.0
+    return sum(x)
+end
+function ChainRulesCore.rrule(::typeof(_store_sum), x, buffer)
+    function pb(dy)
+        _cache_calls[] += 1
+        return (NoTangent(), fill(dy, length(x)), ZeroTangent())
+    end
+    return _store_sum(x, buffer), pb
+end
+_store_loss(x, buffer) = dot(x, buffer) + _store_sum(x, buffer)
+_active_store_loss(x) = _store_sum(x, x) + sum(x)
+function _active_write(x, buffer)
+    buffer[1] = x[1]
+    return sum(x)
+end
+function ChainRulesCore.rrule(::typeof(_active_write), x, buffer)
+    return _active_write(x, buffer), dy -> (NoTangent(), fill(dy, length(x)), ZeroTangent())
+end
+_lost_write(x, buffer) = _active_write(x, buffer) + buffer[1]
+
+@testset "ChainRules writes respect the activity of the destination" begin
+    x = [1.0, 2.0]
+    for enabled in (true, false)
+        b = AutoSIRGrad(chainrules_fallback = enabled, enzyme_rules = false,
+            chainrules_warn = false)
+        _cache_calls[] = 0
+        @test DI.gradient(_cached_loss, b, x, DI.Constant([0.0, 1.0])) == [2.0, 2.0]
+        @test _cache_calls[] == Int(enabled)
+        _cache_calls[] = 0
+        @test DI.gradient(_store_loss, b, x, DI.Constant([5.0, 6.0])) == [6.0, 7.0]
+        @test _cache_calls[] == Int(enabled)
+        _cache_calls[] = 0
+        @test DI.gradient(_active_store_loss, b, copy(x)) == [0.0, 2.0]
+        @test _cache_calls[] == 0
+        @test_throws ArgumentError DI.gradient(_lost_write, b, x, DI.Constant(zeros(2)))
+    end
+end
+
+@testset "Structured constructors preserve backing storage" begin
+    A = [1.0 2.0; 3.0 4.0]
+    for W in (UpperTriangular, LowerTriangular, UnitUpperTriangular,
+        UnitLowerTriangular, Symmetric, Hermitian)
+        f = x -> sum(abs2, parent(Base.@noinline W(x)))
+        @test DI.gradient(f, _AUDIT_R, A) == 2A
+        @test DI.gradient(f, _AUDIT_F, A) == 2A
+    end
+end
+
 end # module

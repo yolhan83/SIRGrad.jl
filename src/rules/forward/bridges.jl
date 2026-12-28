@@ -199,6 +199,7 @@ the rules of ChainRules.jl itself do not count. A rule that always returns `noth
 """
 function has_frule(f::FuncRef, argtypes::TypeRef, config::SIRGradConfig;
         user_only::Bool = false)::Bool
+    _structural_constructor(f) && return false
     imported = is_imported_chainrule(f, argtypes)
     (imported || config.chainrules_fallback) || return false
     skip_chainrules = user_only || _skips_chainrules(f, argtypes)

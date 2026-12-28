@@ -395,6 +395,10 @@ function should_block_inlining(interp::SIRGradInterpreter, mi::MethodInstance)::
     if forward
         f.f === Core.kwcall && length(args) == 3 && args[2].type === typeof(sort) &&
             _is_sort_call(f, args) && return true
+        if G !== f && !interp.config.reverse_rules
+            tt = TypeRef(_tuple_type(types))
+            !ignores_rules(G, tt) && has_frule(G, tt, interp.config) && return true
+        end
         _should_block_inlining_forward(interp, mi, f, args) && return true
         return interp.config.reverse_rules && _has_reverse_rule(interp, mi, f, G, args)
     end
@@ -490,11 +494,9 @@ function _has_reverse_rule(
     # Its code is differentiated
     ignores_rules(f, tt) && return false
     config.enzyme_rules && has_enzyme_rule(f, tt) && return true
-    # Look up constructor rrules on the type object itself. Keep wrapper constructors
-    # transparent to AD unless the user supplies a rule: parent can expose all storage.
+    # A constructor is called on T, not on Type{T}.
     if target !== f
-        return !ignores_rules(target, tt) &&
-               has_chainrule(target, tt, config; user_only = true)
+        return !ignores_rules(target, tt) && has_chainrule(target, tt, config)
     end
     is_imported_chainrule(f, tt) && return true
     # The rules of ChainRules.jl for Base functions are slower than differentiating their body

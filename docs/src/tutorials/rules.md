@@ -166,6 +166,23 @@ error that names the function: ignore its rules with `SIRGrad.@ignore_rules` (be
 for it, whose shadow can share the memory of that of the argument. SIRGrad ignores the rules of ComponentArrays itself,
 which are written for Zygote.
 
+A write to a constant argument or an inactive cache field does not by itself
+disqualify an `rrule`. SIRGrad still checks for active values written into constant
+memory and read back later. If the destination cannot be identified as inactive,
+the usual restrictions on mutation apply.
+
+### Structured results
+
+SIRGrad differentiates the constructors of symmetric, Hermitian, symmetric
+tridiagonal and triangular wrappers structurally. For example,
+`sum(abs2, parent(UpperTriangular(A)))` depends on the entire backing matrix.
+A triangular cotangent alone cannot communicate the lower triangle.
+
+For other types, a ChainRules rule must support the way its result is used.
+If a wrapper hides part of its storage and the loss reads that storage directly,
+a rule for the mathematical value can silently drop derivatives. Use
+`@ignore_rules` to differentiate the body in that case.
+
 ### When a rule changes the result type
 
 SIRGrad assumes that each `rrule` follows the ChainRules contract and returns the primal result of the call

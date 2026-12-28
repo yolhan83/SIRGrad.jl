@@ -520,7 +520,8 @@ function _reverse_general!(s::_RevStmt, call::CallParts)
             end
             _raw(d) === nothing || _reverse_chainrule!(s, args, tape, d)
             _has_overwritten(s) &&
-                _restore_rule_arrays!(ctx, s.b, s.block, s.am, s.idx, args)
+                emit!(s, Expr(:call, _restore_memory!, _pop_overwritten!(s)),
+                    TypeRef(Nothing))
         elseif kind === :enzyme
             _reverse_enzyme!(s, call, tape, d)
         elseif kind === :rule

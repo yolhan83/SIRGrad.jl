@@ -639,9 +639,12 @@ function _augment_general!(s::_FwdStmt, call::CallParts)
     if s.typ.type <: AbstractArray && _ssa_key(s.idx) in ctx.analysis.written_roots &&
        (kind === :chainrule || kind === :const) &&
        _safe_resolve_call_rule(fn, types, ctx.config) === :chainrule
-        # Nothing else uses the arguments that the function modifies (`_without_unsafe_rules`)
+        # A constant argument can still alias the result. Only exclude active
+        # arrays given away to the rule.
         modified = _modified_by_rule(fn, types, ctx.config, ctx.world)
-        kept = Operand[args[k] for k in eachindex(args) if !(k in modified)]
+        kept = Operand[args[k]
+                       for k in eachindex(args)
+                       if !(k in modified) || _orig_activity(s, args[k]) == ACT_CONST]
         emit!(s,
             Expr(:call, _check_rule_alias, _raw(s.am.val_map[SSAValue(s.idx)]),
                 _raw(resolve_val(s, call.callee)), _raws(_resolve_all(s, kept))...),
@@ -705,7 +708,16 @@ function _augment_chainrule!(s::_FwdStmt, call::CallParts, types::TypeRef)
     _check_rrule_type(ctx, fn, types, s.typ)
     _warn_chainrule(ctx.config, fn, types)
     # The code before the call may need, in reverse, what the function overwrites
-    _is_overwrite(s) && _save_rule_arrays!(ctx, s.b, s.block, s.am, s.idx, call.args)
+    if _is_overwrite(s)
+        # A written cache may be inside a struct. Save only targets needed
+        # by earlier statements, using the same snapshots as constant writes.
+        targets = ctx.analysis.restored_targets[s.idx]
+        ts = _map_types(a -> _orig_type(a, ctx.arg_types, ctx.ssa_types).type, targets)
+        T = TypeRef(widen_type(infer_return_type(
+            FuncRef(_save_memory), _tuple_type(ts), ctx.world)))
+        saved = emit!(s, Expr(:call, _save_memory, _raws(_resolve_all(s, targets))...), T)
+        _record_overwritten!(s, ctx.ow_slots, saved, T)
+    end
     tt = TypeRef(Tuple{SIRGradRuleConfig,Core.Typeof(fn.f),_params(types.type)...})
     inferred = TypeRef(infer_return_type(FuncRef(chainrule_fwd), tt.type, ctx.world))
     R, P = TypeRef(_tuple_element_type(inferred, 1)),

@@ -46,28 +46,82 @@ function _without_rule(f::FuncRef, argtypes::TypeRef, config::SIRGradConfig)
             config.ignored_rules.type,_call_signature(f, argtypes).type}))
 end
 
+# A rule needs exclusive access only for writes to differentiable memory.
+# Retain the full write summary for constant-write checks and primal restoration.
+# Follow a known field through local immutable construction to its actual input.
+function _constant_destination(T::TypeRef, path::UInt, x::Operand,
+        block::Union{Block,Nothing}, activities::Vector{ActivityKind}, aliased::Bool)::Bool
+    if !aliased && _raw(x) isa Argument
+        i = _id(x)
+        checkbounds(Bool, activities, i) && activities[i] == ACT_CONST && return true
+    end
+    _inactive(T.type) && return true
+    path == 0 && return false
+    i = Int(path & 0xffff)
+    T.type isa DataType && isconcretetype(T.type) &&
+        !(T.type <: Union{AbstractArray,Core.GenericMemory,Core.GenericMemoryRef}) &&
+        1 <= i <= fieldcount(T.type) || return false
+    field = Operand(nothing)
+    if block !== nothing && _raw(x) isa SSAValue && !ismutabletype(T.type)
+        j = findfirst(==(_id(x)), block.body.ssa_idxes)
+        if j !== nothing
+            stmt = _statement(block.body.stmts[j])
+            if stmt isa Expr && stmt.head === :new && i < length(stmt.args)
+                field = Operand(stmt.args[i + 1])
+            else
+                call = _extract_call(stmt)
+                call.fn.f === Core.tuple && i <= length(call.args) && (field = call.args[i])
+            end
+        end
+    end
+    return _constant_destination(TypeRef(fieldtype(T.type, i)), path >> 16,
+        field, block, activities, aliased)
+end
+
+function _only_constant_writes(f::FuncRef, argtypes::TypeRef, k::Int, x::Operand,
+        block::Union{Block,Nothing}, activities::Vector{ActivityKind},
+        config::SIRGradConfig, world::UInt)::Bool
+    k > 0 || return false
+    T = TypeRef(_params(argtypes.type)[k])
+    found = false
+    for a in _memory_summary(_call_signature(f, argtypes), config, world).accesses
+        a.proven && a.site.kind == _SITE_ARG && a.site.id == k + 1 || continue
+        found = true
+        _constant_destination(T, _field_bits(a.site.path), x, block, activities,
+            config.aliased) || return false
+    end
+    return found
+end
+
 # The function differentiated belongs to nobody that could give its arguments away
 function _without_own_rule(
-        f::FuncRef, argtypes::TypeRef, config::SIRGradConfig, world::UInt)::SIRGradConfig
+        f::FuncRef, argtypes::TypeRef, activities::Vector{ActivityKind},
+        config::SIRGradConfig, world::UInt)::SIRGradConfig
     (f.f === nothing || f.f isa Core.Builtin) && return config
     resolve_call_rule(f, argtypes, config) === :chainrule || return config
-    isempty(_modified_by_rule(f, argtypes, config, world)) && return config
-    return _without_rule(f, argtypes, config)
+    for k in _modified_by_rule(f, argtypes, config, world)
+        _only_constant_writes(f, argtypes, k, Operand(Argument(k + 1)), nothing,
+            activities, config, world) || return _without_rule(f, argtypes, config)
+    end
+    return config
 end
 
 # The configuration in which the rules that the calls of `sci` cannot take are ignored
 function _without_unsafe_rules(sci::StructuredIRCode, arg_types::TypeList,
-        ssa_types::TypeMap, config::SIRGradConfig, world::UInt)::SIRGradConfig
-    return _without_unsafe_rules(sci.entry, sci.entry, arg_types, ssa_types, config, world)
+        ssa_types::TypeMap, activities::Vector{ActivityKind},
+        config::SIRGradConfig, world::UInt)::SIRGradConfig
+    return _without_unsafe_rules(
+        sci.entry, sci.entry, arg_types, ssa_types, activities, config, world)
 end
 function _without_unsafe_rules(block::Block, entry::Block, arg_types::TypeList,
-        ssa_types::TypeMap, config::SIRGradConfig, world::UInt)::SIRGradConfig
+        ssa_types::TypeMap, activities::Vector{ActivityKind},
+        config::SIRGradConfig, world::UInt)::SIRGradConfig
     for (at, inst) in enumerate(instructions(block))
         stmt = _statement(inst)
         if stmt isa ControlFlowOp
             for b in _child_blocks(stmt)
                 config = _without_unsafe_rules(
-                    b, entry, arg_types, ssa_types, config, world)
+                    b, entry, arg_types, ssa_types, activities, config, world)
             end
             continue
         end
@@ -80,6 +134,9 @@ function _without_unsafe_rules(block::Block, entry::Block, arg_types::TypeList,
         resolve_call_rule(fn, argtypes, config) === :chainrule || continue
         is_safe = true
         for k in _modified_by_rule(fn, argtypes, config, world)
+            k != 0 &&
+                _only_constant_writes(fn, argtypes, k, args[k], block,
+                    activities, config, world) && continue
             is_safe = is_safe && k != 0 &&
                       _is_given_away(
                           block, at, entry, args[k], arg_types, ssa_types, config, world)
