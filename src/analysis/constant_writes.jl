@@ -706,13 +706,30 @@ end
 # Stands for the `Task` that runs the code, which is only known at run time
 const _TASK_MEMORY = Ref{Any}(nothing)
 
+# A bulk copy may use untyped pointers. Recover the storage type from the
+# destination sites before treating the copied values as shared references.
+function _copies_values(s::_MemoryFlow, site::_Site)::Bool
+    site.path == 0 || return false
+    T = if site.kind == _SITE_LOCAL
+        TypeRef(get(s.index.types, Int(site.id), Any))
+    elseif site.kind == _SITE_ARG
+        s.arg_types[Int(site.id)]
+    else
+        return false
+    end
+    return T.type <: Union{Array,Core.GenericMemory} && isbitstype(_eltype(T.type)) &&
+           !_keeps_references(T)
+end
+
 function _foreign_flow!(s::_MemoryFlow, out::_Value, id::Int, stmt::Expr)
     args, name = _operands(stmt.args[6:end]), _foreigncall_name(stmt)
     source = name === :jl_genericmemory_copyto ? 3 : name in (:memmove, :memcpy) ? 2 : 0
     if source != 0 && length(args) >= source
         v = _value(s, args[source])
-        _write!(s, _targets(s, args[1]), _all_deps(s, v), _inner_objects(s, v),
-            _targets(s, args[1]), true)
+        targets = _targets(s, args[1])
+        objects = all(x -> _copies_values(s, x), targets) ? Set{_Site}() :
+                  _inner_objects(s, v)
+        _write!(s, targets, _all_deps(s, v), objects, targets, true)
     elseif name === :jl_get_current_task
         # What a task holds, as with `task_local_storage`, outlives the call: it is like a global
         _merge!(out, _global_value(s, Constant(_TASK_MEMORY)))

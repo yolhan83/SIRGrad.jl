@@ -375,6 +375,27 @@ end
     @test rule.source === :EnzymeRules && rule.used
 end
 
+const _audit_copy_calls = Ref(0)
+function _audit_bulk_copy(x)
+    y = similar(x)
+    return unsafe_copyto!(y, 1, x, 1, length(x))
+end
+function ChainRulesCore.rrule(::typeof(_audit_bulk_copy), x::Vector{Float64})
+    _audit_copy_calls[] += 1
+    return _audit_bulk_copy(x), dy -> (NoTangent(), unthunk(dy))
+end
+
+@testset "Bulk copies retain values without sharing numeric storage" begin
+    function write_after_copy(x)
+        y = _audit_bulk_copy(x)
+        x[1] = x[2]
+        return sum(y) + x[1]
+    end
+    _audit_copy_calls[] = 0
+    @test DI.gradient(write_after_copy, _AUDIT_R, [1.0, 2.0]) == [1.0, 2.0]
+    @test _audit_copy_calls[] == 1
+end
+
 # The result of an `rrule` that shares the memory of an argument, and in which the code writes later: the rule does not
 # see the write. An explicit error, which names `@ignore_rules`; with it, the code of the function is differentiated.
 _audit_first2(x) = view(x, 1:2)
