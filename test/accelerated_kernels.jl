@@ -187,6 +187,9 @@ end
 end
 @testset "AK.mapreduce Broadcasted / multi-array" begin
     @test Array(DI.gradient(z -> AK.mapreduce(*, +, z, wt), rev, copy(x))) ≈ u
+    @test Array(DI.gradient(z -> mapreduce(*, +, z, wt), rev, copy(x))) ≈ u
+    @test only(DI.pushforward(z -> mapreduce(*, +, z, wt), fwd, copy(x), (dir,))) ≈
+          sum(u .* reverse(u))
     @test only(DI.pushforward(z -> AK.mapreduce(*, +, z, wt), fwd, copy(x), (dir,))) ≈
           sum(u .* reverse(u))
     t1, t2 = DI.pushforward(z -> AK.mapreduce(*, +, z, wt), fwd, copy(x), (dir, wt))
