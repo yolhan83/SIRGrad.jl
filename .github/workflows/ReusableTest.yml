@@ -40,7 +40,9 @@ jobs:
       # The groups of `test/runtests.jl` compile in parallel
       JULIA_NUM_THREADS: auto
       # Allocation assertions skip automatically when --code-coverage is active.
-      RUN_CODECOV: ${{ inputs.run_codecov }}
+      # Group 6 (`forward_dit.jl` GPU 2nd-order broadcast) is excluded because
+      # coverage instrumentation in `src/` breaks `GPUArrays` element-type inference on Julia 1.13.
+      RUN_CODECOV: ${{ inputs.run_codecov && matrix.group != 6 }}
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -50,9 +52,17 @@ jobs:
       - name: Use Julia cache
         uses: julia-actions/cache@v3
       - uses: julia-actions/julia-buildpkg@v1
+      # Instrument only `src/` (`@src`), not `test/`, so `:code_coverage_effect` does not
+      # alter `Base.infer_effects` on test helpers (`rules_dispatch.jl`, `reverse.jl`).
+      - name: Run tests with coverage
+        if: ${{ env.RUN_CODECOV == 'true' }}
+        run: |
+          julia --project=test -e 'using Pkg; Pkg.instantiate()'
+          julia --code-coverage=@src --check-bounds=yes --project=test test/runtests.jl "group=${{ matrix.group }}"
       - uses: julia-actions/julia-runtest@v1
+        if: ${{ env.RUN_CODECOV != 'true' }}
         with:
-          coverage: ${{ env.RUN_CODECOV }}
+          coverage: false
           test_args: "group=${{ matrix.group }}"
       - uses: julia-actions/julia-processcoverage@v1
         if: ${{ env.RUN_CODECOV == 'true' }}
@@ -86,8 +96,6 @@ jobs:
     runs-on: ${{ inputs.os }}
     continue-on-error: ${{ inputs.allow_failure }}
     timeout-minutes: 60
-    env:
-      RUN_CODECOV: ${{ inputs.run_codecov }}
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -96,20 +104,10 @@ jobs:
           arch: ${{ inputs.arch }}
       - name: Use Julia cache
         uses: julia-actions/cache@v3
-      # The kernels run on the processor, with an environment of their own (see the file)
+      # The kernels run on the processor, with an environment of their own (see the file).
+      # Do not enable `--code-coverage=user` here: coverage instrumentation in `src/` prevents
+      # constant folding inside GPUCompiler/POCL device IR.
       - name: Run the tests of the kernels
         run: |
           julia --project=test/kernels -e 'using Pkg; Pkg.instantiate()'
-          COV_FLAG=""
-          if [ "$RUN_CODECOV" = "true" ]; then
-            COV_FLAG="--code-coverage=user"
-          fi
-          julia $COV_FLAG --project=test/kernels test/kernels/runtests.jl
-      - uses: julia-actions/julia-processcoverage@v1
-        if: ${{ env.RUN_CODECOV == 'true' }}
-      - uses: codecov/codecov-action@v7
-        if: ${{ env.RUN_CODECOV == 'true' }}
-        with:
-          files: lcov.info
-          name: "kernels"
-          use_oidc: true
+          julia --project=test/kernels test/kernels/runtests.jl
