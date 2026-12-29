@@ -400,7 +400,8 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
             SIRGrad.execute_ad!(p, 1.0, f, xs_arg)
             return @allocated SIRGrad.execute_ad!(p, 1.0, f, xs_arg)
         end
-        @test _alloc_exec(plp, f_lp8, xs) == 0
+        # Coverage instrumentation adds allocations; check only without --code-coverage.
+        @test _alloc_exec(plp, f_lp8, xs)==0 skip=Base.JLOptions().code_coverage != 0
     end
 
     @testset "Unified scalar table, Float32 accuracy, and world-age cache" begin
@@ -455,7 +456,8 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
         @test SIRGrad._may_share(_AuditTwoBuffers)
         shadow_bytes(x) = (SIRGrad.make_shadow(x); @allocated SIRGrad.make_shadow(x))
         zeros_bytes(v) = (zero(v); @allocated zero(v))
-        @test shadow_bytes(buf) <= zeros_bytes(buf.v) + 2 * sizeof(_AuditBuffers)
+        @test shadow_bytes(buf)<=zeros_bytes(buf.v) + 2 * sizeof(_AuditBuffers) skip=Base.JLOptions().code_coverage !=
+                                                                                     0
         v = [1.0, 2.0]
         d2 = @inferred SIRGrad.make_shadow(_AuditTwoBuffers(v, v))
         @test d2.v === d2.w

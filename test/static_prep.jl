@@ -148,8 +148,9 @@ _sp_call_oc(x::Float64, g) = g(x)
         value_and_gradient(p, f, x); @allocated value_and_gradient(p, f, x))
         _alloc_f(p, f::F, x::Float64, dx::Float64) where {F} = (
         value_and_pushforward(p, f, x, dx); @allocated value_and_pushforward(p, f, x, dx))
-        @test _alloc_r(sp_r, f_s, 1.5) == 0
-        @test _alloc_f(sp_f, f_s, 1.5, 1.0) == 0
+        under_cov = Base.JLOptions().code_coverage != 0
+        @test _alloc_r(sp_r, f_s, 1.5)==0 skip=under_cov
+        @test _alloc_f(sp_f, f_s, 1.5, 1.0)==0 skip=under_cov
     end
 
     @testset "Build-time rejection of dynamic & recursive closures" begin
@@ -339,8 +340,9 @@ end
     SIRGrad.value_and_gradient(sp_xx, f_xx, 1.0)
     SIRGrad.value_and_gradient(sp_xx, f_xx, 1.0)
     SIRGrad.value_and_gradient(sp_xx, f_xx, 1.0)
-    @test (@allocated SIRGrad.value_and_gradient(sp_xx, f_xx, 1.0)) == 0
-    @test (@allocated SIRGrad.gradient(sp_xx, f_xx, 1.0)) == 0
+    under_cov = Base.JLOptions().code_coverage != 0
+    @test (@allocated SIRGrad.value_and_gradient(sp_xx, f_xx, 1.0))==0 skip=under_cov
+    @test (@allocated SIRGrad.gradient(sp_xx, f_xx, 1.0))==0 skip=under_cov
     # value_and_gradient! and value_and_pullback on a corrected form
     buf = Ref(0.0)
     SIRGrad.value_and_gradient!(sp_xx, buf, f_xx, 2.0)

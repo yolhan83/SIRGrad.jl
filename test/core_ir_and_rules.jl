@@ -67,7 +67,8 @@
     end
     _test_tape_zero_alloc(tape)
     @test (@inferred _test_tape_zero_alloc(tape)) == (3.14, true)
-    @test (@allocated _test_tape_zero_alloc(tape)) == 0
+    @test (@allocated _test_tape_zero_alloc(tape))==0 skip=Base.JLOptions().code_coverage !=
+                                                           0
 
     # Plan cache reuse per MethodInstance across different array sizes & thread safety
     clear_plan_cache!()

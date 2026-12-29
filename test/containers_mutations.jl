@@ -376,7 +376,7 @@ end
     p, g = DI.prepare_gradient(f, R, x), zero(x)
     alloc(f, g, p, x) = (
     DI.gradient!(f, g, p, R, x); @allocated DI.gradient!(f, g, p, R, x))
-    @test alloc(f, g, p, x) <= 64
+    @test alloc(f, g, p, x)<=64 skip=Base.JLOptions().code_coverage != 0
 end
 
 @testset "Loops, orders and GPU" begin

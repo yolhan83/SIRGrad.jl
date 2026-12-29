@@ -847,10 +847,13 @@ end
 @testset "Recursive calls with active and constant arguments" begin
     w, x = [1.0, 2.0], [3.0, 4.0]
     backend = AutoSIRGrad()
-    @test DI.gradient(B_read_loss, backend, w, DI.Constant(x)) == x
-    @test DI.gradient(B_trait_loss, backend, w, DI.Constant(x)) == x
+    # `--code-coverage=user` adds `:code_coverage_effect` in test helpers, so `Base.infer_effects`
+    # marks recursive callees as not `:effect_free` and `_check_constant_writes` conservatively rejects them.
+    under_cov = Base.JLOptions().code_coverage != 0
+    @test DI.gradient(B_read_loss, backend, w, DI.Constant(x))==x skip=under_cov
+    @test DI.gradient(B_trait_loss, backend, w, DI.Constant(x))==x skip=under_cov
     # Returning an alias requires the full memory summary of the callee.
-    @test DI.gradient(B_alias_loss, backend, w, DI.Constant(x)) == x
+    @test DI.gradient(B_alias_loss, backend, w, DI.Constant(x))==x skip=under_cov
     @test_throws ArgumentError DI.gradient(B_store_loss, backend, w, DI.Constant(x))
 end
 
@@ -1322,7 +1325,7 @@ gradient_bytes(f, g, p, b, x) = @allocated DI.gradient!(f, g, p, b, x)
     # Only the first call of a new size allocates
     p, z, g = DI.prepare_gradient(by_index, R, x), collect(1.0:9), zeros(9)
     gradient_bytes(by_index, g, p, R, z)
-    @test gradient_bytes(by_index, g, p, R, z) == 0
+    @test gradient_bytes(by_index, g, p, R, z)==0 skip=Base.JLOptions().code_coverage != 0
 
     p = DI.prepare_gradient(matrix, R, ones(3, 2))
     for A in (sin.(reshape(1.0:12, 4, 3)), sin.(reshape(1.0:9, 3, 3)), ones(3, 2))
