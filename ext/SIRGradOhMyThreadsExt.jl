@@ -512,6 +512,8 @@ struct _UnpackedForeachRun
     orders::Vector{Int}
 end
 
+const _SMALL_COPY = 4096
+
 function _may_run_parallel(
         kinds::Vector{Symbol}, dfields::Tuple, tapes::Vector)::Bool
     copied = 0
@@ -525,7 +527,7 @@ function _may_run_parallel(
             shared += length(d)
         end
     end
-    copied <= max(SIRGrad._SMALL_COPY, shared) && return true
+    copied <= max(_SMALL_COPY, shared) && return true
     recorded = 0
     for t in tapes
         recorded += sum(SIRGrad.checkpoint_ptrs(t); init = 0)
@@ -623,7 +625,7 @@ function _replay_unpacked!(run::_UnpackedForeachRun)
                 kinds[k] === :private || continue
                 dx = dfields[k]
                 len = length(dx)
-                if len > SIRGrad._SMALL_COPY
+                if len > _SMALL_COPY
                     _run_tasks(run.split, n) do _, c
                         part = (div((c - 1) * len, n) + 1):div(c * len, n)
                         for j in (n - 1):-1:1
