@@ -804,7 +804,7 @@ end
             done_val[] = true
             wait(t_val)
         end
-        # `notify(c, active_val)` (2-arg data transfer) is not treated as inactive
+        # `notify(c, active_val)` (2-arg data transfer) errors without deadlocking waiting tasks
         function cond_notify_active(z)
             c = Threads.Condition()
             lock(c) do
@@ -813,6 +813,29 @@ end
             return z[1]^2
         end
         @test_throws ArgumentError DI.pushforward(cond_notify_active, FWD, x, (x,))
+        function cond_threads_active_transfer(z)
+            c = Threads.Condition()
+            ready = Base.Event()
+            out = zeros(1)
+            @threads for i in 1:2
+                if i == 1
+                    lock(c) do
+                        notify(ready)
+                        out[1] = wait(c)
+                    end
+                else
+                    wait(ready)
+                    lock(c) do
+                        notify(c, z[1]^2)
+                    end
+                end
+            end
+            return out[1]
+        end
+        if Threads.nthreads() >= 2
+            @test_throws "cannot propagate derivatives through `notify`" DI.pushforward(
+                cond_threads_active_transfer, FWD, x, (x,))
+        end
         # Reverse mode still refuses synchronization primitives
         @test_throws ArgumentError DI.gradient(reentrant_do, REV, x)
     end

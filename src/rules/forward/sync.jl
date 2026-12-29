@@ -119,14 +119,23 @@ xs::Tuple{NamedTuple,typeof(notify),_BaseCondition}, ::Tuple) = (
     Core.kwcall(xs...), nothing)
 @inline function forward_rule(
         ::typeof(notify), xs::Tuple{_BaseCondition,Any}, dxs::Tuple)
-    dxs[2] === nothing || throw(ArgumentError(
-        "SIRGrad forward mode cannot propagate derivatives through `notify` with an active value."))
+    if dxs[2] !== nothing
+        err = ArgumentError(
+            "SIRGrad forward mode cannot propagate derivatives through `notify` with an active value.")
+        # Wake any waiting tasks with the error so `@threads`/`@sync` cannot deadlock.
+        notify(xs[1], err; error = true)
+        throw(err)
+    end
     return notify(xs...), nothing
 end
 @inline function forward_rule(::typeof(Core.kwcall),
         xs::Tuple{NamedTuple,typeof(notify),_BaseCondition,Any}, dxs::Tuple)
-    dxs[4] === nothing || throw(ArgumentError(
-        "SIRGrad forward mode cannot propagate derivatives through `notify` with an active value."))
+    if dxs[4] !== nothing
+        err = ArgumentError(
+            "SIRGrad forward mode cannot propagate derivatives through `notify` with an active value.")
+        notify(xs[3], err; error = true)
+        throw(err)
+    end
     return Core.kwcall(xs...), nothing
 end
 
