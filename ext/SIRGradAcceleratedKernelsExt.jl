@@ -65,11 +65,11 @@ const Predicate = Union{typeof(AK.count),typeof(AK.any),typeof(AK.all),typeof(AK
 const Scalar = Union{typeof(AK.sum),typeof(AK.prod),typeof(AK.minimum),typeof(AK.maximum),
     typeof(AK.mapreduce),typeof(AK.reduce)}
 const Items = Tuple{NamedTuple{(:items,),<:Tuple{Vec}},typeof(AK.findall),Any,Vec}
-const Dim = Tuple{
-    NamedTuple{(:overwrite,),Tuple{Bool}},typeof(AK.mapreducedim!),Any,Op,Vec,Vec}
-
 # An index collection has no device of its own. Its mapper may carry the active arrays.
 const IndexSource = Union{AbstractRange{<:Integer},CartesianIndices,LinearIndices}
+const Dim = Tuple{NamedTuple,typeof(AK.mapreducedim!),Any,Any,
+    AbstractGPUArray,Union{AbstractGPUArray,IndexSource}}
+const DimPos = Tuple{Any,Any,AbstractGPUArray,Union{AbstractGPUArray,IndexSource}}
 const BackendMap = Tuple{NamedTuple{(:backend,),<:Tuple{KA.Backend}},
     typeof(AK.mapreduce),Any,Op,Union{IndexSource,Vec}}
 
@@ -88,7 +88,10 @@ function record_operation(cfg, f, args, sh, dest)
         return f(args...), nothing, (nothing, saved)
     end
     explicit = f === Core.kwcall && args isa BackendMap
-    mapper = explicit ? 3 : f === AK.mapreduce ? 1 : 0
+    dimkw = f === Core.kwcall && args isa Dim
+    dimkw && SG.by_value(cfg, 1) &&
+        throw(ArgumentError("Active keyword arguments in AK.mapreducedim! are unsupported"))
+    mapper = explicit || dimkw ? 3 : f === AK.mapreduce || f === AK.mapreducedim! ? 1 : 0
     arrays = IdDict{Any,Any}()
     for (i, (a, d)) in enumerate(zip(args, sh))
         if i == mapper
@@ -99,12 +102,12 @@ function record_operation(cfg, f, args, sh, dest)
             arrays[a] = d
         elseif a isa Function && !Base.issingletontype(typeof(a))
             throw(ArgumentError("Only stateless functions are supported by this AK adapter"))
-        elseif a isa Vec
+        elseif a isa AbstractGPUArray
             arrays[a] = d
         end
     end
     backend = explicit ? args[1].backend :
-              AK.get_backend(first(a for a in args if a isa Vec))
+              AK.get_backend(first(a for a in args if a isa AbstractGPUArray))
     AK.runs_threads(backend) && throw(ArgumentError("Expected an AK device backend"))
     b = Recording(backend, cfg, arrays, Any[])
     saved = dest != 0 && SG.must_restore(cfg) ? copy(args[dest]) : nothing
@@ -159,6 +162,7 @@ for (F, A, i) in (
     (typeof(AK.accumulate!), Tuple{Op,Vec,Vec}, 2),
     (typeof(AK.mapreduce), Tuple{Any,Op,Vec}, 0),
     (typeof(Core.kwcall), BackendMap, 0),
+    (typeof(AK.mapreducedim!), DimPos, 3),
     (typeof(Core.kwcall), Dim, 5),
     (typeof(Core.kwcall), Items, 0))
     @eval begin

@@ -147,6 +147,27 @@ check("Base.mapreduce init", z -> mapreduce(abs2, +, z; init = 1.0f0), 2v)
 struct _SqFunctor end
 (::_SqFunctor)(z) = z * z
 check("functor mapreduce", z -> AK.mapreduce(_SqFunctor(), +, z), 2v)
+@testset "AK.mapreducedim! signatures" begin
+    @test Array(DI.gradient(
+        z -> sum(AK.mapreducedim!(abs2, +, JLArray(Float32[10]), z)), rev, copy(x))) ≈ 2v
+    @test Array(DI.gradient(
+        z -> sum(AK.mapreducedim!(abs2, +, JLArray(Float32[10]), z; init = 1.0f0)),
+        rev, copy(x))) ≈ 2v
+    @test Array(DI.gradient(
+        z -> sum(mapreduce(abs2, +, z; dims = 1, init = 1.0f0)), rev, copy(x))) ≈ 2v
+    M = JLArray(reshape(v, 4, 4))
+    @test Array(DI.gradient(
+        A -> sum(mapreduce(abs2, +, A; dims = 2, init = 1.0f0)), rev, M)) ≈
+          reshape(2v, 4, 4)
+    r = JLArray(Float32[10])
+    @test Array(DI.gradient(
+        dst -> sum(AK.mapreducedim!(abs2, +, copy(dst), x)), rev, r)) ≈ Float32[1]
+    @test Array(DI.gradient(
+        dst -> sum(AK.mapreducedim!(abs2, +, copy(dst), x; init = 1.0f0)), rev, r)) ≈
+          Float32[0]
+    @test_throws ArgumentError DI.derivative(
+        a -> sum(AK.mapreducedim!(abs2, +, JLArray(Float32[0]), x; init = a)), rev, 1.0f0)
+end
 check("repeat", z -> sum(AK.select(z, [2, 2, 2, 9])),
     Float32.(3 .* ((1:16) .== p0[2]) .+ ((1:16) .== p0[9])))
 check("reuse", z -> sum(z) + AK.mapreduce(abs2, +, z) + sum(AK.cumsum(z)),
