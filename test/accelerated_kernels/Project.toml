@@ -13,6 +13,6 @@ SIRGrad = "92d21c81-0b52-4009-8238-f3f47393780a"
 SIRGrad = {path = "../.."}
 
 [compat]
-AcceleratedKernels = "=0.5.16"
+AcceleratedKernels = "0.5.16"
 KernelAbstractions = "0.10.10"
 JLArrays = "0.5.2"
