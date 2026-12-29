@@ -25,7 +25,8 @@ makedocs(;
         ],
         "Explanation" => [
             "Architecture" => "explanation/architecture.md",
-            "Limitations" => "explanation/limitations.md"
+            "Limitations" => "explanation/limitations.md",
+            "Developer guide" => "explanation/developer_guide.md"
         ],
         "API reference" => "reference/api.md"
     ],
