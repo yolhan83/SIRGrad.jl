@@ -64,6 +64,37 @@ for dims in ((8, 8), (3, 7, 5), (8201,))
     a = JLArray(randn(Float32, dims))
     @test Array(DI.gradient(cartesian_loss, rev, a)) ≈ 2Array(a)
 end
+pair(t) = (t, t * t)
+combine(a, b) = (a[1] + b[1], a[2] + b[2])
+function moments(x, ::Val{D}) where {D}
+    AK.mapreduce(pair, combine, x; dims = D, init = (0.0f0, 0.0f0))
+end
+moment_score(t) = 2.0f0 * t[1] - 3.0f0 * t[2]
+function active_initial(x)
+    moment_score(AK.mapreduce(pair, combine, x; init = (sum(x), sum(abs2, x))))
+end
+function index_moments(x)
+    indices = CartesianIndices(x)
+    return moment_score(AK.mapreduce(i -> pair(x[i]), combine, indices;
+        backend = device, init = (0.0f0, 0.0f0)))
+end
+@test Array(DI.gradient(active_initial, rev, x)) ≈ 4.0f0 .- 12.0f0 .* v
+@test Array(DI.gradient(index_moments, rev, x)) ≈ 2.0f0 .- 6.0f0 .* v
+energy(x, ::Val{D}) where {D} = sum(AK.mapreduce(abs2, +, x; dims = D))
+@testset "mapreduce over dimensions" begin
+    a = JLArray(reshape(Float32.(1:80) ./ 80, 8, 10))
+    for d in (1, 2, (1, 2))
+        dim = Val(d)
+        @test Array(DI.gradient(z -> energy(z, dim), rev, a)) ≈ 2Array(a)
+        f = z -> moments(z, dim)
+        y = f(a)
+        dy = fill!(similar(y), (2.0f0, -3.0f0))
+        result, (g,) = DI.value_and_pullback(f, rev, a, (dy,))
+        @test Array(result) == Array(y)
+        @test Array(g) ≈ 2.0f0 .- 6.0f0 .* Array(a)
+    end
+end
+
 check("mapreducedim!",
     x -> sum(AK.mapreducedim!(abs2, +, similar(x, 1), x; overwrite = true)), 2v)
 check("prod", x -> AK.prod(1.0f0 .+ x), prod(1.0f0 .+ v) ./ (1.0f0 .+ v))

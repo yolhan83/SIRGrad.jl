@@ -20,6 +20,8 @@ end
 KA.allocate(b::Recording, T::Type, dims::Tuple) = KA.allocate(b.base, T, dims)
 AK.tuning(h, b::Recording, T) = AK.tuning(h, b.base, T)
 KI.sub_group_sizes(b::Recording) = KI.sub_group_sizes(b.base)
+KI.supports_linear_subgroups(b::Recording) = KI.supports_linear_subgroups(b.base)
+KI.supports_shuffle(b::Recording, ::Type{T}) where {T} = KI.supports_shuffle(b.base, T)
 KA.supports_atomics(b::Recording) = KA.supports_atomics(b.base)
 
 function KA.construct(b::Recording, s::KA._Size, r::KA._Size, f; kwargs...)
@@ -40,7 +42,8 @@ end
 function shadow(b, x::AbstractArray)
     SG.is_inactive_type(typeof(x)) && return nothing
     get!(b.shadows, x) do
-        x isa SubArray ? view(shadow(b, parent(x)), parentindices(x)...) : zero(x)
+        x isa SubArray ? view(shadow(b, parent(x)), parentindices(x)...) :
+        fill!(similar(x), SG._zero_bits(eltype(x)))
     end
 end
 function AK.copyto_on!(dst::Vec, src::Vec, b::Recording)
@@ -166,5 +169,63 @@ for (F, A, i) in (
         SG.reverse_rule(::ReverseConfig, f::$F, dy, tape, args::$A, sh::Tuple) = back(
             f, dy, tape, args, $i)
     end
+end
+
+# AK's device plan is already resolved here, including when dims is dynamic.
+const DeviceSetup = NamedTuple{N,<:Tuple{AK.Plan{B,AK.BlockReduce,S},Vararg}} where {N,B,S}
+const RunArgs = Tuple{Function,Function,Union{AbstractGPUArray,IndexSource},
+    DeviceSetup,Any,NamedTuple}
+const Run = typeof(AK.mapreduce_run)
+SG.is_opaque(::Run, ::Type{<:RunArgs}) = true
+SG.is_inactive_type(::Type{AK.BlockReduce}) = true
+
+# Optional has a trailing flag. Atomic additions skip it but must include it in the stride.
+function SG._is_summable(::Type{AK.Optional{T,F}}) where {T,F}
+    S = SG._part_type(T)
+    return F <: Integer && S !== nothing && sizeof(AK.Optional{T,F}) % sizeof(S) == 0
+end
+@inline function SG.atomic_add!(a::SG.KernelArray{AK.Optional{T,F}}, x, i::Int) where {T,F}
+    parts = SG._parts(x)
+    isempty(parts) && return nothing
+    S = typeof(parts[1])
+    stride = sizeof(AK.Optional{T,F}) ÷ sizeof(S)
+    return SG._add_parts!(reinterpret(S, a.data), parts, (i - 1) * stride)
+end
+
+finish(op, init, partial) = AK.finish(op, init, nothing, 0, partial)
+function SG.augmented_rule(c::ReverseConfig, ::Run, args::RunArgs, sh::Tuple)
+    f, op, src, s, init, bufs = args
+    dim = haskey(s, :rdims)
+    dim && SG.by_value(c, 5) && throw(ArgumentError("Active init with dims is unsupported"))
+    Base.issingletontype(typeof(op)) && !SG.by_value(c, 1) &&
+        (sh[1] === nothing || sh[1] isa typeof(f)) ||
+        throw(ArgumentError("Expected a stateless operator and no active scalar captures"))
+    p = s.plan
+    b = Recording(p.backend, c, IdDict{Any,Any}(f => sh[1], src => sh[3]), Any[])
+    plan = AK.Plan(b, p.alg, p.sizes)
+    y = AK.mapreduce_run(f, op, src, (; s..., plan), dim ? init : AK.NoInit(), bufs)
+    dim && return y, shadow(b, y), (b, nothing)
+    isempty(b.launches) && throw(ArgumentError("AK reduced on the host"))
+    _, _, _, xs, ds = last(b.launches)
+    length(xs) == 12 && xs[8] isa AK.Unfinished && length(xs[4]) == 1 ||
+        throw(ArgumentError("Unexpected AK reduction finish"))
+    # Differentiate the host finish separately so init participates exactly once.
+    inputs = (op, init, y)
+    activity = SG.is_inactive_type(typeof(init)) ? SG.ACT_CONST : SG.ACT_ACTIVE
+    call = SG.called_plan(
+        c, finish, inputs, (SG.ACT_CONST, SG.ACT_CONST, activity, SG.ACT_ACTIVE))
+    rec = SG.record_call(nothing, call, finish, (inputs,), ((nothing, nothing, nothing),))
+    return rec.ys[1], nothing, (b, (ds[4], call, rec))
+end
+function SG.reverse_rule(c::ReverseConfig, f::Run, dy, (b, host), args::RunArgs, sh::Tuple)
+    di = nothing
+    if host !== nothing
+        dst, call, rec = host
+        _, di, dp = only(SG.replay_call(nothing, call, finish, rec, (dy,)))
+        T = eltype(dst)
+        fill!(dst, T <: AK.Optional ? T(dp, false) : dp)
+    end
+    back(f, dy, (b, nothing), args, 0)
+    return (nothing, nothing, nothing, nothing, SG.by_value(c, 5) ? di : nothing, nothing)
 end
 end
