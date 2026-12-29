@@ -219,6 +219,33 @@ end
             i -> A[i]^2, +, LinearIndices(axes(A)); dims = 1, backend = AK.get_backend(A))),
         fwd, copy(M1), (JLArray(ones(Float32, 4, 4)),))) ≈ sum(2v)
 end
+@testset "Generic kwargs (sort, accumulate, boolean indexing)" begin
+    p_rev = sortperm(v; rev = true)
+    d_rev = u[invperm(p_rev)]
+    @test Array(DI.gradient(z -> sum(sort(z; rev = true) .* wt), rev, copy(x))) ≈ d_rev
+    @test only(DI.pushforward(z -> sum(sort(z; rev = true) .* wt), fwd, copy(x), (dir,))) ≈
+          sum(d_rev .* reverse(u))
+    M = JLArray(reshape(v, 4, 4))
+    dM = JLArray(ones(Float32, 4, 4))
+    @test Array(DI.gradient(A -> sum(sort(A; dims = 1)), rev, copy(M))) ≈
+          ones(Float32, 4, 4)
+    @test only(DI.pushforward(A -> sum(sort(A; dims = 1)), fwd, copy(M), (dM,))) ≈ 16.0f0
+    @test Array(DI.gradient(A -> sum(accumulate(+, A; dims = 1)), rev, copy(M))) ≈
+          Float32[4 4 4 4; 3 3 3 3; 2 2 2 2; 1 1 1 1]
+    @test only(DI.pushforward(A -> sum(accumulate(+, A; dims = 1)), fwd, copy(M), (dM,))) ≈
+          40.0f0
+    @test Array(DI.gradient(z -> sum(accumulate(+, z; init = 1.0f0)), rev, copy(x))) ≈
+          Float32.(16:-1:1)
+    @test only(DI.pushforward(
+        z -> sum(accumulate(+, z; init = 1.0f0)), fwd, copy(x), (dir,))) ≈
+          sum(Float32.(16:-1:1) .* reverse(u))
+    mask = JLArray(v .> 0.5f0)
+    @test Array(DI.gradient(z -> sum(z[mask]), rev, copy(x))) ≈ Float32.(v .> 0.5f0)
+    @test only(DI.pushforward(z -> sum(z[mask]), fwd, copy(x), (dir,))) ≈
+          sum(Float32.(v .> 0.5f0) .* reverse(u))
+    @test Array(DI.gradient(
+        z -> sum(z) + Float32(length(findall(mask))), rev, copy(x))) ≈ ones(Float32, 16)
+end
 check("repeat", z -> sum(AK.select(z, [2, 2, 2, 9])),
     Float32.(3 .* ((1:16) .== p0[2]) .+ ((1:16) .== p0[9])))
 check("reuse", z -> sum(z) + AK.mapreduce(abs2, +, z) + sum(AK.cumsum(z)),

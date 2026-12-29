@@ -55,7 +55,7 @@ function shadow(b, x::AbstractArray)
         fill!(similar(x), SG._zero_bits(eltype(x)))
     end
 end
-function AK.copyto_on!(dst::Vec, src::Vec, b::Recording)
+function AK.copyto_on!(dst::AbstractGPUArray, src::AbstractGPUArray, b::Recording)
     return record!(b, copyto!, (dst, src), (shadow(b, dst), shadow(b, src)))
 end
 function record!(b, f, args, sh)
@@ -104,7 +104,7 @@ function tangent(b::ForwardRecording, x::AbstractArray)
         end
     end
 end
-function AK.copyto_on!(dst::Vec, src::Vec, b::ForwardRecording)
+function AK.copyto_on!(dst::AbstractGPUArray, src::AbstractGPUArray, b::ForwardRecording)
     copyto!(dst, src)
     ddst, dsrc = tangent(b, dst), tangent(b, src)
     ddst === nothing && return dst
@@ -133,11 +133,8 @@ end
 const Predicate = Union{typeof(AK.count),typeof(AK.any),typeof(AK.all),typeof(AK.findall)}
 const Scalar = Union{typeof(AK.sum),typeof(AK.prod),typeof(AK.minimum),typeof(AK.maximum),
     typeof(AK.mapreduce),typeof(AK.reduce)}
-const Items = Tuple{NamedTuple{(:items,),<:Tuple{Vec}},typeof(AK.findall),Any,Vec}
 # An index collection has no device of its own. Its mapper may carry the active arrays.
 const IndexSource = Union{AbstractRange{<:Integer},CartesianIndices,LinearIndices}
-const Dim = Tuple{NamedTuple,typeof(AK.mapreducedim!),Any,Any,
-    AbstractGPUArray,Union{AbstractGPUArray,IndexSource}}
 const DimPos = Tuple{Any,Any,AbstractGPUArray,Union{AbstractGPUArray,IndexSource}}
 const BackendMap = Tuple{NamedTuple{(:backend,),<:Tuple{KA.Backend}},
     typeof(AK.mapreduce),Any,Op,Union{IndexSource,Vec}}
@@ -151,17 +148,46 @@ Base.IndexStyle(::Type{<:FlatIndices}) = IndexLinear()
 Base.size(r::FlatIndices) = (length(r.indices),)
 Base.@propagate_inbounds Base.getindex(r::FlatIndices, i::Int) = r.indices[i]
 
+function _seed_kw_rev!(arrays::IdDict{Any,Any}, kw::NamedTuple, dkw)
+    for k in keys(kw)
+        v = getfield(kw, k)
+        if v isa AbstractGPUArray
+            arrays[v] = dkw === nothing ? nothing : getfield(dkw, k)
+        end
+    end
+    return arrays
+end
+function _seed_kw_fwd!(cfg::SIRGradConfig, arrays::IdDict{Any,Any}, kw::NamedTuple, dkw)
+    dkw === nothing && return arrays
+    dkws = SG.directions(cfg, dkw)
+    for k in keys(kw)
+        v = getfield(kw, k)
+        ds = map(d -> d === nothing ? nothing : getfield(d, k), dkws)
+        all(isnothing, ds)::Bool && continue
+        if v isa AbstractGPUArray
+            arrays[v] = SG.from_directions(cfg, ds)
+        else
+            throw(ArgumentError("Active scalar keyword arguments in AK operations are unsupported"))
+        end
+    end
+    return arrays
+end
+
 function record_operation(cfg, f, args, sh, dest)
-    if f isa Predicate || f === AK.sortperm || f === AK.sortperm!
+    op_f = f === Core.kwcall ? args[2] : f
+    has_items = f === Core.kwcall && op_f === AK.findall && haskey(args[1], :items)
+    if (op_f isa Predicate && !has_items) || op_f === AK.sortperm || op_f === AK.sortperm!
         saved = dest != 0 && SG.must_restore(cfg) ? copy(args[dest]) : nothing
         return f(args...), nothing, (nothing, saved)
     end
     explicit = f === Core.kwcall && args isa BackendMap
-    dimkw = f === Core.kwcall && args isa Dim
-    dimkw && SG.by_value(cfg, 1) &&
-        throw(ArgumentError("Active keyword arguments in AK.mapreducedim! are unsupported"))
-    mapper = explicit || dimkw ? 3 : f === AK.mapreduce || f === AK.mapreducedim! ? 1 : 0
+    if f === Core.kwcall && !explicit && SG.by_value(cfg, 1)
+        throw(ArgumentError("Active scalar keyword arguments in AK operations are unsupported"))
+    end
+    mapper = op_f === AK.mapreduce || op_f === AK.mapreducedim! ?
+             (f === Core.kwcall ? 3 : 1) : 0
     arrays = IdDict{Any,Any}()
+    f === Core.kwcall && !explicit && _seed_kw_rev!(arrays, args[1], sh[1])
     for (i, (a, d)) in enumerate(zip(args, sh))
         if i == mapper
             # Reuse the caller's shadow, including shared arrays captured by the mapper.
@@ -176,7 +202,7 @@ function record_operation(cfg, f, args, sh, dest)
         end
     end
     backend = explicit ? args[1].backend :
-              AK.get_backend(first(a for a in args if a isa AbstractGPUArray))
+              AK.get_backend(first(a for a in keys(arrays) if a isa AbstractGPUArray))
     AK.runs_threads(backend) && throw(ArgumentError("Expected an AK device backend"))
     b = Recording(backend, cfg, arrays, Any[])
     saved = dest != 0 && SG.must_restore(cfg) ? copy(args[dest]) : nothing
@@ -184,14 +210,14 @@ function record_operation(cfg, f, args, sh, dest)
         src = args[5]
         linear = src isa CartesianIndices && ndims(src) > 1 ? FlatIndices(src) : src
         y = AK.mapreduce(args[3], args[4], linear; backend = b)
+    elseif op_f === AK.sort
+        src = f === Core.kwcall ? args[3] : args[1]
+        kw = f === Core.kwcall ? args[1] : (;)
+        y = similar(src)
+        AK.copyto_on!(y, src, b)
+        AK.sort!(y; kw..., backend = b)
     elseif f === Core.kwcall
-        args isa Items &&
-            (arrays[args[1].items] = sh[1] === nothing ? nothing : sh[1].items)
         y = args[2](args[3:end]...; args[1]..., backend = b)
-    elseif f === AK.sort
-        y = similar(args[1])
-        AK.copyto_on!(y, args[1], b)
-        AK.sort!(y; backend = b)
     else
         y = f(args...; backend = b)
     end
@@ -224,37 +250,37 @@ function _scalar_tangent(cfg::SIRGradConfig, dst)
             end, SG.directions(cfg, dst)))
 end
 function forward_operation(cfg::SIRGradConfig, f, args, dargs)
-    if f isa Predicate || f === AK.sortperm || f === AK.sortperm!
+    op_f = f === Core.kwcall ? args[2] : f
+    has_items = f === Core.kwcall && op_f === AK.findall && haskey(args[1], :items)
+    if (op_f isa Predicate && !has_items) || op_f === AK.sortperm || op_f === AK.sortperm!
         return f(args...), nothing
     end
     explicit = f === Core.kwcall && args isa BackendMap
-    dimkw = f === Core.kwcall && args isa Dim
-    dimkw && dargs[1] !== nothing &&
-        throw(ArgumentError("Active keyword arguments in AK.mapreducedim! are unsupported"))
-    mapper = explicit || dimkw ? 3 : f === AK.mapreduce || f === AK.mapreducedim! ? 1 : 0
+    mapper = op_f === AK.mapreduce || op_f === AK.mapreducedim! ?
+             (f === Core.kwcall ? 3 : 1) : 0
     arrays = IdDict{Any,Any}()
+    f === Core.kwcall && !explicit && _seed_kw_fwd!(cfg, arrays, args[1], dargs[1])
     for (i, (a, d)) in enumerate(zip(args, dargs))
         if i == mapper || a isa AbstractGPUArray
             arrays[a] = d
         end
     end
     backend = explicit ? args[1].backend :
-              AK.get_backend(first(a for a in args if a isa AbstractGPUArray))
+              AK.get_backend(first(a for a in keys(arrays) if a isa AbstractGPUArray))
     AK.runs_threads(backend) && throw(ArgumentError("Expected an AK device backend"))
     b = ForwardRecording(backend, cfg, arrays, Ref{Any}(nothing))
     if explicit
         src = args[5]
         linear = src isa CartesianIndices && ndims(src) > 1 ? FlatIndices(src) : src
         y = AK.mapreduce(args[3], args[4], linear; backend = b)
+    elseif op_f === AK.sort
+        src = f === Core.kwcall ? args[3] : args[1]
+        kw = f === Core.kwcall ? args[1] : (;)
+        y = similar(src)
+        AK.copyto_on!(y, src, b)
+        AK.sort!(y; kw..., backend = b)
     elseif f === Core.kwcall
-        args isa Items && (arrays[args[1].items] = dargs[1] === nothing ? nothing :
-                                 SG.from_directions(
-            cfg, map(d -> d.items, SG.directions(cfg, dargs[1]))))
         y = args[2](args[3:end]...; args[1]..., backend = b)
-    elseif f === AK.sort
-        y = similar(args[1])
-        AK.copyto_on!(y, args[1], b)
-        AK.sort!(y; backend = b)
     else
         y = f(args...; backend = b)
     end
@@ -264,25 +290,13 @@ function forward_operation(cfg::SIRGradConfig, f, args, dargs)
     return y, tangent(b, y)
 end
 
-# One entry per supported signature. Positions of mutated arguments are one-based.
+# Positional-only entries (reductions with kwargs go through `AK.mapreduce_run` below).
 for (F, A, i) in (
-    (Predicate, Tuple{Any,Vec}, 0),
-    (
-        Union{typeof(AK.sum),typeof(AK.prod),typeof(AK.minimum),typeof(AK.maximum),
-            typeof(AK.cumsum),typeof(AK.cumprod),typeof(AK.sort),typeof(AK.sortperm)},
-        Tuple{Vec},
-        0),
-    (typeof(AK.sort!), Tuple{Vec}, 1),
-    (typeof(AK.sortperm!), Tuple{Ind,Vec}, 1),
-    (typeof(AK.select), Tuple{Vec,Ranks}, 0),
-    (typeof(AK.select!), Tuple{Vec,Vec,Ranks}, 1),
-    (Union{typeof(AK.accumulate),typeof(AK.reduce)}, Tuple{Op,Vec}, 0),
-    (typeof(AK.accumulate!), Tuple{Op,Vec,Vec}, 2),
+    (Union{typeof(AK.sum),typeof(AK.prod),typeof(AK.minimum),typeof(AK.maximum)},
+        Tuple{Vec}, 0),
+    (typeof(AK.reduce), Tuple{Op,Vec}, 0),
     (typeof(AK.mapreduce), Tuple{Any,Op,Vec}, 0),
-    (typeof(Core.kwcall), BackendMap, 0),
-    (typeof(AK.mapreducedim!), DimPos, 3),
-    (typeof(Core.kwcall), Dim, 5),
-    (typeof(Core.kwcall), Items, 0))
+    (typeof(Core.kwcall), BackendMap, 0))
     @eval begin
         SG.is_opaque(::$F, ::Type{<:$A}) = true
         SG.modifies(::$F, ::Type{<:$A}) = $(i == 0 ? () : (i,))
@@ -291,6 +305,44 @@ for (F, A, i) in (
         SG.reverse_rule(::ReverseConfig, f::$F, dy, tape, args::$A, sh::Tuple) = back(
             f, dy, tape, args, $i)
         SG.forward_rule(c::SIRGradConfig, f::$F, args::$A, dargs::Tuple) = forward_operation(
+            c, f, args, dargs)
+    end
+end
+
+# Operations registered both positionally and with any `NamedTuple` of keyword arguments.
+for (F, A, i) in (
+    (Predicate, Tuple{Any,AbstractGPUArray}, 0),
+    (typeof(AK.findall), Tuple{AbstractGPUArray{Bool}}, 0),
+    (Union{typeof(AK.cumsum),typeof(AK.cumprod),typeof(AK.sort),typeof(AK.sortperm)},
+        Tuple{AbstractGPUArray}, 0),
+    (typeof(AK.sort!), Tuple{AbstractGPUArray}, 1),
+    (typeof(AK.sortperm!), Tuple{AbstractGPUArray{<:Integer},AbstractGPUArray}, 1),
+    (typeof(AK.select), Tuple{Vec,Ranks}, 0),
+    (typeof(AK.select!), Tuple{Vec,Vec,Ranks}, 1),
+    (typeof(AK.accumulate), Tuple{Op,AbstractGPUArray}, 0),
+    (typeof(AK.accumulate!), Tuple{Op,AbstractGPUArray,AbstractGPUArray}, 2),
+    (typeof(AK.mapreducedim!), DimPos, 3))
+    KwA = Tuple{NamedTuple,F,A.parameters...}
+    kwi = i == 0 ? 0 : i + 2
+    @eval begin
+        SG.is_opaque(::$F, ::Type{<:$A}) = true
+        SG.modifies(::$F, ::Type{<:$A}) = $(i == 0 ? () : (i,))
+        SG.augmented_rule(c::ReverseConfig, f::$F, args::$A, sh::Tuple) = record_operation(
+            c, f, args, sh, $i)
+        SG.reverse_rule(::ReverseConfig, f::$F, dy, tape, args::$A, sh::Tuple) = back(
+            f, dy, tape, args, $i)
+        SG.forward_rule(c::SIRGradConfig, f::$F, args::$A, dargs::Tuple) = forward_operation(
+            c, f, args, dargs)
+        SG.is_opaque(::typeof(Core.kwcall), ::Type{<:$KwA}) = true
+        SG.modifies(::typeof(Core.kwcall), ::Type{<:$KwA}) = $(kwi == 0 ? () : (kwi,))
+        SG.augmented_rule(
+        c::ReverseConfig, f::typeof(Core.kwcall), args::$KwA, sh::Tuple) = record_operation(
+            c, f, args, sh, $kwi)
+        SG.reverse_rule(
+        ::ReverseConfig, f::typeof(Core.kwcall), dy, tape, args::$KwA, sh::Tuple) = back(
+            f, dy, tape, args, $kwi)
+        SG.forward_rule(
+        c::SIRGradConfig, f::typeof(Core.kwcall), args::$KwA, dargs::Tuple) = forward_operation(
             c, f, args, dargs)
     end
 end
