@@ -112,6 +112,17 @@ const _SMALL_COPY = 4096
 @inline _any_overlap(::Tuple{}) = false
 @inline _any_overlap(xs::Tuple) = any(y -> _overlaps(xs[1], y), Base.tail(xs)) ||
                                   _any_overlap(Base.tail(xs))
+@inline function _parallel_reverse_worthwhile(
+        copied::Int, shared::Int, tapes::Vector{T}, first_idx::Int,
+        last_idx::Int)::Bool where {T<:Tape}
+    copied <= max(_SMALL_COPY, shared) && return true
+    recorded = 0
+    for i in first_idx:last_idx
+        recorded += sum(checkpoint_ptrs(tapes[i]); init = 0)
+    end
+    # Fewer values per entry are light loops, faster one task after the other (`x -> x^3`, unlike `sin(x) * exp(x)`)
+    return 3 * copied <= recorded
+end
 @inline function _may_run_together(
         ::Val{Kinds}, shadows::Tuple, tapes::Vector{<:Tape}, base::Int) where {Kinds}
     # The proof is about each array by itself
@@ -122,14 +133,9 @@ const _SMALL_COPY = 4096
                 k -> Kinds[k] === kind ? _length_of(kind, shadows[k]) : 0, Val(length(Kinds)));
             init = 0)
     end
-    copied = lengths(:private)
-    copied <= max(_SMALL_COPY, lengths(:shared)) && return true
-    recorded = 0
-    for i in (base + 1):(base + Threads.threadpoolsize())
-        recorded += sum(checkpoint_ptrs(tapes[i]); init = 0)
-    end
-    # Fewer values per entry are light loops, faster one task after the other (`x -> x^3`, unlike `sin(x) * exp(x)`)
-    return 3copied <= recorded
+    return _parallel_reverse_worthwhile(
+        lengths(:private), lengths(:shared), tapes, base + 1,
+        base + Threads.threadpoolsize())
 end
 
 @inline _task_shadows(::Val{Kinds}, shadows::Tuple) where {Kinds} = ntuple(

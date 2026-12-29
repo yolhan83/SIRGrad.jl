@@ -32,7 +32,8 @@ const _EXTENSION_INTERFACE = (
     :behaves_like, :SimilarCall, # what a function modifies, when it depends on a function that it receives
     # A rule that differentiates a function that it receives, see `rules/called_functions.jl`
     :called_plan, :record_call, :replay_call, :CalledRecord,
-    :_empty_tape, :_first_argument, :_shared_shadows,
+    :_empty_tape, :_first_argument, :_shared_shadows, :_parallel_reverse_worthwhile,
+    :_SMALL_COPY, :_register_cache_clearer!,
     :argument_activity, :passed_shadow, :private_shadow, :add_shadow!, :add_cotangent,
     :called_effects,             # what this function writes
     :called_derivative, :forward_call,

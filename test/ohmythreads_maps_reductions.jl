@@ -35,5 +35,13 @@ end
     @test check(x -> (y = x .^ 2; s = sum(abs2, y); tmap!(t -> t^3, y, x); s * sum(y)))
     @test tmap(sqrt, X) == DI.value_and_jacobian(x -> tmap(sqrt, x), REV, X)[1]
     @test DI.jacobian(x -> tmap(sqrt, x), REV, X) ≈ Diagonal(0.5 ./ sqrt.(X))
+    # Successive type widening inside one chunk without re-evaluating `f`
+    ext = Base.get_extension(SIRGrad, :SIRGradOhMyThreadsExt)
+    calls = Ref(0)
+    f_widen = i -> (calls[] += 1; i == 1 ? 1 : i == 2 ? 2.0 : 3im)
+    res_widen = ext._map_chunk(1, f_widen, 1:4)
+    @test res_widen == Number[1, 2.0, 3im, 3im]
+    @test eltype(res_widen) === Number
+    @test calls[] == 4
 end
 end # module

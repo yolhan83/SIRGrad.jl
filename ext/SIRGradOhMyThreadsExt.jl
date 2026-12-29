@@ -77,7 +77,9 @@ function _map_widen(g::G, out::Vector{T}, start::Int, y, x) where {G,T}
     end
     @inbounds res[start] = y
     for k in (start + 1):length(out)
-        @inbounds res[k] = g(x[k])
+        yk = g(@inbounds x[k])
+        yk isa U || return _map_widen(g, res, k, yk, x)
+        @inbounds res[k] = yk
     end
     return res
 end
@@ -89,7 +91,9 @@ function _map_widen(g::G, out::Vector{T}, start::Int, y, x1, x2) where {G,T}
     end
     @inbounds res[start] = y
     for k in (start + 1):length(out)
-        @inbounds res[k] = g(x1[k], x2[k])
+        yk = g(@inbounds(x1[k]), @inbounds(x2[k]))
+        yk isa U || return _map_widen(g, res, k, yk, x1, x2)
+        @inbounds res[k] = yk
     end
     return res
 end
@@ -489,6 +493,14 @@ end
 
 const _SHARING_CACHE_LOCK = ReentrantLock()
 const _SHARING_CACHE = Dict{Any,Union{Nothing,Vector{Symbol}}}()
+
+function _clear_omt_caches!()
+    lock(() -> empty!(_TAPE_POOL), _TAPE_POOL_LOCK)
+    lock(() -> empty!(_SHARING_CACHE), _SHARING_CACHE_LOCK)
+    return nothing
+end
+__init__() = SIRGrad._register_cache_clearer!(_clear_omt_caches!)
+
 function _cached_shared_shadows(plan::SIRGrad.CompiledADPlan)::Union{Nothing,Vector{Symbol}}
     key = (plan.mi, plan.world_age, plan.activities, plan.has_overwrites, plan.config)
     hit = lock(() -> get(_SHARING_CACHE, key, missing), _SHARING_CACHE_LOCK)
@@ -500,22 +512,20 @@ function _cached_shared_shadows(plan::SIRGrad.CompiledADPlan)::Union{Nothing,Vec
     return kinds
 end
 
-struct _UnpackedForeachRun
+struct _UnpackedForeachRun{T<:SIRGrad.Tape}
     split::_Split
     plan::Any
     F::DataType
     fields::Tuple
     dfields::Tuple
     kinds::Union{Nothing,Vector{Symbol}}   # per captured field (`:none`, `:shared`, `:private`), or `nothing` for serial
-    tapes::Vector
+    tapes::Vector{T}
     parts::Vector{Any}
     orders::Vector{Int}
 end
 
-const _SMALL_COPY = 4096
-
 function _may_run_parallel(
-        kinds::Vector{Symbol}, dfields::Tuple, tapes::Vector)::Bool
+        kinds::Vector{Symbol}, dfields::Tuple, tapes::Vector{T})::Bool where {T<:SIRGrad.Tape}
     copied = 0
     shared = 0
     for k in eachindex(kinds)
@@ -527,12 +537,7 @@ function _may_run_parallel(
             shared += length(d)
         end
     end
-    copied <= max(_SMALL_COPY, shared) && return true
-    recorded = 0
-    for t in tapes
-        recorded += sum(SIRGrad.checkpoint_ptrs(t); init = 0)
-    end
-    return 3 * copied <= recorded
+    return SIRGrad._parallel_reverse_worthwhile(copied, shared, tapes, 1, length(tapes))
 end
 
 function _try_unpacked_foreach(
@@ -566,7 +571,8 @@ function _try_unpacked_foreach(
     sample_args = (F, sample_part, fields...)
     effects = called_effects(
         config, Tuple{typeof(_foreach_unpacked),map(Core.Typeof, sample_args)...})
-    aliased = _overlap(Any[sample_part, fields...])
+    # Check aliasing against the whole input `A` (not just `parts[1]`), since a later chunk could share memory with a capture.
+    aliased = _overlap(Any[A, fields...])
     plan = called_plan(config, _foreach_unpacked, sample_args,
         (ACT_CONST, ACT_CONST, ACT_CONST, field_acts...);
         aliased, restore = must_restore(config))
@@ -597,6 +603,19 @@ function _try_unpacked_foreach(
         split, plan, F, fields, passed_dfields, fkinds, tapes, chunk_parts, orders)
 end
 
+function _add_into!(dx::Array{T}, src::Array{T}) where {T}
+    @inbounds @simd for idx in eachindex(dx)
+        dx[idx] += src[idx]
+    end
+    return nothing
+end
+function _add_range!(dx::Array{T}, src::Array{T}, part::UnitRange{Int}) where {T}
+    @inbounds @simd for idx in part
+        dx[idx] += src[idx]
+    end
+    return nothing
+end
+
 function _replay_unpacked!(run::_UnpackedForeachRun)
     n = length(run.tapes)
     rev = run.plan.rev_mc
@@ -625,23 +644,17 @@ function _replay_unpacked!(run::_UnpackedForeachRun)
                 kinds[k] === :private || continue
                 dx = dfields[k]
                 len = length(dx)
-                if len > _SMALL_COPY
+                if len > SIRGrad._SMALL_COPY
                     _run_tasks(run.split, n) do _, c
                         part = (div((c - 1) * len, n) + 1):div(c * len, n)
                         for j in (n - 1):-1:1
-                            copy_j = copies[j][k]
-                            @inbounds @simd for idx in part
-                                dx[idx] += copy_j[idx]
-                            end
+                            _add_range!(dx, copies[j][k], part)
                         end
                         nothing
                     end
                 else
                     for j in (n - 1):-1:1
-                        copy_j = copies[j][k]
-                        @inbounds @simd for idx in eachindex(dx)
-                            dx[idx] += copy_j[idx]
-                        end
+                        _add_into!(dx, copies[j][k])
                     end
                 end
             end

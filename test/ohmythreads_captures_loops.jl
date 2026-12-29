@@ -122,5 +122,11 @@ end
     g2 = DI.gradient(f_repeat, prep, REV, X .+ 0.3)
     @test g1 ≈ ForwardDiff.gradient(f_repeat, X)
     @test g2 ≈ ForwardDiff.gradient(f_repeat, X .+ 0.3)
+    # `clear_plan_cache!()` also clears the extension's tape pool and sharing cache
+    ext = Base.get_extension(SIRGrad, :SIRGradOhMyThreadsExt)
+    @test !isempty(ext._TAPE_POOL) || !isempty(ext._SHARING_CACHE)
+    SIRGrad.clear_plan_cache!()
+    @test isempty(ext._TAPE_POOL)
+    @test isempty(ext._SHARING_CACHE)
 end
 end # module
