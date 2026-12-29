@@ -40,9 +40,9 @@ jobs:
       # The groups of `test/runtests.jl` compile in parallel
       JULIA_NUM_THREADS: auto
       # Allocation assertions skip automatically when --code-coverage is active.
-      # Group 6 (`forward_dit.jl` GPU 2nd-order broadcast) is excluded because
-      # coverage instrumentation in `src/` breaks `GPUArrays` element-type inference on Julia 1.13.
-      RUN_CODECOV: ${{ inputs.run_codecov && matrix.group != 6 }}
+      # Groups 6 and 7 (`forward_dit.jl`, `contracts.jl` GPU 2nd-order broadcasts) are excluded
+      # because coverage instrumentation in `src/` breaks `GPUArrays` element-type inference.
+      RUN_CODECOV: ${{ inputs.run_codecov && matrix.group != 6 && matrix.group != 7 }}
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
