@@ -167,6 +167,23 @@ check("functor mapreduce", z -> AK.mapreduce(_SqFunctor(), +, z), 2v)
           Float32[0]
     @test_throws ArgumentError DI.derivative(
         a -> sum(AK.mapreducedim!(abs2, +, JLArray(Float32[0]), x; init = a)), rev, 1.0f0)
+    @test only(DI.pushforward(
+        z -> sum(AK.mapreducedim!(abs2, +, JLArray(Float32[10]), z; init = 1.0f0)),
+        fwd, copy(x), (dir,))) ≈ sum(2v .* reverse(u))
+    @test_throws ArgumentError DI.derivative(
+        a -> sum(AK.mapreducedim!(abs2, +, JLArray(Float32[0]), x; init = a)), fwd, 1.0f0)
+end
+@testset "AK batch forward" begin
+    d2 = JLArray(u)
+    t1, t2 = DI.pushforward(z -> AK.sum(z), fwd, copy(x), (dir, d2))
+    @test t1 ≈ sum(reverse(u)) && t2 ≈ sum(u)
+    t1, t2 = DI.pushforward(
+        z -> AK.mapreduce(abs2, +, z; init = 1.0f0), fwd, copy(x), (dir, d2))
+    @test t1 ≈ sum(2v .* reverse(u)) && t2 ≈ sum(2v .* u)
+    t1, t2 = DI.pushforward(z -> sum(AK.cumsum(z)), fwd, copy(x), (dir, d2))
+    @test t1 ≈ sum(Float32.(16:-1:1) .* reverse(u)) && t2 ≈ sum(Float32.(16:-1:1) .* u)
+    t1, t2 = DI.pushforward(z -> sum(AK.sort(z)), fwd, copy(x), (dir, d2))
+    @test t1 ≈ sum(reverse(u)) && t2 ≈ sum(u)
 end
 check("repeat", z -> sum(AK.select(z, [2, 2, 2, 9])),
     Float32.(3 .* ((1:16) .== p0[2]) .+ ((1:16) .== p0[9])))

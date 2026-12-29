@@ -3,7 +3,7 @@ import SIRGrad as SG
 import AcceleratedKernels as AK
 import KernelAbstractions as KA
 import KernelInterface as KI
-using SIRGrad: ReverseConfig, AbstractGPUArray
+using SIRGrad: ReverseConfig, SIRGradConfig, AbstractGPUArray
 
 const Vec = AbstractGPUArray{<:Union{Float32,Float64},1}
 const Ind = AbstractGPUArray{<:Integer,1}
@@ -17,12 +17,19 @@ struct Recording{B,C} <: KA.Backend
     shadows::IdDict{Any,Any}
     launches::Vector{Any}
 end
-KA.allocate(b::Recording, T::Type, dims::Tuple) = KA.allocate(b.base, T, dims)
-AK.tuning(h, b::Recording, T) = AK.tuning(h, b.base, T)
-KI.sub_group_sizes(b::Recording) = KI.sub_group_sizes(b.base)
-KI.supports_linear_subgroups(b::Recording) = KI.supports_linear_subgroups(b.base)
-KI.supports_shuffle(b::Recording, ::Type{T}) where {T} = KI.supports_shuffle(b.base, T)
-KA.supports_atomics(b::Recording) = KA.supports_atomics(b.base)
+struct ForwardRecording{B,C} <: KA.Backend
+    base::B
+    cfg::C
+    tangents::IdDict{Any,Any}
+    last_dst::Base.RefValue{Any}
+end
+const WrappedBackend = Union{Recording,ForwardRecording}
+KA.allocate(b::WrappedBackend, T::Type, dims::Tuple) = KA.allocate(b.base, T, dims)
+AK.tuning(h, b::WrappedBackend, T) = AK.tuning(h, b.base, T)
+KI.sub_group_sizes(b::WrappedBackend) = KI.sub_group_sizes(b.base)
+KI.supports_linear_subgroups(b::WrappedBackend) = KI.supports_linear_subgroups(b.base)
+KI.supports_shuffle(b::WrappedBackend, ::Type{T}) where {T} = KI.supports_shuffle(b.base, T)
+KA.supports_atomics(b::WrappedBackend) = KA.supports_atomics(b.base)
 
 function KA.construct(b::Recording, s::KA._Size, r::KA._Size, f; kwargs...)
     kernel = KA.construct(b.base, s, r, f; kwargs...)
@@ -56,11 +63,61 @@ function record!(b, f, args, sh)
     return y
 end
 
+function KA.construct(b::ForwardRecording, s::KA._Size, r::KA._Size, f; kwargs...)
+    kernel = KA.construct(b.base, s, r, f; kwargs...)
+    return function (xs...; kw...)
+        dxs = map(x -> tangent(b, x), xs)
+        all(isnothing, dxs) && return kernel(xs...; kw...)
+        if length(xs) == 10 && xs[6] isa AK.Unfinished && length(xs[2]) == 1
+            b.last_dst[] = dxs[2]
+        end
+        SG.forward_rule(b.cfg, Core.kwcall, (values(kw), KA.launch_tuple, kernel, xs),
+            (nothing, nothing, nothing, dxs))
+        return nothing
+    end
+end
+tangent(b::ForwardRecording, x) = get(b.tangents, x, nothing)
+function tangent(b::ForwardRecording, x::Function)
+    haskey(b.tangents, x) && return b.tangents[x]
+    SG.is_inactive_type(typeof(x)) && return nothing
+    ds = ntuple(i -> tangent(b, getfield(x, i)), fieldcount(typeof(x)))
+    all(isnothing, ds)::Bool && return nothing
+    return SG.from_directions(b.cfg,
+        ntuple(b.cfg.width) do k
+            SG.StructTangent{typeof(x)}(
+                map(d -> d === nothing ? nothing : SG.directions(b.cfg, d)[k], ds))
+        end)
+end
+function tangent(b::ForwardRecording, x::AbstractArray)
+    SG.is_inactive_type(typeof(x)) && return nothing
+    get!(b.tangents, x) do
+        if x isa SubArray
+            dp = tangent(b, parent(x))
+            dp === nothing && return nothing
+            SG.from_directions(
+                b.cfg, map(d -> view(d, parentindices(x)...), SG.directions(b.cfg, dp)))
+        else
+            SG.from_directions(b.cfg,
+                ntuple(_ -> fill!(similar(x), SG._zero_bits(eltype(x))), b.cfg.width))
+        end
+    end
+end
+function AK.copyto_on!(dst::Vec, src::Vec, b::ForwardRecording)
+    copyto!(dst, src)
+    ddst, dsrc = tangent(b, dst), tangent(b, src)
+    ddst === nothing && return dst
+    for (dd, ds) in zip(SG.directions(b.cfg, ddst), SG.directions(b.cfg, dsrc))
+        ds === nothing ? fill!(dd, zero(eltype(dd))) : copyto!(dd, ds)
+    end
+    return dst
+end
+
 const Decision = Union{typeof(AK.writes_packed),typeof(AK.allocates_on_backend)}
 SG.is_opaque(::Decision, ::Type{<:Tuple}) = true
 function SG.reverse_rule(::ReverseConfig, ::Decision, dy, saved, args::Tuple, sh::Tuple)
     map(_ -> nothing, args)
 end
+SG.forward_rule(::SIRGradConfig, f::Decision, args::Tuple, ::Tuple) = (f(args...), nothing)
 const Predicate = Union{typeof(AK.count),typeof(AK.any),typeof(AK.all),typeof(AK.findall)}
 const Scalar = Union{typeof(AK.sum),typeof(AK.prod),typeof(AK.minimum),typeof(AK.maximum),
     typeof(AK.mapreduce),typeof(AK.reduce)}
@@ -146,6 +203,55 @@ function back(f, dy, (b, saved), args, dest)
     return map(_ -> nothing, args)
 end
 
+function _scalar_tangent(cfg::SIRGradConfig, dst)
+    dst === nothing && throw(ArgumentError("AK reduced on the host"))
+    return SG.from_directions(cfg,
+        map(d -> begin
+                v = Array(d)[]
+                v isa AK.Optional ? v.value : v
+            end, SG.directions(cfg, dst)))
+end
+function forward_operation(cfg::SIRGradConfig, f, args, dargs)
+    if f isa Predicate || f === AK.sortperm || f === AK.sortperm!
+        return f(args...), nothing
+    end
+    explicit = f === Core.kwcall && args isa BackendMap
+    dimkw = f === Core.kwcall && args isa Dim
+    dimkw && dargs[1] !== nothing &&
+        throw(ArgumentError("Active keyword arguments in AK.mapreducedim! are unsupported"))
+    mapper = explicit || dimkw ? 3 : f === AK.mapreduce || f === AK.mapreducedim! ? 1 : 0
+    arrays = IdDict{Any,Any}()
+    for (i, (a, d)) in enumerate(zip(args, dargs))
+        if i == mapper || a isa AbstractGPUArray
+            arrays[a] = d
+        end
+    end
+    backend = explicit ? args[1].backend :
+              AK.get_backend(first(a for a in args if a isa AbstractGPUArray))
+    AK.runs_threads(backend) && throw(ArgumentError("Expected an AK device backend"))
+    b = ForwardRecording(backend, cfg, arrays, Ref{Any}(nothing))
+    if explicit
+        src = args[5]
+        linear = src isa CartesianIndices && ndims(src) > 1 ? FlatIndices(src) : src
+        y = AK.mapreduce(args[3], args[4], linear; backend = b)
+    elseif f === Core.kwcall
+        args isa Items && (arrays[args[1].items] = dargs[1] === nothing ? nothing :
+                                 SG.from_directions(
+            cfg, map(d -> d.items, SG.directions(cfg, dargs[1]))))
+        y = args[2](args[3:end]...; args[1]..., backend = b)
+    elseif f === AK.sort
+        y = similar(args[1])
+        AK.copyto_on!(y, args[1], b)
+        AK.sort!(y; backend = b)
+    else
+        y = f(args...; backend = b)
+    end
+    if f isa Scalar || explicit
+        return y, _scalar_tangent(cfg, b.last_dst[])
+    end
+    return y, tangent(b, y)
+end
+
 # One entry per supported signature. Positions of mutated arguments are one-based.
 for (F, A, i) in (
     (Predicate, Tuple{Any,Vec}, 0),
@@ -172,6 +278,8 @@ for (F, A, i) in (
             c, f, args, sh, $i)
         SG.reverse_rule(::ReverseConfig, f::$F, dy, tape, args::$A, sh::Tuple) = back(
             f, dy, tape, args, $i)
+        SG.forward_rule(c::SIRGradConfig, f::$F, args::$A, dargs::Tuple) = forward_operation(
+            c, f, args, dargs)
     end
 end
 
@@ -231,5 +339,19 @@ function SG.reverse_rule(c::ReverseConfig, f::Run, dy, (b, host), args::RunArgs,
     end
     back(f, dy, (b, nothing), args, 0)
     return (nothing, nothing, nothing, nothing, SG.by_value(c, 5) ? di : nothing, nothing)
+end
+function SG.forward_rule(c::SIRGradConfig, ::Run, args::RunArgs, dargs::Tuple)
+    f, op, src, s, init, bufs = args
+    dim = haskey(s, :rdims)
+    dim && dargs[5] !== nothing &&
+        throw(ArgumentError("Active init with dims is unsupported"))
+    p = s.plan
+    b = ForwardRecording(
+        p.backend, c, IdDict{Any,Any}(f => dargs[1], src => dargs[3]), Ref{Any}(nothing))
+    plan = AK.Plan(b, p.alg, p.sizes)
+    y = AK.mapreduce_run(f, op, src, (; s..., plan), dim ? init : AK.NoInit(), bufs)
+    dim && return y, tangent(b, y)
+    dp = _scalar_tangent(c, b.last_dst[])
+    return SG.forward_call(c, finish, nothing, (op, init, y), (nothing, dargs[5], dp))
 end
 end
