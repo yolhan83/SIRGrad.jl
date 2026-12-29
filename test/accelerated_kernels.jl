@@ -207,6 +207,14 @@ end
     @test only(DI.pushforward(
         A -> sum(AK.mapreduce(*, +, A, M2; dims = 1)),
         fwd, copy(M1), (JLArray(ones(Float32, 4, 4)),))) ≈ sum(u)
+    @test Array(DI.gradient(
+        A -> sum(AK.mapreduce(
+            i -> A[i]^2, +, LinearIndices(axes(A)); dims = 1, backend = AK.get_backend(A))),
+        rev, copy(M1))) ≈ reshape(2v, 4, 4)
+    @test only(DI.pushforward(
+        A -> sum(AK.mapreduce(
+            i -> A[i]^2, +, LinearIndices(axes(A)); dims = 1, backend = AK.get_backend(A))),
+        fwd, copy(M1), (JLArray(ones(Float32, 4, 4)),))) ≈ sum(2v)
 end
 check("repeat", z -> sum(AK.select(z, [2, 2, 2, 9])),
     Float32.(3 .* ((1:16) .== p0[2]) .+ ((1:16) .== p0[9])))

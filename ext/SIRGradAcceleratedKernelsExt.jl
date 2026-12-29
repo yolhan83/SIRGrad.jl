@@ -114,12 +114,22 @@ function AK.copyto_on!(dst::Vec, src::Vec, b::ForwardRecording)
     return dst
 end
 
-const Decision = Union{typeof(AK.writes_packed),typeof(AK.allocates_on_backend)}
+const Decision = Union{typeof(AK.writes_packed),typeof(AK.allocates_on_backend),
+    typeof(AK.mapreduce_setup)}
+const SetupKw = Tuple{NamedTuple,typeof(AK.mapreduce_setup),Vararg}
 SG.is_opaque(::Decision, ::Type{<:Tuple}) = true
+SG.is_opaque(::typeof(Core.kwcall), ::Type{<:SetupKw}) = true
 function SG.reverse_rule(::ReverseConfig, ::Decision, dy, saved, args::Tuple, sh::Tuple)
     map(_ -> nothing, args)
 end
+function SG.reverse_rule(
+        ::ReverseConfig, ::typeof(Core.kwcall), dy, saved, args::SetupKw, sh::Tuple)
+    map(_ -> nothing, args)
+end
 SG.forward_rule(::SIRGradConfig, f::Decision, args::Tuple, ::Tuple) = (f(args...), nothing)
+function SG.forward_rule(::SIRGradConfig, ::typeof(Core.kwcall), args::SetupKw, ::Tuple)
+    return (Core.kwcall(args...), nothing)
+end
 const Predicate = Union{typeof(AK.count),typeof(AK.any),typeof(AK.all),typeof(AK.findall)}
 const Scalar = Union{typeof(AK.sum),typeof(AK.prod),typeof(AK.minimum),typeof(AK.maximum),
     typeof(AK.mapreduce),typeof(AK.reduce)}
@@ -363,6 +373,18 @@ end
     return SG._add_parts!(reinterpret(S, a.data), parts, (i - 1) * stride)
 end
 
+function _seed_fields!(seen::IdDict{Any,Any}, x, dx)
+    dx === nothing && return seen
+    seen[x] = dx
+    x isa AbstractGPUArray && return seen
+    T = typeof(x)
+    dx isa T || return seen
+    for i in 1:fieldcount(T)
+        _seed_fields!(seen, getfield(x, i), getfield(dx, i))
+    end
+    return seen
+end
+
 finish(op, init, partial) = AK.finish(op, init, nothing, 0, partial)
 function SG.augmented_rule(c::ReverseConfig, ::Run, args::RunArgs, sh::Tuple)
     f, op, src, s, init, bufs = args
@@ -377,17 +399,13 @@ function SG.augmented_rule(c::ReverseConfig, ::Run, args::RunArgs, sh::Tuple)
         m = _BCMap(f, bc.f, bc.args)
         dm = _bc_rev_shadow(m, f, sh[1], src, sh[3])
         idx = _bc_index(bc, dim)
-        seen = IdDict{Any,Any}(m => dm)
-        if dm !== nothing
-            for (a, d) in zip(bc.args, dm.args)
-                a isa AbstractGPUArray && (seen[a] = d)
-            end
-        end
+        seen = _seed_fields!(IdDict{Any,Any}(), m, dm)
         b = Recording(p.backend, c, seen, Any[])
         plan = AK.Plan(b, p.alg, p.sizes)
         y = AK.mapreduce_run(m, op, idx, (; s..., plan), dim ? init : AK.NoInit(), bufs)
     else
-        b = Recording(p.backend, c, IdDict{Any,Any}(f => sh[1], src => sh[3]), Any[])
+        seen = _seed_fields!(IdDict{Any,Any}(src => sh[3]), f, sh[1])
+        b = Recording(p.backend, c, seen, Any[])
         plan = AK.Plan(b, p.alg, p.sizes)
         y = AK.mapreduce_run(f, op, src, (; s..., plan), dim ? init : AK.NoInit(), bufs)
     end
