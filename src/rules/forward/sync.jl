@@ -21,50 +21,55 @@ const _SemOps = Union{typeof(Base.acquire),typeof(Base.release)}
 const _EventOps = Union{typeof(notify),typeof(wait),typeof(reset)}
 const _CondOps = Union{typeof(notify),typeof(wait)}
 
+const _SYNC_CONSTRUCTORS = _functions([
+    ReentrantLock, Threads.SpinLock, Base.Semaphore, Base.Event, Threads.Condition])
+const _LOCK_FUNCS = _functions([lock, unlock, trylock, islocked])
+const _SEM_FUNCS = _functions([Base.acquire, Base.release])
+const _EVENT_FUNCS = _functions([notify, wait, reset])
+const _COND_FUNCS = _functions([notify, wait])
+
 # Pure synchronization calls that never read or write differentiated values (used by `constant_writes.jl`
 # in forward mode so Julia 1.13's `current_task()` inside `lock`/`wait` is not mistaken for `task_local_storage`).
 function _is_inactive_sync_call(types::TypeList)::Bool
     n = length(types)
     n == 0 && return false
-    F = types[1].type
-    F <: _SyncTypes && return true
+    F = types[1]
+    _has_type(F, TypeRef(_SyncTypes)) && return true
     if n == 2
-        A = types[2].type
-        return (F <: _LockOps && A <: _Lockable) ||
-               (F <: _SemOps && A <: Base.Semaphore) ||
-               (F <: _EventOps && A <: Base.Event) ||
-               (F <: _CondOps && A <: _BaseCondition)
-    elseif n == 4 && F === typeof(Core.kwcall)
-        return types[2].type <: NamedTuple && types[3].type <: _CondOps &&
-               types[4].type <: _BaseCondition
+        A = types[2]
+        return (_has_type(F, TypeRef(_LockOps)) && _has_type(A, TypeRef(_Lockable))) ||
+               (_has_type(F, TypeRef(_SemOps)) && _has_type(A, TypeRef(Base.Semaphore))) ||
+               (_has_type(F, TypeRef(_EventOps)) && _has_type(A, TypeRef(Base.Event))) ||
+               (_has_type(F, TypeRef(_CondOps)) && _has_type(A, TypeRef(_BaseCondition)))
+    elseif n == 4 && F == TypeRef(typeof(Core.kwcall))
+        return _has_type(types[2], TypeRef(NamedTuple)) &&
+               _has_type(types[3], TypeRef(_CondOps)) &&
+               _has_type(types[4], TypeRef(_BaseCondition))
     end
     return false
 end
 
 # Block inlining in `SIRGradInterpreter` (forward mode only) for Base synchronization calls that have a `forward_rule`.
 function _is_sync_forward_call(f_val::FuncRef, arg_params::TypeList)::Bool
-    f = f_val.f
-    f === nothing && return false
     n = length(arg_params)
-    if f === Core.kwcall && n >= 3
-        K = _unwrap_type(arg_params[2]).type
-        A = _unwrap_type(arg_params[3]).type
-        return (K === typeof(notify) || K === typeof(wait)) && A <: _BaseCondition
+    if f_val == FuncRef(Core.kwcall) && n >= 3
+        K = _unwrap_type(arg_params[2])
+        A = _unwrap_type(arg_params[3])
+        return _has_type(K, TypeRef(_CondOps)) && _has_type(A, TypeRef(_BaseCondition))
     end
-    f isa DataType &&
-        f <: Union{ReentrantLock,Threads.SpinLock,Base.Semaphore,Base.Event,
-            Threads.Condition} && return true
+    f_val in _SYNC_CONSTRUCTORS && return true
     if n == 1
-        A = _unwrap_type(arg_params[1]).type
-        return (f isa _LockOps && A <: _Lockable) ||
-               (f isa _SemOps && A <: Base.Semaphore) ||
-               (f isa _EventOps && A <: Base.Event) ||
-               (f isa _CondOps && A <: _BaseCondition)
+        A = _unwrap_type(arg_params[1])
+        return (f_val in _LOCK_FUNCS && _has_type(A, TypeRef(_Lockable))) ||
+               (f_val in _SEM_FUNCS && _has_type(A, TypeRef(Base.Semaphore))) ||
+               (f_val in _EVENT_FUNCS && _has_type(A, TypeRef(Base.Event))) ||
+               (f_val in _COND_FUNCS && _has_type(A, TypeRef(_BaseCondition)))
     elseif n == 2
-        A = _unwrap_type(arg_params[2]).type
-        return (f === lock && A <: _Lockable) ||
-               (f === Base.acquire && A <: Base.Semaphore) ||
-               (f === notify && _unwrap_type(arg_params[1]).type <: _BaseCondition)
+        A = _unwrap_type(arg_params[2])
+        return (f_val == FuncRef(lock) && _has_type(A, TypeRef(_Lockable))) ||
+               (f_val == FuncRef(Base.acquire) && _has_type(A, TypeRef(Base.Semaphore))) ||
+               (f_val == FuncRef(notify) &&
+                _has_type(_unwrap_type(arg_params[1]), TypeRef(_BaseCondition)))
     end
     return false
 end
