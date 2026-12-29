@@ -813,29 +813,25 @@ end
             return z[1]^2
         end
         @test_throws ArgumentError DI.pushforward(cond_notify_active, FWD, x, (x,))
-        function cond_threads_active_transfer(z)
-            c = Threads.Condition()
-            ready = Base.Event()
-            out = zeros(1)
-            @threads for i in 1:2
-                if i == 1
-                    lock(c) do
-                        notify(ready)
-                        out[1] = wait(c)
-                    end
-                else
-                    wait(ready)
-                    lock(c) do
-                        notify(c, z[1]^2)
-                    end
-                end
+        c_wait = Threads.Condition()
+        ready = Base.Event()
+        waiter = Threads.@spawn begin
+            lock(c_wait) do
+                notify(ready)
+                wait(c_wait)
             end
-            return out[1]
         end
-        if Threads.nthreads() >= 2
-            @test_throws "cannot propagate derivatives through `notify`" DI.pushforward(
-                cond_threads_active_transfer, FWD, x, (x,))
+        wait(ready)
+        function notify_active_wakes_waiter(z)
+            lock(c_wait) do
+                notify(c_wait, z[1]^2)
+            end
+            return z[1]^2
         end
+        @test_throws ArgumentError DI.pushforward(notify_active_wakes_waiter, FWD, x, (x,))
+        status = timedwait(() -> istaskdone(waiter), 5.0)
+        @test status === :ok
+        @test_throws TaskFailedException wait(waiter)
         # Reverse mode still refuses synchronization primitives
         @test_throws ArgumentError DI.gradient(reentrant_do, REV, x)
     end
