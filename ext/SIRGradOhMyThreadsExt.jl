@@ -623,37 +623,52 @@ function _replay_unpacked!(run::_UnpackedForeachRun)
     kinds = run.kinds
     if kinds !== nothing && n > 1 && _may_run_parallel(kinds, dfields, run.tapes)
         K = length(dfields)
-        copies = any(==(:private), kinds) ? Vector{typeof(dfields)}(undef, n) : nothing
-        _run_tasks(run.split, n) do _, c
-            c_dfields = if copies === nothing || c == n
-                dfields
-            else
-                ntuple(K) do k
-                    kinds[k] === :private ?
-                    fill!(similar(dfields[k]), zero(eltype(dfields[k]))) : dfields[k]
-                end
+        has_private = any(==(:private), kinds)
+        if !has_private
+            _run_tasks(run.split, n) do _, c
+                SIRGrad._call_ad(rev, run.tapes[c], nothing, _foreach_unpacked,
+                    F, run.parts[c], fields...,
+                    nothing, nothing, nothing, dfields...)
+                nothing
             end
-            copies !== nothing && (copies[c] = c_dfields)
-            SIRGrad._call_ad(rev, run.tapes[c], nothing, _foreach_unpacked,
-                F, run.parts[c], fields...,
-                nothing, nothing, nothing, c_dfields...)
-            nothing
-        end
-        if copies !== nothing
+        else
+            # Group chunks into at most `threadpoolsize()` deterministic workers so private shadow copies are bounded by
+            # the thread count (matching `Threads.@threads`) even when the user requests many chunks (`nchunks >> nthreads`).
+            ngroups = min(n, max(1, Threads.threadpoolsize()))
+            copies = Vector{typeof(dfields)}(undef, ngroups)
+            _run_tasks(run.split, ngroups) do _, g
+                g_dfields = if g == ngroups
+                    dfields
+                else
+                    ntuple(K) do k
+                        kinds[k] === :private ?
+                        fill!(similar(dfields[k]), zero(eltype(dfields[k]))) : dfields[k]
+                    end
+                end
+                copies[g] = g_dfields
+                lo = div((g - 1) * n, ngroups) + 1
+                hi = div(g * n, ngroups)
+                for c in hi:-1:lo
+                    SIRGrad._call_ad(rev, run.tapes[c], nothing, _foreach_unpacked,
+                        F, run.parts[c], fields...,
+                        nothing, nothing, nothing, g_dfields...)
+                end
+                nothing
+            end
             for k in 1:K
                 kinds[k] === :private || continue
                 dx = dfields[k]
                 len = length(dx)
                 if len > SIRGrad._SMALL_COPY
-                    _run_tasks(run.split, n) do _, c
-                        part = (div((c - 1) * len, n) + 1):div(c * len, n)
-                        for j in (n - 1):-1:1
+                    _run_tasks(run.split, ngroups) do _, g
+                        part = (div((g - 1) * len, ngroups) + 1):div(g * len, ngroups)
+                        for j in (ngroups - 1):-1:1
                             _add_range!(dx, copies[j][k], part)
                         end
                         nothing
                     end
                 else
-                    for j in (n - 1):-1:1
+                    for j in (ngroups - 1):-1:1
                         _add_into!(dx, copies[j][k])
                     end
                 end

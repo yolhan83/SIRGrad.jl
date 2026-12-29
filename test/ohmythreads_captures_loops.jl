@@ -128,5 +128,36 @@ end
     SIRGrad.clear_plan_cache!()
     @test isempty(ext._TAPE_POOL)
     @test isempty(ext._SHARING_CACHE)
+    # Alias present only in the last chunk (not in `parts[1]`)
+    function last_chunk_alias(x)
+        y = copy(x)
+        # First chunks hold fresh arrays; only the last element aliases `y`
+        refs = [i == length(x) ? y : fill(eltype(x)(i), 2) for i in eachindex(x)]
+        tforeach(refs; nchunks = 4) do r
+            r[1] = sin(r[1]) + y[2]
+        end
+        return sum(y .* W)
+    end
+    @test check(last_chunk_alias)
+    # Many chunks (`nchunks >> nthreads`) on a stencil with private shadows
+    function many_chunks_stencil(x)
+        y = similar(x)
+        y[1] = x[1]
+        y[end] = x[end]
+        tforeach(2:(length(x) - 1); nchunks = 32) do i
+            y[i] = 0.25 * x[i - 1] + 0.5 * x[i] + 0.25 * x[i + 1]
+        end
+        return sum(y .* W)
+    end
+    @test check(many_chunks_stencil)
+    # Two prepared gradients running concurrently to stress the tape pool
+    prep_a = DI.prepare_gradient(f_repeat, REV, X)
+    prep_b = DI.prepare_gradient(f_repeat, REV, X .+ 0.5)
+    ref_a = ForwardDiff.gradient(f_repeat, X)
+    ref_b = ForwardDiff.gradient(f_repeat, X .+ 0.5)
+    ta = Threads.@spawn [DI.gradient(f_repeat, prep_a, REV, X) for _ in 1:4]
+    tb = Threads.@spawn [DI.gradient(f_repeat, prep_b, REV, X .+ 0.5) for _ in 1:4]
+    @test all(g -> g ≈ ref_a, fetch(ta))
+    @test all(g -> g ≈ ref_b, fetch(tb))
 end
 end # module
