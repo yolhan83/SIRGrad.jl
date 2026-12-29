@@ -661,6 +661,71 @@ end
         @test_throws ":greedy" DI.gradient(greedy_schedule, REV, x)
     end
 
+    @testset "forward synchronization primitives" begin
+        function reentrant_do(z)
+            lk = ReentrantLock()
+            acc = zeros(1)
+            @threads for i in eachindex(z)
+                v = z[i]^2
+                lock(lk) do
+                    acc[1] += v
+                end
+            end
+            return acc[1]
+        end
+        function semaphore_do(z)
+            sem = Base.Semaphore(2)
+            acc = zeros(length(z))
+            @threads for i in eachindex(z)
+                Base.acquire(sem) do
+                    acc[i] = z[i]^2
+                end
+            end
+            return sum(acc)
+        end
+        function semaphore_manual(z)
+            sem = Base.Semaphore(2)
+            acc = zeros(length(z))
+            @threads for i in eachindex(z)
+                Base.acquire(sem)
+                acc[i] = z[i]^2
+                Base.release(sem)
+            end
+            return sum(acc)
+        end
+        function event_sync(z)
+            ev = Base.Event()
+            notify(ev)
+            y = similar(z)
+            @threads for i in eachindex(z)
+                wait(ev)
+                y[i] = z[i]^2
+            end
+            reset(ev)
+            return sum(y)
+        end
+        function cond_lock(z)
+            c = Threads.Condition()
+            acc = zeros(1)
+            @threads for i in eachindex(z)
+                v = z[i]^2
+                lock(c) do
+                    acc[1] += v
+                    notify(c; all = false)
+                end
+            end
+            return acc[1]
+        end
+        @test DI.gradient(reentrant_lock, FWD, x) ≈ prod(x) ./ x
+        @test only(DI.pushforward(reentrant_lock, FWD, x, (x,))) ≈ length(x) * prod(x)
+        for f in (reentrant_do, semaphore_do, semaphore_manual, event_sync, cond_lock)
+            @test DI.gradient(f, FWD, x) ≈ 2 .* x
+            @test only(DI.pushforward(f, FWD, x, (x,))) ≈ 2 * sum(abs2, x)
+        end
+        # Reverse mode still refuses synchronization primitives
+        @test_throws ArgumentError DI.gradient(reentrant_do, REV, x)
+    end
+
     # Their derivative was lost: Julia does not write these updates as ordinary calls
     @testset "atomic updates: $(nameof(typeof(backend)))" for backend in (FWD, REV)
         @testset "$f" for f in (
