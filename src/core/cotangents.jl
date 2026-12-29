@@ -183,6 +183,11 @@ end
 for T in (Nothing, AbstractZero, Thunk, InplaceableThunk)
     @eval @inline accumulate_tangent!(::Nothing, ::$T) = nothing
 end
+@inline function accumulate_tangent!(
+        dst::AbstractGPUArray{T}, src::AbstractArray{T}) where {T<:Tuple}
+    dst .= accumulate_tangent.(dst, src)
+    return dst
+end
 @inline function accumulate_tangent!(dst::AbstractGPUArray, src::AbstractArray)
     dst .+= src
     return dst

@@ -110,10 +110,18 @@ end
 Return `true` when `f` is a supported high-level GPU operation and at least one
 argument type satisfies `is_gpu_array_type`.
 """
+const _GPU_MAPREDUCE_OPS = Union{typeof(Base.:+),typeof(Base.add_sum),
+    typeof(Base.:*),typeof(Base.mul_prod),typeof(Base.max),typeof(Base.min)}
+
 function has_gpu_rule(f::FuncRef, argtypes::TypeRef)::Bool
     if f.f === Base.Broadcast.materialize || f.f === Base.Broadcast.materialize! ||
        f.f === _broadcast_once
         return true
+    end
+    if f.f === Base.mapreduce
+        ts = _type_list(argtypes.type)
+        return length(ts) == 3 && ts[2].type <: _GPU_MAPREDUCE_OPS &&
+               is_gpu_array_type(ts[3])
     end
     _is_supported_gpu_op(f) || return false
     for T in _type_list(argtypes.type)

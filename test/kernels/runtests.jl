@@ -830,7 +830,8 @@ include("../jet/extensions.jl")
         :SIRGradKernelAbstractionsExt => [rules; SIRGrad._is_ignored_rule;
                                           SIRGrad.is_inactive_type],
         :SIRGradScatterExt => [SIRGrad.scatter!, SIRGrad.has_scatter],
-        :SIRGradAcceleratedKernelsExt => rules)
+        :SIRGradAcceleratedKernelsExt => [rules; SIRGrad.is_inactive_type;
+                                          SIRGrad._is_summable; SIRGrad.atomic_add!])
         ext = Base.get_extension(SIRGrad, name)
         Aqua.test_piracies(ext; treat_as_own = own)
         Aqua.test_ambiguities(ext)
