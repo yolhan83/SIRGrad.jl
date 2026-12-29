@@ -34,7 +34,7 @@ function KA.construct(b::Recording, s::KA._Size, r::KA._Size, f; kwargs...)
         return nothing
     end
 end
-shadow(b, x) = nothing
+shadow(b, x) = get(b.shadows, x, nothing)
 function shadow(b, x::Function)
     haskey(b.shadows, x) && return b.shadows[x]
     SG.is_inactive_type(typeof(x)) ? nothing : SG._zero_field(x, b.shadows)
@@ -64,14 +64,14 @@ end
 const Predicate = Union{typeof(AK.count),typeof(AK.any),typeof(AK.all),typeof(AK.findall)}
 const Scalar = Union{typeof(AK.sum),typeof(AK.prod),typeof(AK.minimum),typeof(AK.maximum),
     typeof(AK.mapreduce),typeof(AK.reduce)}
-const Items = Tuple{NamedTuple{(:items,),<:Tuple{Vec}},typeof(AK.findall),Function,Vec}
+const Items = Tuple{NamedTuple{(:items,),<:Tuple{Vec}},typeof(AK.findall),Any,Vec}
 const Dim = Tuple{
-    NamedTuple{(:overwrite,),Tuple{Bool}},typeof(AK.mapreducedim!),Function,Op,Vec,Vec}
+    NamedTuple{(:overwrite,),Tuple{Bool}},typeof(AK.mapreducedim!),Any,Op,Vec,Vec}
 
 # An index collection has no device of its own. Its mapper may carry the active arrays.
 const IndexSource = Union{AbstractRange{<:Integer},CartesianIndices,LinearIndices}
 const BackendMap = Tuple{NamedTuple{(:backend,),<:Tuple{KA.Backend}},
-    typeof(AK.mapreduce),Function,Op,Union{IndexSource,Vec}}
+    typeof(AK.mapreduce),Any,Op,Union{IndexSource,Vec}}
 
 # Index Cartesian domains directly. Reshaping them for a linear view can introduce
 # 128-bit multiply-high operations that are unavailable on some devices.
@@ -145,7 +145,7 @@ end
 
 # One entry per supported signature. Positions of mutated arguments are one-based.
 for (F, A, i) in (
-    (Predicate, Tuple{Function,Vec}, 0),
+    (Predicate, Tuple{Any,Vec}, 0),
     (
         Union{typeof(AK.sum),typeof(AK.prod),typeof(AK.minimum),typeof(AK.maximum),
             typeof(AK.cumsum),typeof(AK.cumprod),typeof(AK.sort),typeof(AK.sortperm)},
@@ -157,7 +157,7 @@ for (F, A, i) in (
     (typeof(AK.select!), Tuple{Vec,Vec,Ranks}, 1),
     (Union{typeof(AK.accumulate),typeof(AK.reduce)}, Tuple{Op,Vec}, 0),
     (typeof(AK.accumulate!), Tuple{Op,Vec,Vec}, 2),
-    (typeof(AK.mapreduce), Tuple{Function,Op,Vec}, 0),
+    (typeof(AK.mapreduce), Tuple{Any,Op,Vec}, 0),
     (typeof(Core.kwcall), BackendMap, 0),
     (typeof(Core.kwcall), Dim, 5),
     (typeof(Core.kwcall), Items, 0))
@@ -173,7 +173,7 @@ end
 
 # AK's device plan is already resolved here, including when dims is dynamic.
 const DeviceSetup = NamedTuple{N,<:Tuple{AK.Plan{B,AK.BlockReduce,S},Vararg}} where {N,B,S}
-const RunArgs = Tuple{Function,Function,Union{AbstractGPUArray,IndexSource},
+const RunArgs = Tuple{Any,Any,Union{AbstractGPUArray,IndexSource},
     DeviceSetup,Any,NamedTuple}
 const Run = typeof(AK.mapreduce_run)
 SG.is_opaque(::Run, ::Type{<:RunArgs}) = true
