@@ -785,16 +785,21 @@ end
     tape, counts = SIRGrad.kernel_tape(
         (E, n) -> zeros(E, n), T, 16, (1, 4), (1, nothing); check_overflow = true)
     @test tape isa SIRGrad.KernelTape
-    @test tape.stacks[1] isa Vector{Float32}
-    @test tape.stacks[2] isa SIRGrad._DynamicSlot{Float32}
+    @test length(tape.buffers) == 1
+    @test length(tape.buffers[1]) == (1 + 4) * 16
+    @test tape.stacks[1] isa SIRGrad._SingleSlot{1,1}
+    @test tape.stacks[2] isa SIRGrad._DynamicSlot{1}
     @test tape.count === counts
     @test tape.items == 16
     @test tape.overflow == length(counts)
-    # Each dynamic slot stores only (data, count_offset::Int32, capacity::Int32) instead of repeating count/items/overflow.
     @test fieldcount(typeof(tape.stacks[2])) == 3
     item = SIRGrad._tape_of_item(tape, 3)
     @test item.stacks[1] isa SIRGrad._SingleRecord{Float32}
     @test item.stacks[2] isa SIRGrad.KernelStack{Float32}
+    @test item.stacks[1].data === tape.buffers[1]
+    @test item.stacks[2].data === tape.buffers[1]
+    @test item.stacks[1].data_offset == 0
+    @test item.stacks[2].data_offset == 16
     @test item.stacks[2].count === counts
     @test item.stacks[2].item == 3
     @test item.stacks[2].items == 16
