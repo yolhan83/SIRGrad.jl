@@ -780,6 +780,28 @@ end
     end
 end
 
+@testset "Compact KernelTape argument representation" begin
+    T = SIRGrad.Tape{Tuple{SIRGrad.Stack{Float32},SIRGrad.Stack{Float32}}}
+    tape, counts = SIRGrad.kernel_tape(
+        (E, n) -> zeros(E, n), T, 16, (1, 4), (1, nothing); check_overflow = true)
+    @test tape isa SIRGrad.KernelTape
+    @test tape.stacks[1] isa Vector{Float32}
+    @test tape.stacks[2] isa SIRGrad._DynamicSlot{Float32}
+    @test tape.count === counts
+    @test tape.items == 16
+    @test tape.overflow == length(counts)
+    # Each dynamic slot stores only (data, count_offset::Int32, capacity::Int32) instead of repeating count/items/overflow.
+    @test fieldcount(typeof(tape.stacks[2])) == 3
+    item = SIRGrad._tape_of_item(tape, 3)
+    @test item.stacks[1] isa SIRGrad._SingleRecord{Float32}
+    @test item.stacks[2] isa SIRGrad.KernelStack{Float32}
+    @test item.stacks[2].count === counts
+    @test item.stacks[2].item == 3
+    @test item.stacks[2].items == 16
+    @test item.stacks[2].capacity == 4
+    @test item.stacks[2].overflow == length(counts)
+end
+
 @testset "Speculative tape capacity and pool reuse" begin
     # Speculative single-pass forward must hit on repeated launches, roll back cleanly when loop bounds grow,
     # and stay exact on subsequent smaller launches and second derivatives (with pooled tape/tangent workspaces).

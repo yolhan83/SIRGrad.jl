@@ -20,6 +20,23 @@ struct KernelStack{E,D<:AbstractVector{E},C<:Union{Nothing,AbstractVector}}
 end
 Adapt.@adapt_structure KernelStack
 
+# Compact per-stack argument descriptor for dynamic stacks (avoids repeating count/items/overflow per stack)
+struct _DynamicSlot{E,D<:AbstractVector{E}}
+    data::D
+    count_offset::Int32
+    capacity::Int32
+end
+Adapt.@adapt_structure _DynamicSlot
+
+# Shared tape header passed once per kernel launch; `_tape_of_item` rebuilds thread-local `KernelStack`s in registers.
+struct KernelTape{S<:Tuple,C<:Union{Nothing,AbstractVector}}
+    stacks::S
+    count::C
+    items::Int32
+    overflow::Int32
+end
+Adapt.@adapt_structure KernelTape
+
 # The tapes of the calls of a function: they are used in the order of a stack, and follow each other in the same arrays
 struct KernelSubtapes{S<:Tuple}
     stacks::S
@@ -28,9 +45,14 @@ Adapt.@adapt_structure KernelSubtapes
 
 @inline _of_item(s::KernelStack, i::Int) = KernelStack(
     s.data, s.count, s.count_offset, s.overflow, i, s.items, s.capacity)
-@inline _of_item(s::KernelSubtapes, i::Int) = KernelSubtapes(_map_tuple(
-    x -> _of_item(x, i), s.stacks))
-@inline _tape_of_item(stacks::Tuple, i::Int) = Tape(_map_tuple(s -> _of_item(s, i), stacks))
+@inline _of_item(data::AbstractVector, count, items::Int, overflow::Int, i::Int) = KernelStack(
+    data, nothing, 0, 0, i, items, 1)
+@inline _of_item(s::_DynamicSlot, count, items::Int, overflow::Int, i::Int) = KernelStack(
+    s.data, count, Int(s.count_offset), overflow, i, items, Int(s.capacity))
+@inline _of_item(s::KernelSubtapes, count, items::Int, overflow::Int, i::Int) = KernelSubtapes(
+    _map_tuple(x -> _of_item(x, count, items, overflow, i), s.stacks))
+@inline _tape_of_item(t::KernelTape, i::Int) = Tape(
+    _map_tuple(s -> _of_item(s, t.count, Int(t.items), Int(t.overflow), i), t.stacks))
 
 @inline _stack_ptr(s::KernelStack)::Int = @inbounds s.count[s.count_offset + s.item] % Int
 @inline _set_ptr!(s::KernelStack{E,D,C}, n::Int) where {E,D,C} = (@inbounds s.count[s.count_offset + s.item] = n %
@@ -111,30 +133,29 @@ function _count_slots(::Type{Tape{S}}, capacities, fixed_caps)::Int where {S}
 end
 
 function _build_kernel_tape(allocate::F, ::Type{Tape{S}}, items::Int, capacities,
-        fixed_caps, counts, overflow::Int, slot::Base.RefValue{Int}) where {F,S}
+        fixed_caps, slot::Base.RefValue{Int}) where {F,S}
     return ntuple(fieldcount(S)) do k
         E = eltype(fieldtype(fieldtype(S, k), :data))
         capacity = capacities === nothing ? nothing : capacities[k]
         fc = fixed_caps === nothing ? nothing : fixed_caps[k]
         E <: Tape && return KernelSubtapes(
-            _build_kernel_tape(
-            allocate, E, items, capacity, nothing, counts, overflow, slot))
+            _build_kernel_tape(allocate, E, items, capacity, nothing, slot))
         isbitstype(E) || throw(ArgumentError(
             "SIRGrad cannot differentiate this kernel in reverse mode: a value of type `$E` cannot be kept on the device."))
         if fc isa Int && fc <= 1
             # Recorded at most once outside any loop: `_SingleRecord` needs no counter or overflow check.
-            return KernelStack(allocate(E, fc * items), nothing, 0, 0, 0, items, fc)
+            return allocate(E, fc * items)
         end
         n = capacity === nothing ? 0 : capacity::Int
         data = allocate(E, n * items)
         offset = slot[] * items
         slot[] += 1
-        return KernelStack(data, counts, offset, overflow, 0, items, n)
+        return _DynamicSlot(data, Int32(offset), Int32(n))
     end
 end
 
 """
-    kernel_tape(allocate, T, items, capacities, fixed_caps = nothing; check_overflow = false) -> (stacks, counts)
+    kernel_tape(allocate, T, items, capacities, fixed_caps = nothing; check_overflow = false) -> (tape, counts)
 
 The stacks of a tape of type `T` for the items of a launch, together with their shared `Int32` counter buffer (`nothing` if no stack
 needs a counter). `allocate(E, n)` gives an array of the back end. Without `capacities` dynamic stacks only count. `fixed_caps`:
@@ -153,28 +174,34 @@ function kernel_tape(allocate::F, ::Type{T}, items::Int, capacities,
         counts = fill!(allocate(Int32, len), 0)
         overflow = check_overflow ? len : 0
     end
-    stacks = _build_kernel_tape(
-        allocate, T, items, capacities, fixed_caps, counts, overflow, Ref(0))
-    return stacks, counts
+    slots = _build_kernel_tape(allocate, T, items, capacities, fixed_caps, Ref(0))
+    return KernelTape(slots, counts, Int32(items), Int32(overflow)), counts
 end
 
 "The largest number of entries of an item, for each stack, computed in a single batched reduction."
-function tape_counts(stacks::Tuple, counts, items::Int)
+function tape_counts(t::KernelTape, counts, items::Int)
     if counts === nothing || items == 0
-        return _zero_counts(stacks)
+        return _zero_counts(t.stacks)
     end
     nslots = length(counts) ÷ items
     maxima = Array(maximum(reshape(counts, items, nslots); dims = 1))
-    return _unpack_counts(stacks, maxima)
+    return _unpack_counts(t.stacks, maxima, items)
 end
 _zero_counts(stacks::Tuple) = map(_zero_counts, stacks)
 _zero_counts(s::KernelSubtapes) = _zero_counts(s.stacks)
-_zero_counts(s::KernelStack) = s.count === nothing ? s.capacity : 0
-_unpack_counts(stacks::Tuple, maxima) = map(s -> _unpack_counts(s, maxima), stacks)
-_unpack_counts(s::KernelSubtapes, maxima) = _unpack_counts(s.stacks, maxima)
-function _unpack_counts(s::KernelStack, maxima)
-    s.count === nothing ? s.capacity :
-    Int(maxima[s.count_offset ÷ s.items + 1])
+_zero_counts(data::AbstractVector) = isempty(data) ? 0 : 1
+_zero_counts(::_DynamicSlot) = 0
+function _unpack_counts(stacks::Tuple, maxima, items::Int)
+    map(
+        s -> _unpack_counts(s, maxima, items), stacks)
+end
+function _unpack_counts(s::KernelSubtapes, maxima, items::Int)
+    _unpack_counts(
+        s.stacks, maxima, items)
+end
+_unpack_counts(data::AbstractVector, maxima, items::Int) = isempty(data) ? 0 : 1
+function _unpack_counts(s::_DynamicSlot, maxima, items::Int)
+    return Int(maxima[Int(s.count_offset) ÷ items + 1])
 end
 _overflowed(counts)::Bool = counts !== nothing && Array(@view counts[end:end])[1] != 0
 
@@ -288,7 +315,7 @@ struct KernelForwardPass{P,F}
 end
 Adapt.@adapt_structure KernelForwardPass
 @inline function (k::KernelForwardPass)(
-        place::Tuple, item::Int, stacks::Tuple, xs::Tuple, df, dxs::Tuple)
+        place::Tuple, item::Int, stacks::KernelTape, xs::Tuple, df, dxs::Tuple)
     k.pass(_tape_of_item(stacks, item), kernel_arrays(k.f), place...,
         _map_tuple(kernel_arrays, xs)..., kernel_arrays(df), _map_tuple(
             _ -> nothing, place)...,
@@ -301,8 +328,8 @@ struct KernelReversePass{P,F}
     f::F
 end
 Adapt.@adapt_structure KernelReversePass
-@inline function (k::KernelReversePass)(place::Tuple, item::Int, stacks::Tuple, xs::Tuple,
-        df, dxs::Tuple, sums::Tuple)
+@inline function (k::KernelReversePass)(place::Tuple, item::Int, stacks::KernelTape,
+        xs::Tuple, df, dxs::Tuple, sums::Tuple)
     grads = k.pass(_tape_of_item(stacks, item), nothing, kernel_arrays(k.f), place...,
         _map_tuple(kernel_arrays, xs)..., kernel_arrays(df), _map_tuple(
             _ -> nothing, place)...,
@@ -596,10 +623,10 @@ function _tape_pool()
     tls = task_local_storage()
     pool = get(tls, _TAPE_POOL_KEY, nothing)
     if pool === nothing
-        pool = Dict{_Key,Vector{Tuple{Tuple,Any,Any}}}()
+        pool = Dict{_Key,Vector{Tuple{KernelTape,Any,Any}}}()
         tls[_TAPE_POOL_KEY] = pool
     end
-    return pool::Dict{_Key,Vector{Tuple{Tuple,Any,Any}}}
+    return pool::Dict{_Key,Vector{Tuple{KernelTape,Any,Any}}}
 end
 
 function _memory_pool()
@@ -643,10 +670,12 @@ function _release_memory!(allocate, xs::Tuple, dxs::Tuple)
     return nothing
 end
 
+_reset_stacks!(t::KernelTape) = _reset_stacks!(t.stacks)
 _reset_stacks!(s::Tuple) = (foreach(_reset_stacks!, s); nothing)
 _reset_stacks!(s::KernelSubtapes) = _reset_stacks!(s.stacks)
-function _reset_stacks!(s::KernelStack{E}) where {E}
-    !is_inactive_type(E) && _is_summable(E) && fill!(s.data, _zero_bits(E))
+_reset_stacks!(s::_DynamicSlot) = _reset_stacks!(s.data)
+function _reset_stacks!(data::AbstractVector{E}) where {E}
+    !is_inactive_type(E) && _is_summable(E) && fill!(data, _zero_bits(E))
     return nothing
 end
 function _reset_dstacks!(config::SIRGradConfig, dstacks)
@@ -676,13 +705,13 @@ function _acquire_tape(passes::_KernelPasses, allocate::F, items::Int, capacitie
     return stacks, counts_buf, dstacks, key
 end
 
-function _release_tape!(key::Union{Nothing,_Key}, stacks::Tuple, counts_buf, dstacks)
+function _release_tape!(key::Union{Nothing,_Key}, stacks::KernelTape, counts_buf, dstacks)
     key === nothing && return nothing
     pool = _tape_pool()
     bucket = get(pool, key, nothing)
     if bucket === nothing
         length(pool) >= _MAX_POOL_KEYS && empty!(pool)
-        pool[key] = Tuple{Tuple,Any,Any}[(stacks, counts_buf, dstacks)]
+        pool[key] = Tuple{KernelTape,Any,Any}[(stacks, counts_buf, dstacks)]
     elseif length(bucket) < _MAX_POOLED_PER_KEY
         push!(bucket, (stacks, counts_buf, dstacks))
     end
@@ -691,7 +720,7 @@ end
 
 # What the reverse of a launch needs
 struct KernelRecord{
-    C<:KernelCall,P<:_KernelPasses,S<:Tuple,W<:Union{Nothing,_ArrayCopies},T,B}
+    C<:KernelCall,P<:_KernelPasses,S<:KernelTape,W<:Union{Nothing,_ArrayCopies},T,B}
     call::C                # with the memory that the kernel makes, see `kernel_memory.jl`
     passes::P
     stacks::S
@@ -717,7 +746,7 @@ function _tuple_tangent(config::SIRGradConfig, xs::Tuple, ts::Tuple)
     return from_directions(config, map(d -> to_tangent(xs, d), lanes))
 end
 # Runs a pass, with its derivative for a second derivative. `more`: its last arguments, after those of the call.
-function _run_pass(c::KernelCall, pass, stacks::Tuple, xs::Tuple, dstacks,
+function _run_pass(c::KernelCall, pass, stacks::KernelTape, xs::Tuple, dstacks,
         more::Tuple = (), dmore::Tuple = ())
     args = (stacks, xs, c.df, c.dxs, more...)
     t = c.tangents
@@ -729,13 +758,16 @@ function _run_pass(c::KernelCall, pass, stacks::Tuple, xs::Tuple, dstacks,
 end
 
 # The derivatives of what the stacks hold: other arrays of the same size, with the same counts
+_zero_stacks(t::KernelTape) = KernelTape(_zero_stacks(t.stacks), t.count, t.items, Int32(0))
 _zero_stacks(s::Tuple) = map(_zero_stacks, s)
 _zero_stacks(s::KernelSubtapes) = KernelSubtapes(_zero_stacks(s.stacks))
-function _zero_stacks(s::KernelStack{E}) where {E}
+function _zero_stacks(data::AbstractVector{E}) where {E}
     # The forward pass writes the tangent of an array of the device before the reverse pass reads it: it has no zero
-    data = is_inactive_type(E) ? s.data :
-           _is_summable(E) ? fill!(similar(s.data), _zero_bits(E)) : similar(s.data)
-    return KernelStack(data, s.count, s.count_offset, 0, s.item, s.items, s.capacity)
+    return is_inactive_type(E) ? data :
+           _is_summable(E) ? fill!(similar(data), _zero_bits(E)) : similar(data)
+end
+function _zero_stacks(s::_DynamicSlot)
+    return _DynamicSlot(_zero_stacks(s.data), s.count_offset, s.capacity)
 end
 
 """
