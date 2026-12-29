@@ -190,7 +190,12 @@ function _reverse_new!(s::_RevStmt, parts::Vector{Operand})
         _raw(ds) === nothing && !any(a -> _is_active(s, a), parts) && return nothing
         _raw(ds) === nothing && _throw_lost_shadow(s.typ, "its creation")
         for (k, a) in enumerate(parts)
-            _is_active(s, a) && _accum_part!(s, a, ds, k)
+            _is_active(s, a) || continue
+            V = _orig_type(s, a)
+            read = _struct_store(TypeRef(widen_type(s.typ.type))) ?
+                   GlobalRef(SIRGrad, :_read_field) : Core.getfield
+            dv = emit!(s, Expr(:call, read, _raw(ds), k), V)
+            accum_adj!(s, a, Operand(_emit_element_cotangent!(s.b, s.block, dv, ds, V)))
         end
     end
     return nothing
@@ -229,13 +234,19 @@ function _reverse_field!(::typeof(Core.getfield), s::_RevStmt, call::CallParts):
         end
         # With the order of the read, in an atomic field
         is_atomic = length(call.args) >= 3 && _raw(call.args[3]) isa QuoteNode
-        read, write = is_atomic ?
+        read, write = (is_atomic || _struct_store(TypeRef(widen_type(T.type)))) ?
                       (
             GlobalRef(SIRGrad, :_read_field), GlobalRef(SIRGrad, :_write_field!)) :
                       (Core.getfield, Core.setfield!)
         cur = emit!(s, Expr(:call, read, _raw(sh), _raw(fld)), s.typ)
+        # The field stores the primal layout, but inactive cotangent components are nothing.
+        dc = _emit_element_cotangent!(s.b, s.block, cur, sh, s.typ)
         new = emit!(s,
-            Expr(:call, GlobalRef(SIRGrad, :accumulate_tangent), cur, _raw(s.dy)), s.typ)
+            Expr(:call, GlobalRef(SIRGrad, :accumulate_tangent), dc, _raw(s.dy)),
+            _has_inactive_parts(s.typ) ? TypeRef(cotangent_type(s.typ.type)) : s.typ)
+        if _has_inactive_parts(s.typ)
+            new = emit!(s, Expr(:call, GlobalRef(SIRGrad, :_shadow_like), cur, new), s.typ)
+        end
         _run!(s, Expr(:call, write, _raw(sh), _raw(fld), new))
     end
     return true
@@ -275,7 +286,8 @@ function _reverse_field!(::typeof(Core.setfield!), s::_RevStmt, call::CallParts)
                     :call, GlobalRef(SIRGrad, :_restore_field!), _raw(o), _raw(name), saved))
         end
         act = _orig_activity(s, v)
-        act == ACT_ACTIVE && accum_adj!(s, v, Operand(dv))
+        act == ACT_ACTIVE &&
+            accum_adj!(s, v, Operand(_emit_element_cotangent!(s.b, s.block, dv, dx, V)))
         act == ACT_DUPLICATED && _accum_shadow!(s, v, dv)
         return true
     end
@@ -286,7 +298,8 @@ function _reverse_field!(::typeof(Core.setfield!), s::_RevStmt, call::CallParts)
         _raw(dx) === nothing ? TypeRef(Nothing) : V)
     if _raw(dx) !== nothing
         act = _orig_activity(s, v)
-        act == ACT_ACTIVE && accum_adj!(s, v, Operand(dv))
+        act == ACT_ACTIVE &&
+            accum_adj!(s, v, Operand(_emit_element_cotangent!(s.b, s.block, dv, dx, V)))
         act == ACT_DUPLICATED && _accum_shadow!(s, v, dv)
     end
     return true
@@ -387,7 +400,7 @@ function _reverse_call!(::typeof(Base.setindex!), s::_RevStmt, call::CallParts):
     length(args) >= 3 || return false
     _stores_memory_element(s, args) &&
         return _reverse_memory_store!(s, args, Base.getindex)
-    _is_array(s, args[1]) || return false
+    _is_primitive_setindex(s, args[1]) || return false
     A, v = args[1], args[2]
     dA = get_shadow(s, A)
     idxs = _resolve_all(s, args[3:end])
@@ -580,8 +593,8 @@ function _reverse_child!(
     return nothing
 end
 # The cotangent of a result that holds both numbers and memory, whose shadow is `sh`
-function _mixed_seed!(s::_RevStmt, sh::Operand)::Operand
-    R = TypeRef(widen_type(s.typ.type))
+function _mixed_seed!(s::_RevStmt, sh::Operand, R::TypeRef = s.typ)::Operand
+    R = TypeRef(widen_type(R.type))
     C, F = TypeRef(cotangent_type(R.type)), TypeRef(_mixed_fshadow_type(R))
     dy = _raw(s.dy) === nothing ?
          Operand(_materialize_zero_val!(s.b, s.block, R, C)) : s.dy
@@ -610,7 +623,7 @@ function _child_seed!(s::_RevStmt, act::ActivityKind, R::TypeRef, layout::TapeLa
         sh = get_shadow(s, _result(s))
         slot = _return_shadow_slot(layout)
         _raw(sh) === nothing && slot !== nothing && (sh = own_shadow(slot, F))
-        return _mixed_seed!(s, sh)
+        return _mixed_seed!(s, sh, R)
     elseif _raw(d) === nothing && act == ACT_DUPLICATED
         return own_shadow(
             _return_shadow_slot(layout), TypeRef(shadow_type_for_arg(R, act)))

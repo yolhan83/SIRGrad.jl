@@ -2,6 +2,78 @@
  Type-stable shadow creation (zero scalar GPU indexing, preserves view aliasing)
 =============================================================================#
 
+# When a component needs storage of another type, aliases of the mutable
+# primal must still observe the same field updates and restorations.
+mutable struct _FieldStore{T,S}
+    fields::S
+end
+# Storage follows the type of the shadow of each component, retaining scalar fields.
+# The compiler handles types as data. A cycle has no finite structural shadow.
+function _field_storage(T::TypeRef, parents::TypeList)::Union{Nothing,TypeRef}
+    T.type isa DataType && Base.isconcretetype(T.type) || return T
+    T.type <: _FloatRange && return TypeRef(Vector{_params(T.type)[1]})
+    T.type <: Union{AbstractArray,Number,Core.GenericMemory,
+        Core.GenericMemoryRef,Type,Symbol,AbstractString} && return T
+    isstructtype(T.type) && fieldcount(T.type) > 0 || return T
+    T in parents && return nothing
+    push!(parents, T)
+    fields = TypeList()
+    changed = false
+    for F in _field_types(T.type)
+        D = _field_storage(F, parents)
+        D === nothing && return nothing
+        changed |= D.type !== F.type
+        push!(fields, D)
+    end
+    pop!(parents)
+    changed || return T
+    T.type <: Tuple && return TypeRef(_tuple_type(fields))
+    S = TypeRef(NamedTuple{Tuple(_field_symbols(T)),_tuple_type(fields)})
+    return ismutabletype(T.type) ? TypeRef(_FieldStore{T.type,S.type}) : S
+end
+Base.@assume_effects :foldable function _field_storage(T::TypeRef)::TypeRef
+    return something(_field_storage(T, TypeList()), T)
+end
+_field_storage(@nospecialize(T)) = _field_storage(TypeRef(T)).type
+function _struct_store(T::TypeRef)::Bool
+    return T.type isa DataType && ismutabletype(T.type) &&
+           _field_storage(T).type <: _FieldStore
+end
+_struct_store(@nospecialize(T)) = _struct_store(TypeRef(T))
+@inline _read_field(x::_FieldStore, k) = getfield(x.fields, k)
+@inline _field_index(T, k::Int) = k
+@inline _field_index(T, k::Symbol) = Base.fieldindex(T, k)
+@inline function _write_field!(x::_FieldStore{P,S}, k, v) where {P,S}
+    x.fields = S(Base.setindex(Tuple(x.fields), v, _field_index(S, k)))
+    return v
+end
+@inline _saved_field(x::_FieldStore, k, ::Type{F}) where {F} = Some{F}(_read_field(x, k))
+@inline _restore_field!(x::_FieldStore, k, v::Some) = (_write_field!(x, k, something(v)); nothing)
+@inline zero_shadow!(x::_FieldStore) = (x.fields = zero_shadow!(x.fields); x)
+@inline _store_part(x, ::Nothing) = is_inactive_type(typeof(x)) ? x : make_shadow(x)
+_stored_zero(x::_FloatRange, seen) = make_shadow(x)
+_stored_zero(x::Union{Tuple,NamedTuple}, seen) = map(y -> _stored_zero(y, seen), x)
+function _stored_zero(x::T, seen) where {T}
+    _struct_store(T) || return _zero_field(x, seen)
+    haskey(seen, x) && return seen[x]
+    all(i -> isdefined(x, i), 1:fieldcount(T)) ||
+        throw(ArgumentError("SIRGrad needs fully initialized fields for a structural shadow"))
+    vals = ntuple(i -> _stored_zero(getfield(x, i), seen), Val(fieldcount(T)))
+    D = _field_storage(T)
+    return (seen[x] = D(NamedTuple{fieldnames(T)}(vals)))::D
+end
+@inline _store_part(x, sh) = sh
+@inline _store_part(x::Number, ::Nothing) = is_inactive_type(typeof(x)) ? x : zero(x)
+@inline _store_part(x::Union{Tuple,NamedTuple}, sh::Union{Tuple,NamedTuple}) = map(
+    _store_part, x, sh)
+@generated function _field_store(x::T, shs::S) where {T,S}
+    fieldcount(S) == fieldcount(T) ||
+        return :(throw(ArgumentError("SIRGrad needs fully initialized fields for a structural shadow")))
+    D = _field_storage(T)
+    names = fieldnames(T)
+    parts = [:(_store_part(getfield(x, $i), getfield(shs, $i))) for i in 1:fieldcount(T)]
+    return :($D(NamedTuple{$names}(($(parts...),))))
+end
 @inline make_shadow(::Nothing) = nothing
 @inline make_shadow(::Integer) = nothing
 @inline make_shadow(::Bool) = nothing
@@ -13,7 +85,6 @@
                                                         fill!(similar(x), zero(T))
 @inline make_shadow(x::Array{T}) where {T} = is_inactive_type(T) ? nothing : _zero_array(x)
 # A range cannot be modified: its shadow holds the cotangent of each of its elements (`base_functions.jl`)
-const _FloatRange{T<:Base.IEEEFloat} = Union{StepRangeLen{T},LinRange{T}}
 @inline make_shadow(x::_FloatRange{T}) where {T} = zeros(T, length(x))
 @inline make_shadow(x::SubArray) = view(make_shadow(parent(x)), parentindices(x)...)
 @inline make_shadow(x::Base.ReshapedArray) = reshape(make_shadow(parent(x)), size(x))
@@ -32,11 +103,12 @@ function _make_component_shadow(x::Union{Tuple,NamedTuple}, seen::IdDict{Any,Any
     return map(y -> _make_component_shadow(y, seen), x)
 end
 function _make_component_shadow(x::T, seen::IdDict{Any,Any}) where {T}
-    return is_inactive_type(T) ? nothing : _zero_field(x, seen)
+    return is_inactive_type(T) ? nothing : _stored_zero(x, seen)
 end
 # A `Ref{Real}` keeps its parameter, whatever it holds
 @inline function make_shadow(x::Base.RefValue{T}) where {T}
     is_inactive_type(T) && return nothing
+    _struct_store(typeof(x)) && return _stored_zero(x, IdDict{Any,Any}())
     T <: Number && Base.isconcretetype(T) && return Ref{T}(zero(x[]))
     return _may_share(typeof(x)) ? _zero_field(x, IdDict{Any,Any}()) :
            _zero_field_noshare(x)
@@ -81,6 +153,8 @@ end
            Base.isconcretetype(T) && !ismutabletype(T) && classify_type(T) == ACT_ACTIVE
 end
 @inline @generated function _zero_bits(::Type{T}) where {T}
+    _field_storage(T) !== T &&
+        return :(throw(ArgumentError("SIRGrad cannot store a structural shadow in an array constrained to its primal element type")))
     T <: Number && return :(zero(T))
     # A `Symbol` next to a number
     isbitstype(T) || !is_inactive_type(T) || return :(_arbitrary_value(T))
@@ -122,6 +196,7 @@ end
     if is_inactive_type(T)
         return nothing
     end
+    _struct_store(T) && return _stored_zero(x, IdDict{Any,Any}())
     return (_may_share(T) ? _zero_field(x, IdDict{Any,Any}()) :
             _zero_field_noshare(x))::T
 end
@@ -146,22 +221,34 @@ end
     return _zero_struct_noshare(x)::T
 end
 
+# An immutable value may have been built with any prefix of its fields.
+# Bind each initialized field before the next test can use it in a longer prefix.
+function _new_initialized_prefix(T, fields)
+    n = fieldcount(T)
+    required = Int(Core.Compiler.datatype_min_ninitialized(T))
+    required == n && return Expr(:new, T, fields...)
+    names = [gensym(:f) for _ in 1:n]
+    result = Expr(:new, T, names...)
+    for i in n:-1:(required + 1)
+        result = :(if isdefined(x, $i)
+            $(names[i]) = $(fields[i])
+            $result
+        else
+            $(Expr(:new, T, names[1:(i - 1)]...))
+        end)
+    end
+    binds = [:($(names[i]) = $(fields[i])) for i in 1:required]
+    return Expr(:block, binds..., result)
+end
+
 @generated function _zero_struct_noshare(x::T) where {T}
     (isstructtype(T) && !isabstracttype(T)) ||
         return :(throw(ArgumentError(string(
             "SIRGrad cannot create the shadow of a value of type ", T))))
     n = fieldcount(T)
     if !ismutabletype(T)
-        n_min = Int(Core.Compiler.datatype_min_ninitialized(T))
-        syms = [gensym(:f) for _ in 1:n]
-        binds = [:($(syms[i]) = _zero_field_noshare(getfield(x, $i))) for i in 1:n_min]
-        ex = Expr(:new, T, syms[1:n_min]...)
-        for k in (n_min + 1):n
-            ex = :(isdefined(x, $k) ?
-                   ($(syms[k]) = _zero_field_noshare(getfield(x, $k));
-            $(Expr(:new, T, syms[1:k]...))) : $ex)
-        end
-        return Expr(:block, binds..., ex)
+        fields = [:(_zero_field_noshare(getfield(x, $i))) for i in 1:n]
+        return _new_initialized_prefix(T, fields)
     end
     sets = [:(isdefined(x, $i) && ccall(
                 :jl_set_nth_field, Cvoid, (Any, Csize_t, Any), y, $(i - 1),
@@ -183,16 +270,8 @@ end
     n = fieldcount(T)
     if !ismutabletype(T)
         # The last fields may be undefined (`du2` of a `Tridiagonal`)
-        n_min = Int(Core.Compiler.datatype_min_ninitialized(T))
-        syms = [gensym(:f) for _ in 1:n]
-        binds = [:($(syms[i]) = _zero_field(getfield(x, $i), seen)) for i in 1:n_min]
-        ex = Expr(:new, T, syms[1:n_min]...)
-        for k in (n_min + 1):n
-            ex = :(isdefined(x, $k) ?
-                   ($(syms[k]) = _zero_field(getfield(x, $k), seen);
-            $(Expr(:new, T, syms[1:k]...))) : $ex)
-        end
-        return Expr(:block, binds..., ex)
+        fields = [:(_zero_field(getfield(x, $i), seen)) for i in 1:n]
+        return _new_initialized_prefix(T, fields)
     end
     vals = [:(_zero_field(getfield(x, $i), seen)) for i in 1:n]
     sets = [:(isdefined(x, $i) && ccall(
@@ -301,8 +380,11 @@ end
 
 # Shadow of a struct `x` just built from fields whose shadows are `shs`
 @inline @generated function shadow_of_new(x::T, shs::S, ::Val{act}) where {T,S<:Tuple,act}
+    _struct_store(T) && return :(_field_store(x, shs))
     n = fieldcount(S)
-    if act == ACT_MIXED && !ismutabletype(T) && !(T <: AbstractArray)
+    if (act == ACT_MIXED || (T <: NamedTuple && _field_storage(T) !== T)) &&
+       !ismutabletype(T) &&
+       (!(T <: AbstractArray) || _range_wrapper(T) || _mixed_storage(T))
         vals = map(1:fieldcount(T)) do i
             k = classify_type(fieldtype(T, i))
             (k == ACT_CONST || k == ACT_ACTIVE) && return nothing
@@ -338,6 +420,8 @@ end
 @inline @generated function _shadow_like(x::T, sh::S) where {T,S}
     S <: T && return :(sh)
     S === Nothing && return is_inactive_type(T) ? :(x) : :(make_shadow(x))
+    (S <: _FieldStore || T <: _FloatRange) &&
+        return :(throw(ArgumentError("SIRGrad cannot store this shadow in storage constrained to the primal type")))
     vals = [:(_shadow_like(getfield(x, $i), getfield(sh, $i))) for i in 1:fieldcount(T)]
     return T <: Tuple ? Expr(:tuple, vals...) : Expr(:new, T, vals...)
 end

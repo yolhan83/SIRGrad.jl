@@ -237,6 +237,7 @@ function _augment_getfield!(
     obj_sh = get_shadow(s, obj)
     has_sh = _raw(obj_sh) !== nothing && _has_shadow(s.act)
     # The shadow of an array of tuples holds tuples of numbers, also where they carry no derivative
+    separate = has_sh && _struct_store(TypeRef(widen_type(_orig_type(s, obj).type)))
     reshape_sh = has_sh && s.typ.type <: Union{Tuple,NamedTuple} &&
                  _orig_activity(s, obj) == ACT_DUPLICATED
     # Read again from the argument by the reverse pass, instead of recorded
@@ -244,8 +245,18 @@ function _augment_getfield!(
             _is_remat_getfield(s.ctx, obj, orig_fld, _orig_type(s, obj), s.typ, reshape_sh)
     T = has_sh ? TypeRef(shadow_type_for_arg(s.typ, s.act)) : nothing
     if T !== nothing
-        sh = read(obj_sh,
-            reshape_sh ? _stored_field_type(_builder_val_type(s, obj_sh), orig_fld) : T)
+        stored = if reshape_sh
+            objtype = _builder_val_type(s, obj_sh)
+            separate && (objtype = TypeRef(fieldtype(objtype.type, :fields)))
+            _stored_field_type(objtype, orig_fld)
+        else
+            T
+        end
+        sh = separate ?
+             emit!(
+            s, Expr(:call, GlobalRef(SIRGrad, :_read_field),
+                _raw(obj_sh), _raw(fld)),
+            stored) : read(obj_sh, stored)
         reshape_sh &&
             (sh = emit!(s, Expr(:call, GlobalRef(SIRGrad, :_as_shadow), sh, Val(s.act)), T))
         _set_shadow!(s, Operand(sh))
@@ -297,22 +308,25 @@ function _augment_memory_field!(
         s.b.has_overwrites = true
         dv = _shadow_to_store!(s, val, dv, V)
         s.act == ACT_CONST || _set_shadow!(s, dv)
-        dv = _full_shadow!(s, val, dv, V)
+        separate = _struct_store(TypeRef(widen_type(_orig_type(s, obj).type)))
+        separate || (dv = _full_shadow!(s, val, dv, V))
     end
     F = _stored_field_type(_orig_type(s, obj), fld)
-    T = TypeRef(Union{Nothing,Some{F.type}})
-    function save!(slots, o)
+    function save!(slots, o, F)
+        T = TypeRef(Union{Nothing,Some{F.type}})
         _record_overwritten!(s, slots,
             emit!(s,
                 Expr(:call, GlobalRef(SIRGrad, :_saved_field), _raw(o), _raw(fld), F.type),
                 T),
             T)
     end
-    _is_overwrite(s) && save!(s.ctx.ow_slots, x)
+    _is_overwrite(s) && save!(s.ctx.ow_slots, x, F)
     if _raw(dx) !== nothing
         # The shadow is always restored: its cleanup must only reach the memory that it was created with
-        save!(s.ctx.ow_shadow_slots, dx)
-        emit!(s, Expr(:call, Core.setfield!, _raw(dx), _raw(fld), _raw(dv)), V)
+        D = separate ? _field_storage(F) : F
+        save!(s.ctx.ow_shadow_slots, dx, D)
+        write = separate ? GlobalRef(SIRGrad, :_write_field!) : Core.setfield!
+        emit!(s, Expr(:call, write, _raw(dx), _raw(fld), _raw(dv)), D)
     end
     return nothing
 end
@@ -367,10 +381,10 @@ function _is_memory_array(s::_PassStmt, a::Operand)::Bool
     return _is_memory_array_type(TypeRef(widen_type(_orig_type(s, a).type)))
 end
 function _is_primitive_getindex(s::_PassStmt, a::Operand)::Bool
-    return _is_memory_array(s, a) && _is_writable_array(_orig_type(s, a), s.ctx.world)
+    return _is_memory_array(s, a) && _writable_shadow(_orig_type(s, a), s.ctx.world)
 end
-function _is_array(s::_PassStmt, a::Operand)::Bool
-    return _is_array_type(TypeRef(widen_type(_orig_type(s, a).type)))
+function _is_primitive_setindex(s::_PassStmt, a::Operand)::Bool
+    return _has_array_shadow(TypeRef(widen_type(_orig_type(s, a).type)))
 end
 
 # The element is itself memory: its shadow is in the shadow of the array
@@ -464,7 +478,7 @@ function _augment_call!(::typeof(Base.setindex!), s::_FwdStmt, call::CallParts):
     args = call.args
     length(args) >= 3 || return false
     _stores_memory_element(s, args) && return _augment_memory_store!(s, call)
-    _is_array(s, args[1]) || return false
+    _is_primitive_setindex(s, args[1]) || return false
     s.ctx.config.overlay !== nothing && _raw(get_shadow(s, args[1])) === nothing &&
         _orig_activity(s, args[2]) != ACT_CONST && _throw_lost_in_kernel()
     A, val = resolve_val(s, args[1]), resolve_val(s, args[2])

@@ -125,6 +125,7 @@ end
 function _is_memory_field(S::TypeRef, T::TypeRef)::Bool
     S, T = TypeRef(widen_type(S.type)), TypeRef(widen_type(T.type))
     S.type isa Type && S.type <: Array && return false
+    _struct_store(S) && _field_storage(T).type !== T.type && return true
     return !isbitstype(T.type) && _holds_memory(T) && !_inactive(T.type) &&
            _activity(T.type) != ACT_ACTIVE
 end
@@ -168,7 +169,8 @@ Base.@assume_effects :foldable function cotangent_type(@nospecialize(T))::Type
     elseif T isa Union
         # Each possible value has its own type of cotangent, `nothing` for those without derivative
         return Union{_raw_types(_each_cotangent_type(TypeList((Base.uniontypes(T)...,))))...}
-    elseif (T <: AbstractArray && !_is_value_array(T)) || T <: Base.RefValue ||
+    elseif (T <: AbstractArray && !_is_value_array(T) && !_mixed_storage(TypeRef(T))) ||
+           T <: Base.RefValue ||
            T <: Core.GenericMemory ||
            T <: Core.GenericMemoryRef || ismutabletype(T)
         return Nothing

@@ -193,6 +193,7 @@ end
 @inline _extract_arg_grad(g, sh, x) = reconstruct_mixed_tangent(sh, g, Core.Typeof(x))
 
 @inline make_shadow_copy(::Nothing) = nothing
+@inline make_shadow_copy(x::_FieldStore) = make_shadow_copy(x.fields)
 @inline make_shadow_copy(x::Number) = x
 @inline make_shadow_copy(x::AbstractArray) = copy(x)
 @inline make_shadow_copy(x::Base.RefValue) = Ref(make_shadow_copy(x[]))

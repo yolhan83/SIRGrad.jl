@@ -641,4 +641,172 @@ _audit_unstable(x) = (r = Ref{Any}(x[1]); r[] * x[2])
     @test DI.hessian(in_union, FF, [0.3, 0.7]) ≈ [2.0 1.0; 1.0 0.0]
 end
 
+# A constructor can leave several trailing fields uninitialized, even though
+# another constructor initializes them all.
+struct _PrefixFields{T}
+    a::T
+    b::T
+    c::T
+    _PrefixFields(a::T) where {T} = new{T}(a)
+    _PrefixFields(a::T, b::T) where {T} = new{T}(a, b)
+    _PrefixFields(a::T, b::T, c::T) where {T} = new{T}(a, b, c)
+end
+
+struct _PrefixMeta{T}
+    a::T
+    b::Tuple{Int,Int}
+    c::Tuple{Int,Int}
+    _PrefixMeta(a::T) where {T} = new{T}(a)
+    _PrefixMeta(a::T, b::Tuple{Int,Int}, c::Tuple{Int,Int}) where {T} = new{T}(a, b, c)
+end
+
+struct _PrefixArray{T,N,A,M} <: AbstractArray{T,N}
+    data::A
+    meta::M
+    function _PrefixArray(data::AbstractArray{T,N}, meta::M) where {T,N,M}
+        return new{T,N,typeof(data),M}(data, meta)
+    end
+end
+Base.size(a::_PrefixArray) = size(a.data)
+Base.getindex(a::_PrefixArray, I...) = a.data[I...]
+Base.IndexStyle(::Type{<:_PrefixArray}) = IndexLinear()
+
+@testset "Immutable structs with optional trailing fields" begin
+    v = [1.0, 2.0]
+    for init in (SIRGrad.make_shadow, SIRGrad.zero_tangent)
+        @test init(_PrefixFields(1.0, 2.0, 3.0)) === _PrefixFields(0.0, 0.0, 0.0)
+        meta = init(_PrefixMeta(1.0, (2, 3), (4, 5)))
+        @test meta === _PrefixMeta(0.0, (2, 3), (4, 5))
+        for x in (_PrefixFields(v), _PrefixFields(v, v), _PrefixFields(v, v, v))
+            dx = init(x)
+            @test dx isa typeof(x)
+            @test dx.a !== v && all(iszero, dx.a)
+            for i in 2:3
+                @test isdefined(dx, i) == isdefined(x, i)
+                if isdefined(x, i)
+                    @test getfield(dx, i) === dx.a
+                end
+            end
+        end
+    end
+    loss(x) = sum(_PrefixArray(reshape(x, 20, 20), _PrefixMeta(0.0, (7, 7), (7, 7))))
+    backend = AutoSIRGrad(chainrules_fallback = false, enzyme_rules = false)
+    @test DI.gradient(loss, backend, ones(400)) == ones(400)
+end
+
+struct _RangeBox{T}
+    y::Vector{Float64}
+    ranges::T
+end
+mutable struct _RangeCell{T}
+    r::T
+end
+const _RANGE_GRID = range(0.0, 1.0; length = 5)
+@noinline _range_box(r, y) = _RangeBox(y, (r,))
+@noinline _range_cell(r) = _RangeCell(r)
+@noinline _range_read(c) = c.r[2]
+@noinline function _range_replace!(c, r)
+    c.r = r
+    return nothing
+end
+_range_value(b) = b.y[1] * b.ranges[1][2]
+_range_grid(x) = range(x[2], x[3]; length = 5)
+function _range_reassign(x)
+    a = _range_cell(_range_grid(x))
+    b = a
+    s = _range_read(a)
+    _range_replace!(b, range(x[1], x[2]; length = 5))
+    return s + 3 * _range_read(a)
+end
+function _range_loop(x)
+    c = _range_cell(_range_grid(x))
+    s = 0.0
+    for i in 1:4
+        s += _range_read(c)
+        _range_replace!(c, iseven(i) ? _range_grid(x) : range(x[1], x[2]; length = 5))
+    end
+    return s
+end
+
+@testset "Floating-point range shadows across calls and mutations" begin
+    x = [2.0, 3.0, 5.0]
+    for fallback in (false, true)
+        backend = AutoSIRGrad(chainrules_fallback = fallback, enzyme_rules = false,
+            chainrules_warn = false, boxes_warn = false)
+        for (f, expected) in (
+            (y -> _range_value(_range_box(_RANGE_GRID, y)), [0.25, 0.0, 0.0]),
+            (y -> _range_value(_range_box(_range_grid(y), y)), [3.5, 1.5, 0.5]),
+            (y -> _range_value(_range_box(LinRange(y[2], y[3], 5), y)), [3.5, 1.5, 0.5]),
+            (y -> _range_grid(y)[2], [0.0, 0.75, 0.25]),
+            (y -> step(_range_grid(y)), [0.0, -0.25, 0.25]),
+            (_range_reassign, [2.25, 1.5, 0.25]),
+            (_range_loop, [1.5, 2.0, 0.5]))
+            prep = DI.prepare_gradient(f, backend, x)
+            @test DI.gradient(f, prep, backend, x) ≈ expected
+            @test DI.gradient(f, prep, backend, x) ≈ expected
+        end
+    end
+end
+
+struct _BorderValue{T,I}
+    active::T
+    inactive::I
+end
+mutable struct _BorderWrapper{T}
+    data::Vector{Float64}
+    border::T
+end
+@noinline function _copy_border!(w::_BorderWrapper, x)
+    w.data[1] = x * w.border.active
+    return w
+end
+function _border_loss(x)
+    w = _BorderWrapper([0.0, 0.0], _BorderValue(x, 42))
+    _copy_border!(w, 2.0)
+    _copy_border!(w, 3.0)
+    return w.data[1]
+end
+@testset "Active immutable fields with inactive components in mutable storage" begin
+    backend = AutoSIRGrad(chainrules_fallback = false, enzyme_rules = false)
+    @test DI.gradient(_border_loss, backend, 2.0) == 3.0
+end
+
+# A writable array may have immutable, differentiable fields outside its storage.
+struct _FieldArray{A,M} <: AbstractVector{Float64}
+    data::A
+    meta::M
+end
+Base.IndexStyle(::Type{<:_FieldArray}) = IndexLinear()
+Base.size(a::_FieldArray) = size(a.data)
+Base.getindex(a::_FieldArray, i::Int) = a.data[i]
+Base.setindex!(a::_FieldArray, v, i::Int) = (a.data[i] = v; a)
+
+@noinline function _write_scaled!(a::_FieldArray, v)
+    a[1] = v * a.meta.active
+    return a[1]
+end
+function _field_array_loss(x)
+    a = _FieldArray(zeros(2), (active = x, flag = 42))
+    return _write_scaled!(a, 2.0) + _write_scaled!(a, 3.0)
+end
+function _field_array_alias(x)
+    a = _FieldArray(x, (active = x[2], flag = 42))
+    before = sum(abs2, x)
+    left = _write_scaled!(a, 2.0)
+    between = sum(abs2, x)
+    return before + left + between + _write_scaled!(a, 3.0)
+end
+
+@testset "Immutable arrays share storage and return field cotangents" begin
+    backend = AutoSIRGrad(chainrules_fallback = false, enzyme_rules = false)
+    @test DI.gradient(_field_array_loss, backend, 2.0) == 5.0
+    x = [1.0, 2.0]
+    prep = DI.prepare_gradient(_field_array_alias, backend, x)
+    for _ in 1:2
+        # x[1]^2 + 6x[2]^2 + 5x[2]
+        @test DI.gradient(_field_array_alias, prep, backend, x) == [2.0, 29.0]
+        @test x == [1.0, 2.0]
+    end
+end
+
 end # module

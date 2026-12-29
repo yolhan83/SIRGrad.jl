@@ -1,3 +1,4 @@
+const _FloatRange{T<:Base.IEEEFloat} = Union{StepRangeLen{T},LinRange{T}}
 # Classification of the types: whether their values carry a derivative, and how
 # Strictly type-stable via multiple dispatch (zero Union-splitting / zero scalar GPU indexing).
 
@@ -109,22 +110,32 @@ end
     return ex
 end
 
+function _range_field(T)
+    T <: _FloatRange ||
+        (T <: Union{Tuple,NamedTuple} && isconcretetype(T) &&
+         any(_range_field, fieldtypes(T)))
+end
 @inline @generated function _classify_struct_fields(::Type{T})::ActivityKind where {T}
+    if !(T <: Tuple || T <: NamedTuple) && any(_range_field, fieldtypes(T))
+        return :(ACT_MIXED)
+    end
     fc = fieldcount(T)
     fc == 0 && return :(ACT_CONST)
     stmts = Expr[:(has_active = false), :(has_dup = false)]
     for i in 1:fc
         ft = fieldtype(T, i)
-        push!(stmts, quote
-            k = classify_type($ft)
-            if k == ACT_MIXED
-                return ACT_MIXED
-            elseif k == ACT_ACTIVE
-                has_active = true
-            elseif k == ACT_DUPLICATED
-                has_dup = true
-            end
-        end)
+        push!(stmts,
+            quote
+                k = classify_type($ft)
+                if k == ACT_MIXED ||
+                   (!($T <: Union{Tuple,NamedTuple}) && _struct_store($ft))
+                    return ACT_MIXED
+                elseif k == ACT_ACTIVE
+                    has_active = true
+                elseif k == ACT_DUPLICATED
+                    has_dup = true
+                end
+            end)
     end
     push!(stmts, quote
         has_active && has_dup && return ACT_MIXED
@@ -143,6 +154,22 @@ Base.@assume_effects :foldable function _is_choice_of_tuples(@nospecialize(T))
     return all(F -> all(Base.isconcretetype, Base.uniontypes(F)), fieldtypes(T))
 end
 
+# Immutable array wrappers can themselves be wrapped. Stop at storage or at a recursive type.
+function _range_wrapper_field(T::TypeRef, seen::Set{TypeRef})::Bool
+    T.type <: _FloatRange && return true
+    T.type isa DataType && isconcretetype(T.type) && !ismutabletype(T.type) || return false
+    T.type <: Union{Tuple,NamedTuple,AbstractArray} || return false
+    T.type <: Union{AbstractRange,DenseArray,SubArray,Base.ReshapedArray} && return false
+    T in seen && return false
+    push!(seen, T)
+    return any(F -> _range_wrapper_field(F, seen), _field_types(T.type))
+end
+function _range_wrapper(T::TypeRef)
+    !(T.type <: AbstractRange) && _range_wrapper_field(T, Set{TypeRef}())
+end
+@generated function _range_wrapper(::Type{T}) where {T}
+    return _range_wrapper(TypeRef(T))
+end
 @inline function classify_type(::Type{T})::ActivityKind where {T}
     T === Union{} && return ACT_CONST
     T === Any && return ACT_ACTIVE
@@ -157,6 +184,8 @@ end
     end
     if T <: AbstractArray || T <: Core.GenericMemory || T <: Core.GenericMemoryRef
         is_inactive_type(eltype(T)) && return ACT_CONST
+        T <: AbstractArray && _range_wrapper(T) && return ACT_MIXED
+        _mixed_storage(T) && return ACT_MIXED
         return _is_value_array(T) && !_wraps_memory(T) ? ACT_ACTIVE : ACT_DUPLICATED
     end
     if T <: Base.RefValue
@@ -191,4 +220,39 @@ end
     a == ACT_CONST && return b
     b == ACT_CONST && return a
     return ACT_MIXED
+end
+
+# A range needs a separate shadow but has no by-value cotangent. Do not
+# discard the cotangent of a sibling field just because a range is present.
+function _has_active_leaf(::Type{T}) where {T}
+    k = classify_type(T)
+    k == ACT_ACTIVE && return true
+    k == ACT_MIXED && isconcretetype(T) || return false
+    return any(_has_active_leaf, fieldtypes(T))
+end
+
+# An immutable wrapper can share storage, but derivatives of scalar
+# fields must travel back by value, even if setindex! is defined.
+@inline function _storage_candidate(T::TypeRef)
+    return T.type isa DataType && isconcretetype(T.type) && T.type <: AbstractArray &&
+           !(T.type <: Union{DenseArray,AbstractRange}) && !ismutabletype(T.type) &&
+           !_is_value_array(T.type)
+end
+@inline function _mixed_storage(@nospecialize(T))
+    _storage_candidate(TypeRef(T)) || return false
+    _range_wrapper(T) && return _has_active_leaf(T)
+    return _classify_struct_fields(T) == ACT_MIXED
+end
+
+# In compiler code the operand type is data. Query its activity through
+# the same boundary as other user-defined types.
+function _has_active_leaf(T::TypeRef)::Bool
+    k = _activity(T.type)
+    k == ACT_ACTIVE && return true
+    k == ACT_MIXED && isconcretetype(T.type) || return false
+    return any(_has_active_leaf, _field_types(T.type))
+end
+function _mixed_storage(T::TypeRef)::Bool
+    _storage_candidate(T) && _activity(T.type) == ACT_MIXED || return false
+    return !_range_wrapper(T) || _has_active_leaf(T)
 end

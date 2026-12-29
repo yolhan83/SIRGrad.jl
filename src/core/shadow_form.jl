@@ -111,6 +111,8 @@ end
                                                                          typeof(x) ?
                                                                          _same_fields(
     sh, x, pairs) : size(sh) == size(x)
+@inline _same_form(sh::_FieldStore, x, pairs::_Pairs) = _same_fields(sh.fields, x, pairs)
+@inline _fits(sh::_FieldStore, x) = _same_fields(sh.fields, x, _ObjectPairs(8))
 @inline _same_form(sh, x, pairs::_Pairs) = _same_fields(sh, x, pairs)
 
 # `sh` is a struct of the type of `x`, or a tuple with the shadow of each field

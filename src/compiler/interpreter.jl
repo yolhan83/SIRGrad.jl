@@ -269,7 +269,7 @@ end
 function _has_value_array(T::TypeRef)::Bool
     T = _unwrap_type(T)
     T.type isa DataType || return false
-    return _is_value_array(T.type) ||
+    return _is_value_array(T.type) || _mixed_storage(T) ||
            (T.type <: Union{Base.Broadcast.Broadcasted,Tuple} &&
             any(_has_value_array, _type_params(T)))
 end
