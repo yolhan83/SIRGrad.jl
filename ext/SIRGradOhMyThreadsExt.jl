@@ -67,6 +67,63 @@ const _Signatures = (
         Tuple{_KW,typeof(tmapreduce),Any,Any,_Input,Vararg{AbstractArray}}))
 
 # What the tasks run: ordinary functions, which SIRGrad differentiates. `task` is the number of the task, for `WithTaskIndex`.
+# Typed 1- and 2-array methods avoid `Base.map(g, ::SubArray)` falling through `collect(Generator)` and avoid `Vararg` +
+# inner `map(x -> x[k], xs)` closures that otherwise push loop-invariant array/view headers onto the tape every iteration.
+function _map_widen(g::G, out::Vector{T}, start::Int, y, x) where {G,T}
+    U = Base.promote_typejoin(T, typeof(y))
+    res = Vector{U}(undef, length(out))
+    for j in 1:(start - 1)
+        @inbounds res[j] = out[j]
+    end
+    @inbounds res[start] = y
+    for k in (start + 1):length(out)
+        @inbounds res[k] = g(x[k])
+    end
+    return res
+end
+function _map_widen(g::G, out::Vector{T}, start::Int, y, x1, x2) where {G,T}
+    U = Base.promote_typejoin(T, typeof(y))
+    res = Vector{U}(undef, length(out))
+    for j in 1:(start - 1)
+        @inbounds res[j] = out[j]
+    end
+    @inbounds res[start] = y
+    for k in (start + 1):length(out)
+        @inbounds res[k] = g(x1[k], x2[k])
+    end
+    return res
+end
+function _map_chunk(task::Int, f::F, x::AbstractVector) where {F}
+    g = _in_task(f, task)
+    (isempty(x) || Base.has_offset_axes(x)) && return map(g, x)
+    n = length(x)
+    y1 = g(@inbounds x[1])
+    T = typeof(y1)
+    out = Vector{T}(undef, n)
+    @inbounds out[1] = y1
+    for k in 2:n
+        y = g(@inbounds x[k])
+        y isa T || return _map_widen(g, out, k, y, x)
+        @inbounds out[k] = y
+    end
+    return out
+end
+function _map_chunk(task::Int, f::F, x1::AbstractVector, x2::AbstractVector) where {F}
+    g = _in_task(f, task)
+    (isempty(x1) || isempty(x2) || Base.has_offset_axes(x1) || Base.has_offset_axes(x2)) &&
+        return map(g, x1, x2)
+    n = min(length(x1), length(x2))
+    y1 = g(@inbounds(x1[1]), @inbounds(x2[1]))
+    T = typeof(y1)
+    out = Vector{T}(undef, n)
+    @inbounds out[1] = y1
+    for k in 2:n
+        y = g(@inbounds(x1[k]), @inbounds(x2[k]))
+        y isa T || return _map_widen(g, out, k, y, x1, x2)
+        @inbounds out[k] = y
+    end
+    return out
+end
 _map_chunk(task::Int, f::F, xs::Vararg{Any,N}) where {F,N} = map(_in_task(f, task), xs...)
 function _reduce_chunk(task::Int, f::F, op::O, xs::Vararg{Any,N}) where {F,O,N}
     return mapreduce(_in_task(f, task), op, xs...)
@@ -75,10 +132,38 @@ function _reduce_chunk_from(
         task::Int, f::F, op::O, init, xs::Vararg{Any,N}) where {F,O,N}
     return mapreduce(_in_task(f, task), op, xs...; init)
 end
+function _fill_chunk!(task::Int, f::F, out, x) where {F}
+    g = _in_task(f, task)
+    for k in 1:min(length(out), length(x))
+        out[k] = g(x[k])
+    end
+    return nothing
+end
+function _fill_chunk!(task::Int, f::F, out, x1, x2) where {F}
+    g = _in_task(f, task)
+    for k in 1:min(length(out), length(x1), length(x2))
+        out[k] = g(x1[k], x2[k])
+    end
+    return nothing
+end
 function _fill_chunk!(task::Int, f::F, out, xs::Vararg{Any,N}) where {F,N}
     g = _in_task(f, task)
     for k in 1:min(length(out), map(length, xs)...)
         out[k] = g(map(x -> x[k], xs)...)
+    end
+    return nothing
+end
+function _foreach_chunk(task::Int, f::F, x) where {F}
+    g = _in_task(f, task)
+    for k in 1:length(x)
+        g(x[k])
+    end
+    return nothing
+end
+function _foreach_chunk(task::Int, f::F, x1, x2) where {F}
+    g = _in_task(f, task)
+    for k in 1:min(length(x1), length(x2))
+        g(x1[k], x2[k])
     end
     return nothing
 end
@@ -340,6 +425,237 @@ function _chunks_overlap(arrays::_Arrays, parts)::Bool
 end
 
 #=
+ Reverse mode: tape pool and unpacked `tforeach` helpers
+=#
+
+# Recycled per-chunk tapes for plain reverse mode (`outer === nothing`), avoiding repeated stack growth across calls.
+const _TAPE_POOL_LOCK = ReentrantLock()
+const _TAPE_POOL = Dict{DataType,Vector{Any}}()
+
+function _acquire_tapes(::Type{T}, n::Int)::Vector{T} where {T}
+    out = Vector{T}(undef, n)
+    taken = 0
+    lock(_TAPE_POOL_LOCK) do
+        pool = get(_TAPE_POOL, T, nothing)
+        if pool !== nothing
+            while taken < n && !isempty(pool)
+                taken += 1
+                @inbounds out[taken] = pop!(pool)::T
+            end
+        end
+    end
+    for i in (taken + 1):n
+        @inbounds out[i] = SIRGrad._empty_tape(T)
+    end
+    return out
+end
+function _release_tapes!(tapes::Vector{T}) where {T}
+    for t in tapes
+        SIRGrad.reset!(t)
+    end
+    cap = 2 * Threads.nthreads()
+    lock(_TAPE_POOL_LOCK) do
+        pool = get!(() -> Any[], _TAPE_POOL, T)
+        for t in tapes
+            length(pool) < cap || break
+            push!(pool, t)
+        end
+    end
+    return nothing
+end
+function _record_pooled(plan::SIRGrad.CompiledADPlan, tape, f, xs::Tuple, shadows::Tuple)
+    y = SIRGrad._call_ad(plan.fwds_mc, tape, f, xs..., nothing, shadows...)
+    return CalledRecord((tape,), (xs,), (shadows,), (y,))
+end
+
+# Fixed-arity closure unpacking for `tforeach`: passing captured fields as ordinary arguments lets SROA eliminate the
+# closure inside the loop (avoiding loop-invariant vector pushes onto the tape) and lets `SIRGrad._shared_shadows` prove
+# when the reverse pass can run in parallel.
+const _MAX_UNPACKED_FIELDS = 8
+for K in 1:_MAX_UNPACKED_FIELDS
+    vs = [Symbol(:v, i) for i in 1:K]
+    @eval @generated _reconstruct(::Type{F}, $(vs...)) where {F} = Expr(
+        :new, F, $(QuoteNode.(vs)...))
+    # Arguments 1..3 are `(_foreach_unpacked, ::Type{F}, part)`, so captured fields start at argument 4, matching the
+    # layout expected by `SIRGrad._shared_shadows`.
+    @eval function _foreach_unpacked(::Type{F}, part, $(vs...)) where {F}
+        f = _reconstruct(F, $(vs...))
+        for k in 1:length(part)
+            f(@inbounds part[k])
+        end
+        return nothing
+    end
+end
+
+const _SHARING_CACHE_LOCK = ReentrantLock()
+const _SHARING_CACHE = Dict{Any,Union{Nothing,Vector{Symbol}}}()
+function _cached_shared_shadows(plan::SIRGrad.CompiledADPlan)::Union{Nothing,Vector{Symbol}}
+    key = (plan.mi, plan.world_age, plan.activities, plan.has_overwrites, plan.config)
+    hit = lock(() -> get(_SHARING_CACHE, key, missing), _SHARING_CACHE_LOCK)
+    hit === missing || return hit
+    kinds = SIRGrad._shared_shadows(
+        plan.sci, collect(plan.activities), plan.has_overwrites, plan.config,
+        plan.world_age)
+    lock(() -> (_SHARING_CACHE[key] = kinds), _SHARING_CACHE_LOCK)
+    return kinds
+end
+
+struct _UnpackedForeachRun
+    split::_Split
+    plan::Any
+    F::DataType
+    fields::Tuple
+    dfields::Tuple
+    kinds::Union{Nothing,Vector{Symbol}}   # per captured field (`:none`, `:shared`, `:private`), or `nothing` for serial
+    tapes::Vector
+    parts::Vector{Any}
+    orders::Vector{Int}
+end
+
+function _may_run_parallel(
+        kinds::Vector{Symbol}, dfields::Tuple, tapes::Vector)::Bool
+    copied = 0
+    shared = 0
+    for k in eachindex(kinds)
+        d = dfields[k]
+        d isa Array || continue
+        if kinds[k] === :private
+            copied += length(d)
+        elseif kinds[k] === :shared
+            shared += length(d)
+        end
+    end
+    copied <= max(SIRGrad._SMALL_COPY, shared) && return true
+    recorded = 0
+    for t in tapes
+        recorded += sum(SIRGrad.checkpoint_ptrs(t); init = 0)
+    end
+    return 3 * copied <= recorded
+end
+
+function _try_unpacked_foreach(
+        config::ReverseConfig, split::_Split, f, df, act::ActivityKind, A)
+    (split.parts === nothing || split.single) && return nothing
+    (f isa WithTaskIndex || ismutable(f)) && return nothing
+    F = typeof(f)
+    K = nfields(f)
+    (1 <= K <= _MAX_UNPACKED_FIELDS) || return nothing
+    (act == ACT_DUPLICATED && df !== nothing && typeof(df) === F) || return nothing
+    for k in 1:K
+        (isdefined(f, k) && isdefined(df, k)) || return nothing
+    end
+    fields = ntuple(k -> getfield(f, k), K)
+    dfields = ntuple(k -> getfield(df, k), K)
+    field_acts = ntuple(K) do k
+        v, dv = fields[k], dfields[k]
+        is_inactive_type(Core.Typeof(v)) && return ACT_CONST
+        c = SIRGrad.classify_type(Core.Typeof(v))
+        c == ACT_DUPLICATED ? ACT_DUPLICATED : ACT_ACTIVE
+    end
+    all(a -> a == ACT_CONST || a == ACT_DUPLICATED, field_acts) || return nothing
+    passed_dfields = ntuple(
+        k -> field_acts[k] == ACT_CONST ? nothing :
+             passed_shadow(dfields[k], ACT_DUPLICATED),
+        K)
+    parts = split.parts
+    sample_part = _part(A, parts[1])
+    sample_args = (F, sample_part, fields...)
+    effects = called_effects(
+        config, Tuple{typeof(_foreach_unpacked),map(Core.Typeof, sample_args)...})
+    aliased = _overlap(Any[sample_part, fields...])
+    plan = called_plan(config, _foreach_unpacked, sample_args,
+        (ACT_CONST, ACT_CONST, ACT_CONST, field_acts...);
+        aliased, restore = must_restore(config))
+    raw_kinds = effects.in_turn ? nothing : _cached_shared_shadows(plan)
+    fkinds = if raw_kinds === nothing
+        nothing
+    else
+        active_shadows = Any[passed_dfields[k]
+                             for k in 1:K if passed_dfields[k] !== nothing]
+        _overlap(active_shadows) ? nothing : raw_kinds
+    end
+    n = length(parts)
+    T = SIRGrad._first_argument(plan.fwds_mc)
+    tapes = _acquire_tapes(T, n)
+    chunk_parts = Vector{Any}(undef, n)
+    orders = Vector{Int}(undef, n)
+    started = Threads.Atomic{Int}(0)
+    fwds = plan.fwds_mc
+    _run_tasks(split, n) do _, c
+        part = _part(A, parts[c])
+        chunk_parts[c] = part
+        orders[c] = Threads.atomic_add!(started, 1)
+        SIRGrad._call_ad(fwds, tapes[c], _foreach_unpacked, F, part, fields...,
+            nothing, nothing, nothing, passed_dfields...)
+        nothing
+    end
+    return _UnpackedForeachRun(
+        split, plan, F, fields, passed_dfields, fkinds, tapes, chunk_parts, orders)
+end
+
+function _replay_unpacked!(run::_UnpackedForeachRun)
+    n = length(run.tapes)
+    rev = run.plan.rev_mc
+    F, fields, dfields = run.F, run.fields, run.dfields
+    kinds = run.kinds
+    if kinds !== nothing && n > 1 && _may_run_parallel(kinds, dfields, run.tapes)
+        K = length(dfields)
+        has_private = any(==(:private), kinds)
+        copies = has_private ? Vector{typeof(dfields)}(undef, n) : nothing
+        _run_tasks(run.split, n) do _, c
+            c_dfields = if !has_private || c == n
+                dfields
+            else
+                ntuple(K) do k
+                    kinds[k] === :private ?
+                    fill!(similar(dfields[k]), zero(eltype(dfields[k]))) : dfields[k]
+                end
+            end
+            has_private && (copies[c] = c_dfields)
+            SIRGrad._call_ad(rev, run.tapes[c], nothing, _foreach_unpacked,
+                F, run.parts[c], fields...,
+                nothing, nothing, nothing, c_dfields...)
+            nothing
+        end
+        if has_private
+            for k in 1:K
+                kinds[k] === :private || continue
+                dx = dfields[k]
+                len = length(dx)
+                if len > SIRGrad._SMALL_COPY
+                    _run_tasks(run.split, n) do _, c
+                        part = (div((c - 1) * len, n) + 1):div(c * len, n)
+                        for j in (n - 1):-1:1
+                            copy_j = copies[j][k]
+                            @inbounds @simd for idx in part
+                                dx[idx] += copy_j[idx]
+                            end
+                        end
+                        nothing
+                    end
+                else
+                    for j in (n - 1):-1:1
+                        copy_j = copies[j][k]
+                        @inbounds @simd for idx in eachindex(dx)
+                            dx[idx] += copy_j[idx]
+                        end
+                    end
+                end
+            end
+        end
+    else
+        perm = sortperm(run.orders; rev = true)
+        for c in perm
+            SIRGrad._call_ad(rev, run.tapes[c], nothing, _foreach_unpacked,
+                F, run.parts[c], fields...,
+                nothing, nothing, nothing, dfields...)
+        end
+    end
+    _release_tapes!(run.tapes)
+    return nothing
+end
+
+#=
  Reverse mode: the forward pass
 =#
 
@@ -401,9 +717,16 @@ function _record(outer, config::ReverseConfig, split::_Split, code, common::Tupl
     # The chunk may read through what `f` captures what it has just written in an element, or the other way
     through = writes_elements && _overlap(Any[dcommon[1], arrays.shadows[1]])
     writes = through || any(k -> k + 1 in effects.written, 1:m)
+    aliased = if isempty(effects.written)
+        false
+    elseif writes
+        true
+    else
+        _overlap(Any[common[1]..., arrays.values[1]...])
+    end
     plan = called_plan(
         config, code, xs, (ACT_CONST, ACT_CONST, acts..., array_acts...);
-        aliased = !isempty(effects.written), restore = must_restore(config))
+        aliased, restore = must_restore(config))
     # What `f` writes must reach the shadow that the program uses
     slots = _Slots(writes ?
                    () -> map(lane -> map(passed_shadow, lane, acts), dcommon) :
@@ -416,15 +739,23 @@ function _record(outer, config::ReverseConfig, split::_Split, code, common::Tupl
     end
     chunks = Vector{_Chunk}(undef, n)
     started = Threads.Atomic{Int}(0)
+    pooled_tapes = outer === nothing ?
+                   _acquire_tapes(SIRGrad._first_argument(plan.fwds_mc), n) : nothing
     _run_tasks(split, n) do task, c
         part = parts === nothing ? nothing : parts[c]
         slot = split.single ? _take!(slots) : slots.all[c]
         order = Threads.atomic_add!(started, 1)
         first_x = ntuple(lane -> (lane == 1 ? task : nothing,), length(common))
         first_dx = map(_ -> (nothing,), common)
-        record = record_call(outer, plan, code,
-            _join(first_x, common, _parts(arrays.values, part)),
-            _join(first_dx, slot.shadows, _parts(arrays.shadows, part)))
+        record = if pooled_tapes === nothing
+            record_call(outer, plan, code,
+                _join(first_x, common, _parts(arrays.values, part)),
+                _join(first_dx, slot.shadows, _parts(arrays.shadows, part)))
+        else
+            _record_pooled(plan, pooled_tapes[c], code,
+                (task, common[1]..., _parts(arrays.values, part)[1]...),
+                (nothing, slot.shadows[1]..., _parts(arrays.shadows, part)[1]...))
+        end
         chunks[c] = _Chunk(record, slot.id, current_task(), order)
         split.single && _give_back!(slots, slot)
         nothing
@@ -474,6 +805,9 @@ function _replay!(run::_Run, dcommon::Tuple, seed::F) where {F}
         end
         nothing
     end
+    if run.outer === nothing && !isempty(run.chunks)
+        _release_tapes!([c.record.tapes[1] for c in run.chunks])
+    end
     if run.private
         for slot in run.slots.all, (dxs, own) in zip(dcommon, slot.shadows)
             foreach(add_shadow!, dxs, own, run.activities)
@@ -489,7 +823,7 @@ end
 
 # One call of a rule: what the reverse needs
 mutable struct _Recorded
-    const run::Union{Nothing,_Run}
+    const run::Union{Nothing,_Run,_UnpackedForeachRun}
     const reduced::Union{Nothing,_Run}    # the reduction of the results of the chunks
     const shadows::Tuple                  # those of the arguments, one tuple per lane (see `_shadows_of_values`)
 end
@@ -571,8 +905,18 @@ function _forward_pass(::typeof(tforeach), outer, config, c::_Call, args, shadow
     _check(c, scheduler, (c.args[1],), As[1])
     split = isempty(As[1][1]) ? _Split(nothing, false, scheduler) :
             _split(scheduler, As[1][1])
-    run = _record(outer, config, split, _foreach_chunk, _pick(args, 1:1),
-        _pick(shadows, 1:1), _acts(config, c, 1:1, shadows[1]), _arrays(As, dAs))
+    arrays = _arrays(As, dAs)
+    acts = _acts(config, c, 1:1, shadows[1])
+    unpacked = if outer === nothing && length(As[1]) == 1 &&
+                  arrays.shadows[1][1] === nothing
+        _try_unpacked_foreach(config, split, c.args[1], shadows[1][1], acts[1],
+            arrays.values[1][1])
+    else
+        nothing
+    end
+    run = unpacked !== nothing ? unpacked :
+          _record(outer, config, split, _foreach_chunk, _pick(args, 1:1),
+        _pick(shadows, 1:1), acts, arrays)
     none = map(_ -> nothing, args)
     return none, none, _Recorded(run, nothing, shadows)
 end
@@ -593,6 +937,10 @@ function _forward_pass(::typeof(tmap!), outer, config, c::_Call, args, shadows, 
 end
 function _reverse_pass(::Union{typeof(tmap!),typeof(tforeach)}, config, c::_Call,
         kept::_Recorded, dys, args, shadows)
+    if kept.run isa _UnpackedForeachRun
+        _replay_unpacked!(kept.run)
+        return map(_ -> ntuple(_ -> nothing, length(c.args)), dys), nothing
+    end
     totals = _replay!(kept.run::_Run, _pick(shadows, 1:1), _ -> map(_ -> nothing, dys))
     return map(t -> (t..., map(_ -> nothing, c.args[2:end])...), totals), nothing
 end

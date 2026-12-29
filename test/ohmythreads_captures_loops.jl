@@ -92,5 +92,35 @@ end
         return sum(y .* W)
     end
     @test check(macro_loop)
+    # Parallel unpacked reverse: disjoint read/write (`:shared`) and overlapping reads (`:private` stencil)
+    @test check(x -> (y = similar(x);
+    tforeach(i -> (xi = x[i]; y[i] = exp(-xi^2) * sin(xi)), eachindex(x));
+    sum(y .* W)))
+    function stencil_loop(x)
+        y = similar(x)
+        y[1] = x[1]
+        y[end] = x[end]
+        tforeach(2:(length(x) - 1)) do i
+            y[i] = 0.25 * x[i - 1] + 0.5 * x[i] + 0.25 * x[i + 1]
+        end
+        return sum(y .* W)
+    end
+    @test check(stencil_loop)
+    # In-place aliasing (`out === x`) in `tforeach` and `tmap!`
+    @test check(x -> (y = copy(x);
+    tforeach(i -> (y[i] = sin(y[i]) + y[i]^2), eachindex(y));
+    sum(y .*
+        W)))
+    @test check(x -> (y = copy(x); tmap!(t -> sin(t) + t^2, y, y); sum(y .* W)))
+    # Repeated calls reuse pooled per-chunk tapes without leaking state across calls
+    f_repeat(x) = (y = similar(x);
+    tforeach(
+        i -> (y[i] = exp(-x[i]^2) * sin(x[i])), eachindex(x));
+    sum(y .* W))
+    prep = DI.prepare_gradient(f_repeat, REV, X)
+    g1 = DI.gradient(f_repeat, prep, REV, X)
+    g2 = DI.gradient(f_repeat, prep, REV, X .+ 0.3)
+    @test g1 ≈ ForwardDiff.gradient(f_repeat, X)
+    @test g2 ≈ ForwardDiff.gradient(f_repeat, X .+ 0.3)
 end
 end # module
