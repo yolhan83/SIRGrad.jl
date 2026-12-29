@@ -8,7 +8,8 @@ using SIRGrad: ReverseConfig, SIRGradConfig, AbstractGPUArray
 const Vec = AbstractGPUArray{<:Union{Float32,Float64},1}
 const Ind = AbstractGPUArray{<:Integer,1}
 const Ranks = AbstractVector{<:Integer}
-const Op = Union{typeof(+),typeof(*),typeof(min),typeof(max)}
+const Op = Union{
+    typeof(+),typeof(*),typeof(min),typeof(max),typeof(Base.add_sum),typeof(Base.mul_prod)}
 
 # AK still plans the operation. Only launches and device copies need a tape.
 struct Recording{B,C} <: KA.Backend

@@ -479,8 +479,9 @@ function _is_float_array(T::TypeRef)
         Base.isconcretetype(T.type)
 end
 function _is_strided_floats(T::TypeRef)
+    # GPU arrays subtype StridedArray and must not be rewritten to the scalar CPU loop
     return _has_type(T, TypeRef(StridedArray{<:_FloatNumber})) &&
-           Base.isconcretetype(T.type)
+           Base.isconcretetype(T.type) && !is_gpu_array_type(T)
 end
 function _range_call(f::FuncRef, types::TypeList)::Symbol
     n = length(types)

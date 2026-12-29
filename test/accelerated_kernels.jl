@@ -234,6 +234,17 @@ end
           Float32[4 4 4 4; 3 3 3 3; 2 2 2 2; 1 1 1 1]
     @test only(DI.pushforward(A -> sum(accumulate(+, A; dims = 1)), fwd, copy(M), (dM,))) ≈
           40.0f0
+    @test Array(DI.gradient(A -> sum(cumsum(A; dims = 1)), rev, copy(M))) ≈
+          Float32[4 4 4 4; 3 3 3 3; 2 2 2 2; 1 1 1 1]
+    @test only(DI.pushforward(A -> sum(cumsum(A; dims = 1)), fwd, copy(M), (dM,))) ≈ 40.0f0
+    @test Array(DI.gradient(z -> sum(cumsum(z)), rev, copy(x))) ≈ Float32.(16:-1:1)
+    @test only(DI.pushforward(z -> sum(cumsum(z)), fwd, copy(x), (dir,))) ≈
+          sum(Float32.(16:-1:1) .* reverse(u))
+    Msmall = JLArray(Float32.(reshape(1:16, 4, 4)) ./ 10.0f0)
+    ref_cp = DI.gradient(A -> sum(cumprod(A; dims = 1)), rev, Array(Msmall))
+    @test Array(DI.gradient(A -> sum(cumprod(A; dims = 1)), rev, copy(Msmall))) ≈ ref_cp
+    @test only(DI.pushforward(A -> sum(cumprod(A; dims = 1)), fwd, copy(Msmall), (dM,))) ≈
+          sum(ref_cp)
     @test Array(DI.gradient(z -> sum(accumulate(+, z; init = 1.0f0)), rev, copy(x))) ≈
           Float32.(16:-1:1)
     @test only(DI.pushforward(
