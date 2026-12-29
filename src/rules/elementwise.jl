@@ -19,7 +19,7 @@
 derivative. It takes one direction for a float, two for a complex number. An argument that does not move is a constant of its closure:
 a zero tangent instead would give `Inf * 0` in the derivative of `x * y`.
 """
-struct _Derived{T<:Tuple,F,C<:Tuple}
+struct _Derived{T<:Tuple,F,C<:Tuple} <: Function
     f::F
     closures::C
 end

@@ -142,6 +142,8 @@ check("select", x -> sum(AK.select(x, rk) .* weights4), ds)
 check("select!", x -> sum(AK.select!(similar(x, 4), x, rk) .* weights4), ds)
 check("select2", x -> sum(AK.select(x, 2:3)), Float32.(in.(1:16, Ref(p0[2:3]))))
 check("sin", z -> AK.mapreduce(sin, +, z), cos.(v))
+check("Base.count", z -> Float32(Base.count(!iszero, z)), zeros(Float32, 16))
+check("Base.mapreduce init", z -> mapreduce(abs2, +, z; init = 1.0f0), 2v)
 check("repeat", z -> sum(AK.select(z, [2, 2, 2, 9])),
     Float32.(3 .* ((1:16) .== p0[2]) .+ ((1:16) .== p0[9])))
 check("reuse", z -> sum(z) + AK.mapreduce(abs2, +, z) + sum(AK.cumsum(z)),
