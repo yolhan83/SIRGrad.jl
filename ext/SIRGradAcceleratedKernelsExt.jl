@@ -44,7 +44,9 @@ end
 shadow(b, x) = get(b.shadows, x, nothing)
 function shadow(b, x::Function)
     haskey(b.shadows, x) && return b.shadows[x]
-    SG.is_inactive_type(typeof(x)) ? nothing : SG._zero_field(x, b.shadows)
+    SG.is_inactive_type(typeof(x)) && return nothing
+    d = SG._zero_field(x, b.shadows)
+    return SG.classify_type(typeof(x)) == SG.ACT_MIXED ? Ref(d) : d
 end
 function shadow(b, x::AbstractArray)
     SG.is_inactive_type(typeof(x)) && return nothing
@@ -371,8 +373,6 @@ function SG.augmented_rule(c::ReverseConfig, ::Run, args::RunArgs, sh::Tuple)
         throw(ArgumentError("Expected a stateless operator and no active scalar captures"))
     p = s.plan
     if src isa Base.Broadcast.Broadcasted
-        dim && throw(ArgumentError(
-            "Reverse mode of AK.mapreduce over dimensions on a Broadcasted source is unsupported"))
         bc = Base.Broadcast.flatten(src)
         m = _BCMap(f, bc.f, bc.args)
         dm = _bc_rev_shadow(m, f, sh[1], src, sh[3])

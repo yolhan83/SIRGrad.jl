@@ -197,8 +197,13 @@ end
     M2 = JLArray(reshape(u, 4, 4))
     @test Array(DI.gradient(A -> AK.mapreduce(*, +, A, M2), rev, copy(M1))) ≈
           reshape(u, 4, 4)
-    @test_throws ArgumentError DI.gradient(
-        A -> sum(AK.mapreduce(*, +, A, M2; dims = 1)), rev, copy(M1))
+    @test Array(DI.gradient(
+        A -> sum(AK.mapreduce(*, +, A, M2; dims = 1)), rev, copy(M1))) ≈ reshape(u, 4, 4)
+    @test Array(DI.gradient(
+        A -> sum(AK.mapreduce(*, +, A, M2; dims = 2)), rev, copy(M1))) ≈ reshape(u, 4, 4)
+    gm1, gm2 = SIRGrad.gradient(
+        ((a, b),) -> sum(AK.mapreduce(*, +, a, b; dims = 1)), (copy(M1), copy(M2)))
+    @test Array(gm1) ≈ reshape(u, 4, 4) && Array(gm2) ≈ reshape(v, 4, 4)
     @test only(DI.pushforward(
         A -> sum(AK.mapreduce(*, +, A, M2; dims = 1)),
         fwd, copy(M1), (JLArray(ones(Float32, 4, 4)),))) ≈ sum(u)
