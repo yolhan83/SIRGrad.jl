@@ -285,11 +285,68 @@ end
 
 # AK's device plan is already resolved here, including when dims is dynamic.
 const DeviceSetup = NamedTuple{N,<:Tuple{AK.Plan{B,AK.BlockReduce,S},Vararg}} where {N,B,S}
-const RunArgs = Tuple{Any,Any,Union{AbstractGPUArray,IndexSource},
+const RunArgs = Tuple{Any,Any,
+    Union{AbstractGPUArray,IndexSource,Base.Broadcast.Broadcasted},
     DeviceSetup,Any,NamedTuple}
 const Run = typeof(AK.mapreduce_run)
 SG.is_opaque(::Run, ::Type{<:RunArgs}) = true
 SG.is_inactive_type(::Type{AK.BlockReduce}) = true
+
+struct _BCMap{F,G,A<:Tuple} <: Function
+    f::F
+    g::G
+    args::A
+end
+SG.Adapt.@adapt_structure _BCMap
+Base.@propagate_inbounds _bc_elem(a::AbstractArray, i::Int) = a[length(a) == 1 ? 1 : i]
+Base.@propagate_inbounds _bc_elem(a::AbstractArray, i::CartesianIndex) = a[Base.Broadcast.newindex(
+    a, i)]
+Base.@propagate_inbounds _bc_elem(a, i) = a
+Base.@propagate_inbounds (m::_BCMap)(i) = m.f(m.g(map(a -> _bc_elem(a, i), m.args)...))
+
+function _bc_index(bc::Base.Broadcast.Broadcasted, dim::Bool)
+    return ndims(bc) == 1 ? Base.OneTo(length(bc)) :
+           (dim ? LinearIndices(axes(bc)) : FlatIndices(CartesianIndices(axes(bc))))
+end
+function _bc_rev_shadow(m::_BCMap, f, sh1, src, sh3)
+    dleaves = sh3 === nothing ? nothing : SG._flatten_bc_shadows(sh3, src)
+    sh1 === nothing && (dleaves === nothing || all(isnothing, dleaves)::Bool) &&
+        return nothing
+    ds = dleaves === nothing ? map(_ -> nothing, m.args) : dleaves
+    leaf_sh = map(
+        (a, d) -> d === nothing ?
+                  (a isa AbstractGPUArray ?
+                   fill!(similar(a), SG._zero_bits(eltype(a))) : a) : d,
+        m.args, ds)
+    return _BCMap(sh1 === nothing ? f : sh1, m.g, leaf_sh)
+end
+_bc_leaf_args(::Nothing) = nothing
+_bc_leaf_args(d::SG.StructTangent) = d.fields[3]
+_bc_leaf_args(d::Base.Broadcast.Broadcasted) = d.args
+_bc_leaf_args(d::SG._BCShadow) = d.args
+_fwd_bc_leaves(::Nothing, ::Tuple{}) = ()
+_fwd_bc_leaves(::Tuple{}, ::Tuple{}) = ()
+function _fwd_bc_leaves(::Nothing, args::Tuple)
+    a = args[1]
+    head = a isa Base.Broadcast.Broadcasted ? _fwd_bc_leaves(nothing, a.args) : (nothing,)
+    return (head..., _fwd_bc_leaves(nothing, Base.tail(args))...)
+end
+function _fwd_bc_leaves(ds::Tuple, args::Tuple)
+    a, d = args[1], ds[1]
+    head = a isa Base.Broadcast.Broadcasted ? _fwd_bc_leaves(_bc_leaf_args(d), a.args) :
+           (d,)
+    return (head..., _fwd_bc_leaves(Base.tail(ds), Base.tail(args))...)
+end
+function _bc_fwd_tangent(c::SIRGradConfig, m::_BCMap, d1, src, d3)
+    d1 === nothing && d3 === nothing && return nothing
+    d1s = SG.directions(c, d1)
+    leaves = _fwd_bc_leaves(_bc_leaf_args(d3), src.args)
+    leaf_dirs = map(d -> SG.directions(c, d), leaves)
+    return SG.from_directions(c,
+        ntuple(c.width) do k
+            SG.StructTangent{typeof(m)}((d1s[k], nothing, map(ld -> ld[k], leaf_dirs)))
+        end)
+end
 
 # Optional has a trailing flag. Atomic additions skip it but must include it in the stride.
 function SG._is_summable(::Type{AK.Optional{T,F}}) where {T,F}
@@ -313,9 +370,27 @@ function SG.augmented_rule(c::ReverseConfig, ::Run, args::RunArgs, sh::Tuple)
         (sh[1] === nothing || sh[1] isa typeof(f)) ||
         throw(ArgumentError("Expected a stateless operator and no active scalar captures"))
     p = s.plan
-    b = Recording(p.backend, c, IdDict{Any,Any}(f => sh[1], src => sh[3]), Any[])
-    plan = AK.Plan(b, p.alg, p.sizes)
-    y = AK.mapreduce_run(f, op, src, (; s..., plan), dim ? init : AK.NoInit(), bufs)
+    if src isa Base.Broadcast.Broadcasted
+        dim && throw(ArgumentError(
+            "Reverse mode of AK.mapreduce over dimensions on a Broadcasted source is unsupported"))
+        bc = Base.Broadcast.flatten(src)
+        m = _BCMap(f, bc.f, bc.args)
+        dm = _bc_rev_shadow(m, f, sh[1], src, sh[3])
+        idx = _bc_index(bc, dim)
+        seen = IdDict{Any,Any}(m => dm)
+        if dm !== nothing
+            for (a, d) in zip(bc.args, dm.args)
+                a isa AbstractGPUArray && (seen[a] = d)
+            end
+        end
+        b = Recording(p.backend, c, seen, Any[])
+        plan = AK.Plan(b, p.alg, p.sizes)
+        y = AK.mapreduce_run(m, op, idx, (; s..., plan), dim ? init : AK.NoInit(), bufs)
+    else
+        b = Recording(p.backend, c, IdDict{Any,Any}(f => sh[1], src => sh[3]), Any[])
+        plan = AK.Plan(b, p.alg, p.sizes)
+        y = AK.mapreduce_run(f, op, src, (; s..., plan), dim ? init : AK.NoInit(), bufs)
+    end
     dim && return y, shadow(b, y), (b, nothing)
     isempty(b.launches) && throw(ArgumentError("AK reduced on the host"))
     _, _, _, xs, ds = last(b.launches)
@@ -346,10 +421,20 @@ function SG.forward_rule(c::SIRGradConfig, ::Run, args::RunArgs, dargs::Tuple)
     dim && dargs[5] !== nothing &&
         throw(ArgumentError("Active init with dims is unsupported"))
     p = s.plan
-    b = ForwardRecording(
-        p.backend, c, IdDict{Any,Any}(f => dargs[1], src => dargs[3]), Ref{Any}(nothing))
-    plan = AK.Plan(b, p.alg, p.sizes)
-    y = AK.mapreduce_run(f, op, src, (; s..., plan), dim ? init : AK.NoInit(), bufs)
+    if src isa Base.Broadcast.Broadcasted
+        bc = Base.Broadcast.flatten(src)
+        m = _BCMap(f, bc.f, bc.args)
+        dm = _bc_fwd_tangent(c, m, dargs[1], src, dargs[3])
+        idx = _bc_index(bc, dim)
+        b = ForwardRecording(p.backend, c, IdDict{Any,Any}(m => dm), Ref{Any}(nothing))
+        plan = AK.Plan(b, p.alg, p.sizes)
+        y = AK.mapreduce_run(m, op, idx, (; s..., plan), dim ? init : AK.NoInit(), bufs)
+    else
+        b = ForwardRecording(
+            p.backend, c, IdDict{Any,Any}(f => dargs[1], src => dargs[3]), Ref{Any}(nothing))
+        plan = AK.Plan(b, p.alg, p.sizes)
+        y = AK.mapreduce_run(f, op, src, (; s..., plan), dim ? init : AK.NoInit(), bufs)
+    end
     dim && return y, tangent(b, y)
     dp = _scalar_tangent(c, b.last_dst[])
     return SG.forward_call(c, finish, nothing, (op, init, y), (nothing, dargs[5], dp))

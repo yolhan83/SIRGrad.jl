@@ -185,6 +185,24 @@ end
     t1, t2 = DI.pushforward(z -> sum(AK.sort(z)), fwd, copy(x), (dir, d2))
     @test t1 ≈ sum(reverse(u)) && t2 ≈ sum(u)
 end
+@testset "AK.mapreduce Broadcasted / multi-array" begin
+    @test Array(DI.gradient(z -> AK.mapreduce(*, +, z, wt), rev, copy(x))) ≈ u
+    @test only(DI.pushforward(z -> AK.mapreduce(*, +, z, wt), fwd, copy(x), (dir,))) ≈
+          sum(u .* reverse(u))
+    t1, t2 = DI.pushforward(z -> AK.mapreduce(*, +, z, wt), fwd, copy(x), (dir, wt))
+    @test t1 ≈ sum(u .* reverse(u)) && t2 ≈ sum(u .* u)
+    g1, g2 = SIRGrad.gradient(((a, b),) -> AK.mapreduce(*, +, a, b), (copy(x), copy(wt)))
+    @test Array(g1) ≈ u && Array(g2) ≈ v
+    M1 = JLArray(reshape(v, 4, 4))
+    M2 = JLArray(reshape(u, 4, 4))
+    @test Array(DI.gradient(A -> AK.mapreduce(*, +, A, M2), rev, copy(M1))) ≈
+          reshape(u, 4, 4)
+    @test_throws ArgumentError DI.gradient(
+        A -> sum(AK.mapreduce(*, +, A, M2; dims = 1)), rev, copy(M1))
+    @test only(DI.pushforward(
+        A -> sum(AK.mapreduce(*, +, A, M2; dims = 1)),
+        fwd, copy(M1), (JLArray(ones(Float32, 4, 4)),))) ≈ sum(u)
+end
 check("repeat", z -> sum(AK.select(z, [2, 2, 2, 9])),
     Float32.(3 .* ((1:16) .== p0[2]) .+ ((1:16) .== p0[9])))
 check("reuse", z -> sum(z) + AK.mapreduce(abs2, +, z) + sum(AK.cumsum(z)),
