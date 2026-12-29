@@ -326,15 +326,16 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
         bytes(p, f::F, z, dz) where {F} = (value_and_pushforward(p, f, z, dz);
         @allocated value_and_pushforward(
             p, f, z, dz))
+        under_cov = Base.JLOptions().code_coverage != 0
         for f in (branch, while_loop, structs, reference, Base.Fix1(recursive, 6))
             p = prepare_pushforward(f, 1.3)
             @inferred value_and_pushforward(p, f, 1.3, 0.7)
-            @test bytes(p, f, 1.3, 0.7) == 0
+            @test bytes(p, f, 1.3, 0.7)==0 skip=under_cov
         end
         for f in (loop, nested_loops, sum)
             p = prepare_pushforward(f, x)
             @inferred value_and_pushforward(p, f, x, dx)
-            @test bytes(p, f, x, dx) == 0
+            @test bytes(p, f, x, dx)==0 skip=under_cov
         end
         # Broadcasts allocate their value and their derivative, and nothing else
         for (f, n) in (
@@ -342,14 +343,14 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
             (z -> sum(sin.(z) .+ 2.0 .* z .* z), 1))
             p = prepare_pushforward(f, x)
             @inferred value_and_pushforward(p, f, x, dx)
-            @test bytes(p, f, x, dx) == 2n * @allocated(zeros(4))
+            @test bytes(p, f, x, dx)==2n * @allocated(zeros(4)) skip=under_cov
         end
         bytes!(p, dy, f!::F, y, z, dz) where {F} = (value_and_pushforward!(
             p, dy, f!, y, z, dz);
         @allocated value_and_pushforward!(p, dy, f!, y, z, dz))
         y, dy = zeros(4), zeros(4)
-        @test bytes!(prepare_pushforward_inplace(inplace!, y, x), dy, inplace!, y, x, dx) ==
-              0
+        n_ip = bytes!(prepare_pushforward_inplace(inplace!, y, x), dy, inplace!, y, x, dx)
+        @test n_ip==0 skip=under_cov
         @test dy ≈ fd(z -> (w = zeros(4); inplace!(w, z); w), x, dx)
     end
 
@@ -406,7 +407,7 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
         @inferred DI.value_and_pushforward(loop, p, backend, x, (dx,))
         bytes(p, t) = (DI.value_and_pushforward(loop, p, backend, x, t);
         @allocated DI.value_and_pushforward(loop, p, backend, x, t))
-        @test bytes(p, (dx,)) == 0
+        @test bytes(p, (dx,))==0 skip=Base.JLOptions().code_coverage != 0
     end
 end
 
@@ -581,7 +582,9 @@ import DifferentiationInterface as DI
     code = split(string(SIRGrad.closure_source(getfield(plan.closure, 1))), '\n')
     reads = filter(contains("tangent_getfield_batch"), code)
     @test !isempty(reads)
-    @test all(endswith("TangentBatch{8, Float64}"), rstrip.(reads))
+    # Coverage instrumentation in `total` widens box inference in the generated IR.
+    @test all(endswith("TangentBatch{8, Float64}"), rstrip.(reads)) skip=Base.JLOptions().code_coverage !=
+                                                                         0
     # The constant buffer that the variable holds is still seen as constant
     buffer(x, c) = (b = c; g = () -> (b = b; b .= x .^ 2; nothing); g(); sum(c))
     @test_throws "constant" DI.gradient(

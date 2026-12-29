@@ -197,6 +197,11 @@ end
     end
     return dst
 end
+# Host destination with device cotangent (e.g. reverse of `copyto!(gpu, cpu)`): copy to host
+# instead of broadcasting `Array .+= AbstractGPUArray`, which triggers disallowed scalar indexing.
+@inline function accumulate_tangent!(dst::Array, src::AbstractGPUArray)
+    return accumulate_tangent!(dst, Array(src))
+end
 @inline function accumulate_tangent!(dst::AbstractArray{T}, src::AbstractArray) where {T}
     if T <: AbstractArray && !isbitstype(T)
         # The elements belong to other values: they must not be replaced

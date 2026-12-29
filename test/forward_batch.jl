@@ -382,7 +382,8 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
             g = similar(x)
             DI.gradient!(f, g, p, b, x)
             @test g ≈ ForwardDiff.gradient(f, x)
-            @test (@allocated DI.gradient!(f, g, p, b, x)) <= 2048
+            @test (@allocated DI.gradient!(f, g, p, b, x))<=2048 skip=Base.JLOptions().code_coverage !=
+                                                                      0
         end
         for f in (scalar_pair, array_pair, mapped_pair), k in (1, 2, 4)
             check_pair(f, AutoSIRGradForward(chunksize = k), [1.0, 4.0, 9.0, 16.0])
@@ -414,7 +415,8 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
             @test (@inferred DI.gradient(loss, p, b, -x, c)) ≈ -g
             @test DI.value_and_gradient(loss, p, b, x, c) == (y, g)
             @test DI.gradient!(loss, g, p, b, x, c) === g
-            @test (@allocated DI.gradient!(loss, g, p, b, x, c)) == 0
+            @test (@allocated DI.gradient!(loss, g, p, b, x, c))==0 skip=Base.JLOptions().code_coverage !=
+                                                                         0
             z = copy(x)
             @test DI.gradient!(loss, z, p, b, z, c) ≈ g
         end
@@ -705,23 +707,24 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
                 return @allocated DI.value_and_pushforward(f, p, b, z, tz)
             end
 
+            under_cov = Base.JLOptions().code_coverage != 0
             for f in (scalar_math, scalar_branch, scalar_while, scalar_for)
                 p = SIRGrad.prepare_pushforward(f, 1.3; width = 4)
                 @inferred SIRGrad.value_and_pushforward_batch(p, f, 1.3, tx_s)
-                @test alloc_direct(p, f, 1.3, tx_s) == 0
+                @test alloc_direct(p, f, 1.3, tx_s)==0 skip=under_cov
 
                 p_di = DI.prepare_pushforward(f, auto_backend, 1.3, tx_s)
                 @inferred DI.value_and_pushforward(f, p_di, auto_backend, 1.3, tx_s)
-                @test alloc_di(f, p_di, auto_backend, 1.3, tx_s) == 0
+                @test alloc_di(f, p_di, auto_backend, 1.3, tx_s)==0 skip=under_cov
             end
 
             p_loop = SIRGrad.prepare_pushforward(vec_loop, x4; width = 4)
             @inferred SIRGrad.value_and_pushforward_batch(p_loop, vec_loop, x4, tx_v)
-            @test alloc_direct(p_loop, vec_loop, x4, tx_v) == 0
+            @test alloc_direct(p_loop, vec_loop, x4, tx_v)==0 skip=under_cov
 
             p_loop_di = DI.prepare_pushforward(vec_loop, auto_backend, x4, tx_v)
             @inferred DI.value_and_pushforward(vec_loop, p_loop_di, auto_backend, x4, tx_v)
-            @test alloc_di(vec_loop, p_loop_di, auto_backend, x4, tx_v) == 0
+            @test alloc_di(vec_loop, p_loop_di, auto_backend, x4, tx_v)==0 skip=under_cov
 
             function alloc_direct_ip(p, ty, f!::F, y, z, tz) where {F}
                 SIRGrad.value_and_pushforward_batch!(p, ty, f!, y, z, tz)
@@ -737,13 +740,13 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
             p_ip = SIRGrad.prepare_pushforward_inplace(f_inplace!, y_buf, x4; width = 4)
             @inferred SIRGrad.value_and_pushforward_batch!(
                 p_ip, ty_buf, f_inplace!, y_buf, x4, tx_v)
-            @test alloc_direct_ip(p_ip, ty_buf, f_inplace!, y_buf, x4, tx_v) == 0
+            @test alloc_direct_ip(p_ip, ty_buf, f_inplace!, y_buf, x4, tx_v)==0 skip=under_cov
 
             p_ip_di = DI.prepare_pushforward(f_inplace!, y_buf, auto_backend, x4, tx_v)
             @inferred DI.value_and_pushforward!(
                 f_inplace!, y_buf, ty_buf, p_ip_di, auto_backend, x4, tx_v)
-            @test alloc_di_ip(f_inplace!, y_buf, ty_buf, p_ip_di, auto_backend, x4, tx_v) ==
-                  0
+            @test alloc_di_ip(f_inplace!, y_buf, ty_buf, p_ip_di, auto_backend, x4, tx_v)==
+            0 skip=under_cov
         end
     end
 
@@ -1046,7 +1049,8 @@ end
         @test all(b -> dys[b] ≈ df(x) .* dirs[b], 1:length(dirs))
     end
     for f in (many_arrays, in_place_many_arrays), B in (Val(1), Val(3))
-        @test many_arrays_allocations(f, 400, B) == many_arrays_allocations(f, 1600, B)
+        @test many_arrays_allocations(f, 400, B)==many_arrays_allocations(f, 1600, B) skip=Base.JLOptions().code_coverage !=
+                                                                                           0
     end
 end
 

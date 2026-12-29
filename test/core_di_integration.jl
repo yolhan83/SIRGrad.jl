@@ -81,15 +81,16 @@ end
         value_and_gradient(p, f, x)
         return @allocated value_and_gradient(p, f, x)
     end
+    under_cov = Base.JLOptions().code_coverage != 0
     @inferred value_and_gradient(ps, f_s, 1.5)
-    @test _alloc_scalar(ps, f_s, 1.5) == 0
+    @test _alloc_scalar(ps, f_s, 1.5)==0 skip=under_cov
 
     # 2. IfOp hot path
     f_if(x::Float64) = x > 0.0 ? sin(x) * x : cos(x) + x * x
     pif = prepare_gradient(f_if, 1.5)
     @inferred value_and_gradient(pif, f_if, 1.5)
-    @test _alloc_scalar(pif, f_if, 1.5) == 0
-    @test _alloc_scalar(pif, f_if, -1.5) == 0
+    @test _alloc_scalar(pif, f_if, 1.5)==0 skip=under_cov
+    @test _alloc_scalar(pif, f_if, -1.5)==0 skip=under_cov
 
     # 3. ForOp vector loop hot path (SIRGrad + DI)
     function f_v(x::Vector{Float64})
@@ -107,7 +108,7 @@ end
         return @allocated value_and_gradient!(p, g, f, x)
     end
     @inferred value_and_gradient!(pv, gv, f_v, xv)
-    @test _alloc_vec(pv, gv, f_v, xv) == 0
+    @test _alloc_vec(pv, gv, f_v, xv)==0 skip=under_cov
 
     backend = AutoSIRGrad()
     di_p = DI.prepare_gradient(f_v, backend, xv)
@@ -116,7 +117,7 @@ end
         return @allocated DI.value_and_gradient!(f, g, p, b, x)
     end
     @inferred DI.value_and_gradient!(f_v, gv, di_p, backend, xv)
-    @test _alloc_di(f_v, gv, di_p, backend, xv) == 0
+    @test _alloc_di(f_v, gv, di_p, backend, xv)==0 skip=under_cov
 
     # 4. In-place f!(y, x) pullback! hot path (0 alloc!)
     function f_ip!(y::Vector{Float64}, x::Vector{Float64})
@@ -134,5 +135,5 @@ end
         return @allocated DI.value_and_pullback!(f!, y, tx, p, b, x, ty)
     end
     @inferred DI.value_and_pullback!(f_ip!, yv, (dxv,), di_p2, backend, xv, (dyv,))
-    @test _alloc_di_pb2(f_ip!, yv, (dxv,), di_p2, backend, xv, (dyv,)) == 0
+    @test _alloc_di_pb2(f_ip!, yv, (dxv,), di_p2, backend, xv, (dyv,))==0 skip=under_cov
 end

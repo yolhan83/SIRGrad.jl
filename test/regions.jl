@@ -1062,7 +1062,7 @@ end
         H = similar(x, n, n)
         p = DI.prepare_hessian(stencil_norm, b, x)
         J = ForwardDiff.jacobian(stencil_buffer, x)
-        @test stencil_allocations(H, p, b, x) == 0
+        @test stencil_allocations(H, p, b, x)==0 skip=Base.JLOptions().code_coverage != 0
         for z in (x, reverse(x))
             @test DI.hessian!(stencil_norm, H, p, b, z) ≈ 2J' * J
             @test DI.gradient(stencil_norm, AutoSIRGrad(), z) ≈ 2J' * (J * z)

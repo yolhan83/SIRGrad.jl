@@ -39,9 +39,8 @@ jobs:
     env:
       # The groups of `test/runtests.jl` compile in parallel
       JULIA_NUM_THREADS: auto
-      # Group 4 covers structured matrices, factorizations and sparse arrays.
-      # Keep coverage instrumentation away from tests that measure allocations.
-      RUN_CODECOV: ${{ inputs.run_codecov && matrix.group == 4 }}
+      # Allocation assertions skip automatically when --code-coverage is active.
+      RUN_CODECOV: ${{ inputs.run_codecov }}
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -61,6 +60,7 @@ jobs:
         if: ${{ env.RUN_CODECOV == 'true' }}
         with:
           files: lcov.info
+          name: "group-${{ matrix.group }}"
           use_oidc: true
 
   jet:
@@ -86,6 +86,8 @@ jobs:
     runs-on: ${{ inputs.os }}
     continue-on-error: ${{ inputs.allow_failure }}
     timeout-minutes: 60
+    env:
+      RUN_CODECOV: ${{ inputs.run_codecov }}
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -98,4 +100,16 @@ jobs:
       - name: Run the tests of the kernels
         run: |
           julia --project=test/kernels -e 'using Pkg; Pkg.instantiate()'
-          julia --project=test/kernels test/kernels/runtests.jl
+          COV_FLAG=""
+          if [ "$RUN_CODECOV" = "true" ]; then
+            COV_FLAG="--code-coverage=user"
+          fi
+          julia $COV_FLAG --project=test/kernels test/kernels/runtests.jl
+      - uses: julia-actions/julia-processcoverage@v1
+        if: ${{ env.RUN_CODECOV == 'true' }}
+      - uses: codecov/codecov-action@v7
+        if: ${{ env.RUN_CODECOV == 'true' }}
+        with:
+          files: lcov.info
+          name: "kernels"
+          use_oidc: true
