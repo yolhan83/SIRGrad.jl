@@ -34,6 +34,7 @@ function KA.construct(b::Recording, s::KA._Size, r::KA._Size, f; kwargs...)
 end
 shadow(b, x) = nothing
 function shadow(b, x::Function)
+    haskey(b.shadows, x) && return b.shadows[x]
     SG.is_inactive_type(typeof(x)) ? nothing : SG._zero_field(x, b.shadows)
 end
 function shadow(b, x::AbstractArray)
@@ -64,22 +65,51 @@ const Items = Tuple{NamedTuple{(:items,),<:Tuple{Vec}},typeof(AK.findall),Functi
 const Dim = Tuple{
     NamedTuple{(:overwrite,),Tuple{Bool}},typeof(AK.mapreducedim!),Function,Op,Vec,Vec}
 
+# An index collection has no device of its own. Its mapper may carry the active arrays.
+const IndexSource = Union{AbstractRange{<:Integer},CartesianIndices,LinearIndices}
+const BackendMap = Tuple{NamedTuple{(:backend,),<:Tuple{KA.Backend}},
+    typeof(AK.mapreduce),Function,Op,Union{IndexSource,Vec}}
+
+# Index Cartesian domains directly. Reshaping them for a linear view can introduce
+# 128-bit multiply-high operations that are unavailable on some devices.
+struct FlatIndices{N,R<:CartesianIndices{N}} <: AbstractVector{CartesianIndex{N}}
+    indices::R
+end
+Base.IndexStyle(::Type{<:FlatIndices}) = IndexLinear()
+Base.size(r::FlatIndices) = (length(r.indices),)
+Base.@propagate_inbounds Base.getindex(r::FlatIndices, i::Int) = r.indices[i]
+
 function record_operation(cfg, f, args, sh, dest)
     if f isa Predicate || f === AK.sortperm || f === AK.sortperm!
         saved = dest != 0 && SG.must_restore(cfg) ? copy(args[dest]) : nothing
         return f(args...), nothing, (nothing, saved)
     end
-    for a in args
-        a isa Function && !Base.issingletontype(typeof(a)) &&
-            throw(ArgumentError("Only stateless functions are supported by this AK adapter"))
-    end
+    explicit = f === Core.kwcall && args isa BackendMap
+    mapper = explicit ? 3 : f === AK.mapreduce ? 1 : 0
     arrays = IdDict{Any,Any}()
-    for (a, d) in zip(args, sh)
-        a isa Vec && (arrays[a] = d)
+    for (i, (a, d)) in enumerate(zip(args, sh))
+        if i == mapper
+            # Reuse the caller's shadow, including shared arrays captured by the mapper.
+            if SG.by_value(cfg, i) || !(d === nothing || d isa typeof(a))
+                throw(ArgumentError("AK.mapreduce does not support active scalar captures"))
+            end
+            arrays[a] = d
+        elseif a isa Function && !Base.issingletontype(typeof(a))
+            throw(ArgumentError("Only stateless functions are supported by this AK adapter"))
+        elseif a isa Vec
+            arrays[a] = d
+        end
     end
-    b = Recording(AK.get_backend(first(keys(arrays))), cfg, arrays, Any[])
+    backend = explicit ? args[1].backend :
+              AK.get_backend(first(a for a in args if a isa Vec))
+    AK.runs_threads(backend) && throw(ArgumentError("Expected an AK device backend"))
+    b = Recording(backend, cfg, arrays, Any[])
     saved = dest != 0 && SG.must_restore(cfg) ? copy(args[dest]) : nothing
-    if f === Core.kwcall
+    if explicit
+        src = args[5]
+        linear = src isa CartesianIndices && ndims(src) > 1 ? FlatIndices(src) : src
+        y = AK.mapreduce(args[3], args[4], linear; backend = b)
+    elseif f === Core.kwcall
         args isa Items &&
             (arrays[args[1].items] = sh[1] === nothing ? nothing : sh[1].items)
         y = args[2](args[3:end]...; args[1]..., backend = b)
@@ -94,7 +124,7 @@ function record_operation(cfg, f, args, sh, dest)
 end
 function back(f, dy, (b, saved), args, dest)
     if b !== nothing
-        if f isa Scalar
+        if f isa Scalar || (f === Core.kwcall && args isa BackendMap)
             # The scalar comes from the final pass's one-element destination.
             isempty(b.launches) && throw(ArgumentError("AK reduced on the host"))
             _, _, _, xs, ds = last(b.launches)
@@ -125,6 +155,7 @@ for (F, A, i) in (
     (Union{typeof(AK.accumulate),typeof(AK.reduce)}, Tuple{Op,Vec}, 0),
     (typeof(AK.accumulate!), Tuple{Op,Vec,Vec}, 2),
     (typeof(AK.mapreduce), Tuple{Function,Op,Vec}, 0),
+    (typeof(Core.kwcall), BackendMap, 0),
     (typeof(Core.kwcall), Dim, 5),
     (typeof(Core.kwcall), Items, 0))
     @eval begin

@@ -44,6 +44,26 @@ end
 check("sum", asum, ones(Float32, 16))
 check("reduce", ared, ones(Float32, 16))
 check("mapreduce", amr, 2v)
+const device = KernelAbstractions.get_backend(x)
+function cartesian_loss(a)
+    indices = CartesianIndices(axes(a))
+    return AK.mapreduce(i -> @inbounds(a[i]*a[i]), +, indices; backend = device)
+end
+check("CartesianIndices", cartesian_loss, 2v)
+function inner_product(a, b)
+    AK.mapreduce(i -> a[i] * b[i], +, Base.OneTo(length(a)); backend = device)
+end
+@test Array(DI.gradient(inner_product, rev, x, DI.Constant(wt))) ≈ u
+linear_loss(a) = AK.mapreduce(i -> abs2(a[i]), +, LinearIndices(a); backend = device)
+@test Array(DI.gradient(linear_loss, rev, x)) ≈ 2v
+check(
+    "strided range", a -> AK.mapreduce(i -> abs2(a[i]), +, 1:2:length(a); backend = device),
+    2v .* isodd.(eachindex(v)))
+check("explicit vector backend", a -> AK.mapreduce(abs2, +, a; backend = device), 2v)
+for dims in ((8, 8), (3, 7, 5), (8201,))
+    a = JLArray(randn(Float32, dims))
+    @test Array(DI.gradient(cartesian_loss, rev, a)) ≈ 2Array(a)
+end
 check("mapreducedim!",
     x -> sum(AK.mapreducedim!(abs2, +, similar(x, 1), x; overwrite = true)), 2v)
 check("prod", x -> AK.prod(1.0f0 .+ x), prod(1.0f0 .+ v) ./ (1.0f0 .+ v))
