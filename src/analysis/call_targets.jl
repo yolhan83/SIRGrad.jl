@@ -103,7 +103,7 @@ function _is_memory_element(A::TypeRef, T::TypeRef)::Bool
 end
 # An array whose elements are in memory, with a shadow. A value array (`SVector`, `Diagonal` of an `SVector`) has none:
 # its `getindex` is differentiated as any call
-_is_memory_array_type(T::TypeRef)::Bool = _is_array_type(T) && !_is_value_array(T.type)
+_is_memory_array_type(T::TypeRef)::Bool = _has_array_shadow(T) && !_is_value_array(T.type)
 const _ABSTRACT_SETINDEX = which(Base.setindex!, Tuple{AbstractArray,Any,Vararg{Any}})
 const _ABSTRACT_ARRAY_NAME = Base.typename(AbstractArray)
 function _array_ndims(T::TypeRef)::Int

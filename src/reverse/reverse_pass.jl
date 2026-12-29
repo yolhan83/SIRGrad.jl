@@ -400,7 +400,7 @@ function _reverse_call!(::typeof(Base.setindex!), s::_RevStmt, call::CallParts):
     length(args) >= 3 || return false
     _stores_memory_element(s, args) &&
         return _reverse_memory_store!(s, args, Base.getindex)
-    _is_array(s, args[1]) || return false
+    _is_primitive_setindex(s, args[1]) || return false
     A, v = args[1], args[2]
     dA = get_shadow(s, A)
     idxs = _resolve_all(s, args[3:end])
@@ -593,8 +593,8 @@ function _reverse_child!(
     return nothing
 end
 # The cotangent of a result that holds both numbers and memory, whose shadow is `sh`
-function _mixed_seed!(s::_RevStmt, sh::Operand)::Operand
-    R = TypeRef(widen_type(s.typ.type))
+function _mixed_seed!(s::_RevStmt, sh::Operand, R::TypeRef = s.typ)::Operand
+    R = TypeRef(widen_type(R.type))
     C, F = TypeRef(cotangent_type(R.type)), TypeRef(_mixed_fshadow_type(R))
     dy = _raw(s.dy) === nothing ?
          Operand(_materialize_zero_val!(s.b, s.block, R, C)) : s.dy
@@ -623,7 +623,7 @@ function _child_seed!(s::_RevStmt, act::ActivityKind, R::TypeRef, layout::TapeLa
         sh = get_shadow(s, _result(s))
         slot = _return_shadow_slot(layout)
         _raw(sh) === nothing && slot !== nothing && (sh = own_shadow(slot, F))
-        return _mixed_seed!(s, sh)
+        return _mixed_seed!(s, sh, R)
     elseif _raw(d) === nothing && act == ACT_DUPLICATED
         return own_shadow(
             _return_shadow_slot(layout), TypeRef(shadow_type_for_arg(R, act)))

@@ -44,7 +44,7 @@ end
 end
 @inline @generated function zero_rgrad(::Type{T}) where {T}
     if is_inactive_type(T) || ismutabletype(T) ||
-       (T <: AbstractArray && !_is_value_array(T))
+       (T <: AbstractArray && !_is_value_array(T) && !_mixed_storage(T))
         return :(nothing)
     end
     if Base.isconcretetype(T) && isstructtype(T)

@@ -182,6 +182,7 @@ end
     if T <: AbstractArray || T <: Core.GenericMemory || T <: Core.GenericMemoryRef
         is_inactive_type(eltype(T)) && return ACT_CONST
         T <: AbstractArray && _range_wrapper(T) && return ACT_MIXED
+        _mixed_storage(T) && return ACT_MIXED
         return _is_value_array(T) && !_wraps_memory(T) ? ACT_ACTIVE : ACT_DUPLICATED
     end
     if T <: Base.RefValue
@@ -216,4 +217,23 @@ end
     a == ACT_CONST && return b
     b == ACT_CONST && return a
     return ACT_MIXED
+end
+
+# A range needs a separate shadow but has no by-value cotangent. Do not
+# discard the cotangent of a sibling field just because a range is present.
+function _has_active_leaf(::Type{T}) where {T}
+    k = classify_type(T)
+    k == ACT_ACTIVE && return true
+    k == ACT_MIXED && isconcretetype(T) || return false
+    return any(_has_active_leaf, fieldtypes(T))
+end
+
+# An immutable wrapper can share storage, but derivatives of scalar
+# fields must travel back by value, even if setindex! is defined.
+@inline function _mixed_storage(@nospecialize(T))
+    T isa DataType && isconcretetype(T) && T <: AbstractArray &&
+        !(T <: Union{DenseArray,AbstractRange}) && !ismutabletype(T) &&
+        !_is_value_array(T) || return false
+    _range_wrapper(T) && return _has_active_leaf(T)
+    return _classify_struct_fields(T) == ACT_MIXED
 end

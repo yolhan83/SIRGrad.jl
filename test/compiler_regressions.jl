@@ -771,4 +771,42 @@ end
     @test DI.gradient(_border_loss, backend, 2.0) == 3.0
 end
 
+# A writable array may have immutable, differentiable fields outside its storage.
+struct _FieldArray{A,M} <: AbstractVector{Float64}
+    data::A
+    meta::M
+end
+Base.IndexStyle(::Type{<:_FieldArray}) = IndexLinear()
+Base.size(a::_FieldArray) = size(a.data)
+Base.getindex(a::_FieldArray, i::Int) = a.data[i]
+Base.setindex!(a::_FieldArray, v, i::Int) = (a.data[i] = v; a)
+
+@noinline function _write_scaled!(a::_FieldArray, v)
+    a[1] = v * a.meta.active
+    return a[1]
+end
+function _field_array_loss(x)
+    a = _FieldArray(zeros(2), (active = x, flag = 42))
+    return _write_scaled!(a, 2.0) + _write_scaled!(a, 3.0)
+end
+function _field_array_alias(x)
+    a = _FieldArray(x, (active = x[2], flag = 42))
+    before = sum(abs2, x)
+    left = _write_scaled!(a, 2.0)
+    between = sum(abs2, x)
+    return before + left + between + _write_scaled!(a, 3.0)
+end
+
+@testset "Immutable arrays share storage and return field cotangents" begin
+    backend = AutoSIRGrad(chainrules_fallback = false, enzyme_rules = false)
+    @test DI.gradient(_field_array_loss, backend, 2.0) == 5.0
+    x = [1.0, 2.0]
+    prep = DI.prepare_gradient(_field_array_alias, backend, x)
+    for _ in 1:2
+        # x[1]^2 + 6x[2]^2 + 5x[2]
+        @test DI.gradient(_field_array_alias, prep, backend, x) == [2.0, 29.0]
+        @test x == [1.0, 2.0]
+    end
+end
+
 end # module

@@ -383,8 +383,8 @@ end
 function _is_primitive_getindex(s::_PassStmt, a::Operand)::Bool
     return _is_memory_array(s, a) && _writable_shadow(_orig_type(s, a), s.ctx.world)
 end
-function _is_array(s::_PassStmt, a::Operand)::Bool
-    return _is_array_type(TypeRef(widen_type(_orig_type(s, a).type)))
+function _is_primitive_setindex(s::_PassStmt, a::Operand)::Bool
+    return _has_array_shadow(TypeRef(widen_type(_orig_type(s, a).type)))
 end
 
 # The element is itself memory: its shadow is in the shadow of the array
@@ -478,7 +478,7 @@ function _augment_call!(::typeof(Base.setindex!), s::_FwdStmt, call::CallParts):
     args = call.args
     length(args) >= 3 || return false
     _stores_memory_element(s, args) && return _augment_memory_store!(s, call)
-    _is_array(s, args[1]) || return false
+    _is_primitive_setindex(s, args[1]) || return false
     s.ctx.config.overlay !== nothing && _raw(get_shadow(s, args[1])) === nothing &&
         _orig_activity(s, args[2]) != ACT_CONST && _throw_lost_in_kernel()
     A, val = resolve_val(s, args[1]), resolve_val(s, args[2])
