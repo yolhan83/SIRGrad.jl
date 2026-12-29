@@ -8,8 +8,6 @@ using SIRGrad: ReverseConfig, SIRGradConfig, AbstractGPUArray
 const Vec = AbstractGPUArray{<:Union{Float32,Float64},1}
 const Ind = AbstractGPUArray{<:Integer,1}
 const Ranks = AbstractVector{<:Integer}
-const Op = Union{
-    typeof(+),typeof(*),typeof(min),typeof(max),typeof(Base.add_sum),typeof(Base.mul_prod)}
 
 # AK still plans the operation. Only launches and device copies need a tape.
 struct Recording{B,C} <: KA.Backend
@@ -138,7 +136,7 @@ const Scalar = Union{typeof(AK.sum),typeof(AK.prod),typeof(AK.minimum),typeof(AK
 const IndexSource = Union{AbstractRange{<:Integer},CartesianIndices,LinearIndices}
 const DimPos = Tuple{Any,Any,AbstractGPUArray,Union{AbstractGPUArray,IndexSource}}
 const BackendMap = Tuple{NamedTuple{(:backend,),<:Tuple{KA.Backend}},
-    typeof(AK.mapreduce),Any,Op,Union{IndexSource,Vec}}
+    typeof(AK.mapreduce),Any,Any,Union{IndexSource,Vec}}
 
 # Index Cartesian domains directly. Reshaping them for a linear view can introduce
 # 128-bit multiply-high operations that are unavailable on some devices.
@@ -196,10 +194,10 @@ function record_operation(cfg, f, args, sh, dest)
                 throw(ArgumentError("AK.mapreduce does not support active scalar captures"))
             end
             arrays[a] = d
-        elseif a isa Function && !Base.issingletontype(typeof(a))
-            throw(ArgumentError("Only stateless functions are supported by this AK adapter"))
         elseif a isa AbstractGPUArray
             arrays[a] = d
+        elseif !(f === Core.kwcall && i == 1) && (SG.by_value(cfg, i) || d !== nothing)
+            throw(ArgumentError("Active non-array arguments are unsupported by this AK adapter"))
         end
     end
     backend = explicit ? args[1].backend :
@@ -232,7 +230,8 @@ function back(f, dy, (b, saved), args, dest)
             _, _, _, xs, ds = last(b.launches)
             length(xs) == 12 && xs[8] isa AK.Unfinished && length(xs[4]) == 1 ||
                 throw(ArgumentError("Unexpected AK reduction finish"))
-            fill!(ds[4], dy)
+            T = eltype(ds[4])
+            fill!(ds[4], T <: AK.Optional ? T(dy, false) : dy)
         end
         for (c, g, tape, xs, ds) in Iterators.reverse(b.launches)
             SG.reverse_rule(c, g, nothing, tape, xs, ds)
@@ -264,6 +263,8 @@ function forward_operation(cfg::SIRGradConfig, f, args, dargs)
     for (i, (a, d)) in enumerate(zip(args, dargs))
         if i == mapper || a isa AbstractGPUArray
             arrays[a] = d
+        elseif !(f === Core.kwcall && i == 1) && d !== nothing
+            throw(ArgumentError("Active non-array arguments are unsupported by this AK adapter"))
         end
     end
     backend = explicit ? args[1].backend :
@@ -295,8 +296,8 @@ end
 for (F, A, i) in (
     (Union{typeof(AK.sum),typeof(AK.prod),typeof(AK.minimum),typeof(AK.maximum)},
         Tuple{Vec}, 0),
-    (typeof(AK.reduce), Tuple{Op,Vec}, 0),
-    (typeof(AK.mapreduce), Tuple{Any,Op,Vec}, 0),
+    (typeof(AK.reduce), Tuple{Any,Vec}, 0),
+    (typeof(AK.mapreduce), Tuple{Any,Any,Vec}, 0),
     (typeof(Core.kwcall), BackendMap, 0))
     @eval begin
         SG.is_opaque(::$F, ::Type{<:$A}) = true
@@ -320,8 +321,8 @@ for (F, A, i) in (
     (typeof(AK.sortperm!), Tuple{AbstractGPUArray{<:Integer},AbstractGPUArray}, 1),
     (typeof(AK.select), Tuple{Vec,Ranks}, 0),
     (typeof(AK.select!), Tuple{Vec,Vec,Ranks}, 1),
-    (typeof(AK.accumulate), Tuple{Op,AbstractGPUArray}, 0),
-    (typeof(AK.accumulate!), Tuple{Op,AbstractGPUArray,AbstractGPUArray}, 2),
+    (typeof(AK.accumulate), Tuple{Any,AbstractGPUArray}, 0),
+    (typeof(AK.accumulate!), Tuple{Any,AbstractGPUArray,AbstractGPUArray}, 2),
     (typeof(AK.mapreducedim!), DimPos, 3))
     KwA = Tuple{NamedTuple,F,A.parameters...}
     kwi = i == 0 ? 0 : i + 2

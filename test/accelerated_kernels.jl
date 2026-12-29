@@ -256,6 +256,13 @@ end
           sum(Float32.(v .> 0.5f0) .* reverse(u))
     @test Array(DI.gradient(
         z -> sum(z) + Float32(length(findall(mask))), rev, copy(x))) ≈ ones(Float32, 16)
+    @test Array(DI.gradient(z -> AK.reduce((a, b) -> a + b, z), rev, copy(x))) ≈
+          ones(Float32, 16)
+    @test Array(DI.gradient(z -> sum(AK.accumulate((a, b) -> a + b, z)), rev, copy(x))) ≈
+          Float32.(16:-1:1)
+    @test only(DI.pushforward(
+        z -> sum(AK.accumulate((a, b) -> a + b, z)), fwd, copy(x), (dir,))) ≈
+          sum(Float32.(16:-1:1) .* reverse(u))
 end
 check("repeat", z -> sum(AK.select(z, [2, 2, 2, 9])),
     Float32.(3 .* ((1:16) .== p0[2]) .+ ((1:16) .== p0[9])))
