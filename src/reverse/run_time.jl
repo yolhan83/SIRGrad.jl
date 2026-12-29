@@ -169,7 +169,8 @@ Base.@assume_effects :foldable function cotangent_type(@nospecialize(T))::Type
     elseif T isa Union
         # Each possible value has its own type of cotangent, `nothing` for those without derivative
         return Union{_raw_types(_each_cotangent_type(TypeList((Base.uniontypes(T)...,))))...}
-    elseif (T <: AbstractArray && !_is_value_array(T) && !_mixed_storage(T)) || T <: Base.RefValue ||
+    elseif (T <: AbstractArray && !_is_value_array(T) && !_mixed_storage(TypeRef(T))) ||
+           T <: Base.RefValue ||
            T <: Core.GenericMemory ||
            T <: Core.GenericMemoryRef || ismutabletype(T)
         return Nothing

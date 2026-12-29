@@ -383,7 +383,8 @@ end
     _struct_store(T) && return :(_field_store(x, shs))
     n = fieldcount(S)
     if (act == ACT_MIXED || (T <: NamedTuple && _field_storage(T) !== T)) &&
-       !ismutabletype(T) && (!(T <: AbstractArray) || _range_wrapper(T) || _mixed_storage(T))
+       !ismutabletype(T) &&
+       (!(T <: AbstractArray) || _range_wrapper(T) || _mixed_storage(T))
         vals = map(1:fieldcount(T)) do i
             k = classify_type(fieldtype(T, i))
             (k == ACT_CONST || k == ACT_ACTIVE) && return nothing
