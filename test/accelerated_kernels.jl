@@ -30,7 +30,7 @@ amap(x) = AK.map(abs2, x)
 amapbang(x) = AK.map!(abs2, similar(x), x)
 function each(x)
     y = similar(x)
-    AK.foreachindex(i->(@inbounds y[i] = abs2(x[i])), x)
+    AK.foreachindex(i -> (@inbounds y[i] = abs2(x[i])), x)
     y
 end
 asum(x) = AK.sum(x)
@@ -38,57 +38,74 @@ amr(x) = AK.mapreduce(abs2, +, x)
 ared(x) = AK.reduce(+, x)
 axesmap(x) = begin
     y = similar(x)
-    AK.foraxes(i->(@inbounds y[i] = abs2(x[i])), x, 1)
+    AK.foraxes(i -> (@inbounds y[i] = abs2(x[i])), x, 1)
     y
 end
 check("sum", asum, ones(Float32, 16))
 check("reduce", ared, ones(Float32, 16))
 check("mapreduce", amr, 2v)
-check("mapreducedim!", x->sum(AK.mapreducedim!(abs2, +, similar(x, 1), x;overwrite = true)), 2v)
-check("prod", x->AK.prod(1f0 .+ x), prod(1f0 .+ v)./(1f0 .+v))
-check("minimum", x->AK.minimum(x), Float32.(v.==minimum(v)))
-check("maximum", x->AK.maximum(x), Float32.(v.==maximum(v)))
-pred(z) = z>0.52f0
-check("count", x->sum(x)*AK.count(pred, x), fill(Float32(count(pred, v)), 16))
-check("any", x->AK.any(pred, x) ? sum(x) : -sum(x), ones(Float32, 16))
-check("all", x->AK.all(pred, x) ? sum(x) : -sum(x), -ones(Float32, 16))
-check("findall", x->sum(x)*Float32(sum(AK.findall(pred, x))), fill(Float32(sum(findall(pred, v))), 16))
-check("findall_items", x->sum(AK.findall(pred, x;items = x)), Float32.(pred.(v)))
-check("searchsortedfirst!", x->sum(x .* AK.searchsortedfirst!(similar(x, Int), grid, x)), Float32.(searchsortedfirst.(Ref(u .+ 0.01f0), v)))
-check("searchsortedlast!", x->sum(x .* AK.searchsortedlast!(similar(x, Int), grid, x)), Float32.(searchsortedlast.(Ref(u .+ 0.01f0), v)))
-check("reverse!", x->weighted(AK.reverse!(copy(x))), reverse(u))
-check("reverse!2", x->weighted(AK.reverse!(similar(x), x)), reverse(u))
-check("reverse", x->weighted(AK.reverse(x)), reverse(u))
-check("foreachindex", x->weighted(each(x)), 2v.*u)
-check("foraxes", x->weighted(axesmap(x)), 2v.*u)
-check("map", x->weighted(amap(x)), 2v.*u)
-check("map!", x->weighted(amapbang(x)), 2v.*u)
-check("accumulate", x->weighted(AK.accumulate(+, x)), reverse(cumsum(reverse(u))))
-check("accumulate!", x->weighted(AK.accumulate!(+, similar(x), x)), reverse(cumsum(reverse(u))))
-check("cumsum", x->weighted(AK.cumsum(x)), reverse(cumsum(reverse(u))))
-check("cumprod", x->weighted(AK.cumprod(x)), reverse(cumsum(reverse(u .* cumprod(v))))./v)
+check("mapreducedim!",
+    x -> sum(AK.mapreducedim!(abs2, +, similar(x, 1), x; overwrite = true)), 2v)
+check("prod", x -> AK.prod(1.0f0 .+ x), prod(1.0f0 .+ v) ./ (1.0f0 .+ v))
+check("minimum", x -> AK.minimum(x), Float32.(v .== minimum(v)))
+check("maximum", x -> AK.maximum(x), Float32.(v .== maximum(v)))
+pred(z) = z > 0.52f0
+check("count", x -> sum(x) * AK.count(pred, x), fill(Float32(count(pred, v)), 16))
+check("any", x -> AK.any(pred, x) ? sum(x) : -sum(x), ones(Float32, 16))
+check("all", x -> AK.all(pred, x) ? sum(x) : -sum(x), -ones(Float32, 16))
+check("findall", x -> sum(x) * Float32(sum(AK.findall(pred, x))),
+    fill(Float32(sum(findall(pred, v))), 16))
+check("findall_items", x -> sum(AK.findall(pred, x; items = x)), Float32.(pred.(v)))
+check("searchsortedfirst!", x -> sum(x .* AK.searchsortedfirst!(similar(x, Int), grid, x)),
+    Float32.(searchsortedfirst.(Ref(u .+ 0.01f0), v)))
+check("searchsortedlast!", x -> sum(x .* AK.searchsortedlast!(similar(x, Int), grid, x)),
+    Float32.(searchsortedlast.(Ref(u .+ 0.01f0), v)))
+check("reverse!", x -> weighted(AK.reverse!(copy(x))), reverse(u))
+check("reverse!2", x -> weighted(AK.reverse!(similar(x), x)), reverse(u))
+check("reverse", x -> weighted(AK.reverse(x)), reverse(u))
+check("foreachindex", x -> weighted(each(x)), 2v .* u)
+check("foraxes", x -> weighted(axesmap(x)), 2v .* u)
+check("map", x -> weighted(amap(x)), 2v .* u)
+check("map!", x -> weighted(amapbang(x)), 2v .* u)
+check("accumulate", x -> weighted(AK.accumulate(+, x)), reverse(cumsum(reverse(u))))
+check("accumulate!", x -> weighted(AK.accumulate!(+, similar(x), x)),
+    reverse(cumsum(reverse(u))))
+check("cumsum", x -> weighted(AK.cumsum(x)), reverse(cumsum(reverse(u))))
+check(
+    "cumprod", x -> weighted(AK.cumprod(x)), reverse(cumsum(reverse(u .* cumprod(v)))) ./ v)
 p0 = sortperm(v)
 d0 = u[invperm(p0)]
-check("sort", x->weighted(AK.sort(x)), d0)
-check("sort!", x->weighted(AK.sort!(copy(x))), d0)
-check("sort_by_key!", x->begin y = copy(x);AK.sort_by_key!(copy(x), y);weighted(y) end, d0)
-check("sortperm", x->sum(x .* AK.sortperm(x)), Float32.(p0))
-check("sortperm!", x->sum(x .* AK.sortperm!(similar(x, Int), x)), Float32.(p0))
+check("sort", x -> weighted(AK.sort(x)), d0)
+check("sort!", x -> weighted(AK.sort!(copy(x))), d0)
+check("sort_by_key!", x -> begin
+        y = copy(x)
+        AK.sort_by_key!(copy(x), y)
+        weighted(y)
+    end, d0)
+check("sortperm", x -> sum(x .* AK.sortperm(x)), Float32.(p0))
+check("sortperm!", x -> sum(x .* AK.sortperm!(similar(x, Int), x)), Float32.(p0))
 const rk = [2, 5, 9, 15]
-ds = zeros(Float32, 16);ds[p0[rk]] = u[1:4]
-check("select", x->sum(AK.select(x, rk).*weights4), ds)
-check("select!", x->sum(AK.select!(similar(x, 4), x, rk).*weights4), ds)
-check("select2", x->sum(AK.select(x, 2:3)), Float32.(in.(1:16, Ref(p0[2:3]))))
-check("sin", z->AK.mapreduce(sin, +, z), cos.(v))
-check("repeat", z->sum(AK.select(z, [2, 2, 2, 9])), Float32.(3 .* ((1:16).==p0[2]) .+ ((1:16).==p0[9])))
-check("reuse", z->sum(z)+AK.mapreduce(abs2, +, z)+sum(AK.cumsum(z)), ones(Float32, 16)+2v+Float32.(16:-1:1))
-check("sortrestore", z->begin a = sum(abs2, z);y = AK.sort!(z);a+weighted(y) end, 2v+d0)
+ds = zeros(Float32, 16)
+ds[p0[rk]] = u[1:4]
+check("select", x -> sum(AK.select(x, rk) .* weights4), ds)
+check("select!", x -> sum(AK.select!(similar(x, 4), x, rk) .* weights4), ds)
+check("select2", x -> sum(AK.select(x, 2:3)), Float32.(in.(1:16, Ref(p0[2:3]))))
+check("sin", z -> AK.mapreduce(sin, +, z), cos.(v))
+check("repeat", z -> sum(AK.select(z, [2, 2, 2, 9])),
+    Float32.(3 .* ((1:16) .== p0[2]) .+ ((1:16) .== p0[9])))
+check("reuse", z -> sum(z) + AK.mapreduce(abs2, +, z) + sum(AK.cumsum(z)),
+    ones(Float32, 16) + 2v + Float32.(16:-1:1))
+check("sortrestore", z -> begin
+        a = sum(abs2, z)
+        y = AK.sort!(z)
+        a + weighted(y)
+    end, 2v + d0)
 for n in (17, 4097, 8201)
     z = JLArray(rand(Float32, n))
     @test Array(DI.gradient(amr, rev, z)) ≈ 2Array(z)
 end
 for n in (257, 8193)
     z = JLArray(rand(Float32, n))
-    @test Array(DI.gradient(z->sum(AK.cumsum(z)), rev, z)) ≈ Float32.(n:-1:1)
+    @test Array(DI.gradient(z -> sum(AK.cumsum(z)), rev, z)) ≈ Float32.(n:-1:1)
 end
 end
