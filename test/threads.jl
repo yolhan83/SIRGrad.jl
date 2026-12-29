@@ -436,6 +436,11 @@ mutable struct AtomicNumber
     @atomic v::Float64
     @atomic n::Int
 end
+mutable struct ActiveLock <: Base.AbstractLock
+    val::Float64
+end
+Base.lock(l::ActiveLock) = (l.val *= 2.0; nothing)
+Base.unlock(l::ActiveLock) = nothing
 function atomic_sum(x)
     r = Atomic{Float64}(0.0)
     atomic_add!(r, x[1]^2)
@@ -659,6 +664,176 @@ end
             buffers_once_per_thread, REV, x)
         @test_throws "memory without derivative" DI.gradient(writes_global, REV, x)
         @test_throws ":greedy" DI.gradient(greedy_schedule, REV, x)
+    end
+
+    @testset "forward synchronization primitives" begin
+        function reentrant_do(z)
+            lk = ReentrantLock()
+            acc = zeros(1)
+            @threads for i in eachindex(z)
+                v = z[i]^2
+                lock(lk) do
+                    acc[1] += v
+                end
+            end
+            return acc[1]
+        end
+        function semaphore_do(z)
+            sem = Base.Semaphore(2)
+            acc = zeros(length(z))
+            @threads for i in eachindex(z)
+                Base.acquire(sem) do
+                    acc[i] = z[i]^2
+                end
+            end
+            return sum(acc)
+        end
+        function semaphore_manual(z)
+            sem = Base.Semaphore(2)
+            acc = zeros(length(z))
+            @threads for i in eachindex(z)
+                Base.acquire(sem)
+                acc[i] = z[i]^2
+                Base.release(sem)
+            end
+            return sum(acc)
+        end
+        function event_sync(z)
+            ev = Base.Event()
+            notify(ev)
+            y = similar(z)
+            @threads for i in eachindex(z)
+                wait(ev)
+                y[i] = z[i]^2
+            end
+            reset(ev)
+            return sum(y)
+        end
+        function cond_lock(z)
+            c = Threads.Condition()
+            acc = zeros(1)
+            @threads for i in eachindex(z)
+                v = z[i]^2
+                lock(c) do
+                    acc[1] += v
+                    notify(c; all = false)
+                end
+            end
+            return acc[1]
+        end
+        function trylock_and_islocked(z)
+            lk = ReentrantLock()
+            acc = zeros(length(z))
+            @threads for i in eachindex(z)
+                if trylock(lk)
+                    try
+                        acc[i] = islocked(lk) ? z[i]^2 : 0.0
+                    finally
+                        unlock(lk)
+                    end
+                else
+                    lock(lk) do
+                        acc[i] = z[i]^2
+                    end
+                end
+            end
+            return sum(acc)
+        end
+
+        @test DI.gradient(reentrant_lock, FWD, x) ≈ prod(x) ./ x
+        @test only(DI.pushforward(reentrant_lock, FWD, x, (x,))) ≈ length(x) * prod(x)
+        v2 = reverse(x)
+        for f in (reentrant_do, semaphore_do, semaphore_manual, event_sync, cond_lock,
+            trylock_and_islocked)
+            @test DI.gradient(f, FWD, x) ≈ 2 .* x
+            @test only(DI.pushforward(f, FWD, x, (x,))) ≈ 2 * sum(abs2, x)
+            # Batch forward (2 directions)
+            d1, d2 = DI.pushforward(f, FWD, x, (x, v2))
+            @test d1 ≈ 2 * sum(abs2, x)
+            @test d2 ≈ 2 * sum(x .* v2)
+        end
+        # Lock is released when the body of `lock(f, lk)` throws
+        lk_exc = ReentrantLock()
+        function throws_under_lock(z)
+            lock(lk_exc) do
+                z[1] > 0 && error("boom")
+                return z[1]^2
+            end
+        end
+        @test_throws ErrorException DI.pushforward(throws_under_lock, FWD, x, (x,))
+        @test !islocked(lk_exc)
+        # Custom `AbstractLock` with a differentiable mutation must be differentiated, not skipped
+        function custom_lock_active(z)
+            l = ActiveLock(z[1])
+            lock(l)
+            unlock(l)
+            return l.val
+        end
+        @test DI.gradient(custom_lock_active, FWD, x) ≈ [2.0; zeros(length(x) - 1)]
+        # `wait(::Threads.Condition)` receiving an active value via `notify(c, val)` must error,
+        # while a pure signal (`notify(c)` -> `nothing`) succeeds.
+        c_sig = Threads.Condition()
+        done_sig = Threads.Atomic{Bool}(false)
+        t_sig = @async while !done_sig[]
+            lock(c_sig) do
+                notify(c_sig)
+            end
+            sleep(0.001)
+        end
+        try
+            @test only(DI.pushforward(
+                z -> (lock(() -> wait(c_sig), c_sig); sum(abs2, z)), FWD, x, (x,))) ≈
+                  2 * sum(abs2, x)
+        finally
+            done_sig[] = true
+            wait(t_sig)
+        end
+        c_val = Threads.Condition()
+        done_val = Threads.Atomic{Bool}(false)
+        t_val = @async while !done_val[]
+            lock(c_val) do
+                notify(c_val, 1.5)
+            end
+            sleep(0.001)
+        end
+        try
+            @test_throws ArgumentError lock(c_val) do
+                SIRGrad.forward_rule(wait, (c_val,), (nothing,))
+            end
+        finally
+            done_val[] = true
+            wait(t_val)
+        end
+        # `notify(c, active_val)` (2-arg data transfer) errors without deadlocking waiting tasks
+        function cond_notify_active(z)
+            c = Threads.Condition()
+            lock(c) do
+                notify(c, z[1]^2)
+            end
+            return z[1]^2
+        end
+        @test_throws ArgumentError DI.pushforward(cond_notify_active, FWD, x, (x,))
+        c_wait = Threads.Condition()
+        ready = Base.Event()
+        waiter = Threads.@spawn begin
+            lock(c_wait) do
+                notify(ready)
+                wait(c_wait)
+            end
+        end
+        wait(ready)
+        function notify_active_wakes_waiter(z)
+            lock(c_wait) do
+                notify(c_wait, z[1]^2)
+            end
+            return z[1]^2
+        end
+        @test_throws ArgumentError DI.pushforward(notify_active_wakes_waiter, FWD, x, (x,))
+        status = timedwait(() -> istaskdone(waiter), 5.0)
+        @test status === :ok
+        @test_throws TaskFailedException wait(waiter)
+        # Reverse mode still refuses synchronization primitives
+        @test_throws ArgumentError DI.gradient(reentrant_do, REV, x)
     end
 
     # Their derivative was lost: Julia does not write these updates as ordinary calls

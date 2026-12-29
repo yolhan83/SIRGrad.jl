@@ -324,7 +324,7 @@ end
     throw(ArgumentError("SIRGrad reverse mode cannot differentiate a `Threads.@threads` loop that uses $what: the \
 derivative depends on the order of the tasks, which is not recorded. Write the result of each iteration, or of each \
 group of iterations, in its own element of an array, and reduce this array after the loop. `AutoSIRGradForward()` \
-supports a `SpinLock`."))
+supports locks (`SpinLock`, `ReentrantLock`)."))
 end
 
 function _inspect_function!(c::_LoopInspection, signature::TypeRef)
