@@ -8,6 +8,7 @@
 module KernelTests
 
 using SIRGrad, Test
+import AcceleratedKernels as AK
 import Adapt, Aqua, Atomix, JET
 import DifferentiationInterface as DI
 using JLArrays: JLArray
@@ -828,11 +829,12 @@ include("../jet/extensions.jl")
                                        SIRGrad.is_inactive_type; SIRGrad.KernelArray],
         :SIRGradKernelAbstractionsExt => [rules; SIRGrad._is_ignored_rule;
                                           SIRGrad.is_inactive_type],
-        :SIRGradScatterExt => [SIRGrad.scatter!, SIRGrad.has_scatter])
+        :SIRGradScatterExt => [SIRGrad.scatter!, SIRGrad.has_scatter],
+        :SIRGradAcceleratedKernelsExt => rules)
         ext = Base.get_extension(SIRGrad, name)
         Aqua.test_piracies(ext; treat_as_own = own)
         Aqua.test_ambiguities(ext)
-        (; reports, checked) = extension_reports(name, KI, KernelAbstractions, Atomix)
+        (; reports, checked) = extension_reports(name, KI, KernelAbstractions, Atomix, AK)
         # Functions that only have a method on a device
         filter!(r -> !occursin("get_sub_group_", string(r)), reports)
         foreach(r -> println(name, ": ", r), reports)
@@ -840,5 +842,7 @@ include("../jet/extensions.jl")
         @test isempty(reports)
     end
 end
+
+include("../accelerated_kernels.jl")
 
 end # module
