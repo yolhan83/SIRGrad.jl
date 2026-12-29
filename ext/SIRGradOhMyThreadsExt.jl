@@ -552,7 +552,9 @@ function _try_unpacked_foreach(
         c = SIRGrad.classify_type(Core.Typeof(v))
         c == ACT_DUPLICATED ? ACT_DUPLICATED : ACT_ACTIVE
     end
-    all(a -> a == ACT_CONST || a == ACT_DUPLICATED, field_acts) || return nothing
+    for a in field_acts
+        (a === ACT_CONST || a === ACT_DUPLICATED) || return nothing
+    end
     passed_dfields = ntuple(
         k -> field_acts[k] == ACT_CONST ? nothing :
              passed_shadow(dfields[k], ACT_DUPLICATED),
@@ -600,10 +602,9 @@ function _replay_unpacked!(run::_UnpackedForeachRun)
     kinds = run.kinds
     if kinds !== nothing && n > 1 && _may_run_parallel(kinds, dfields, run.tapes)
         K = length(dfields)
-        has_private = any(==(:private), kinds)
-        copies = has_private ? Vector{typeof(dfields)}(undef, n) : nothing
+        copies = any(==(:private), kinds) ? Vector{typeof(dfields)}(undef, n) : nothing
         _run_tasks(run.split, n) do _, c
-            c_dfields = if !has_private || c == n
+            c_dfields = if copies === nothing || c == n
                 dfields
             else
                 ntuple(K) do k
@@ -611,13 +612,13 @@ function _replay_unpacked!(run::_UnpackedForeachRun)
                     fill!(similar(dfields[k]), zero(eltype(dfields[k]))) : dfields[k]
                 end
             end
-            has_private && (copies[c] = c_dfields)
+            copies !== nothing && (copies[c] = c_dfields)
             SIRGrad._call_ad(rev, run.tapes[c], nothing, _foreach_unpacked,
                 F, run.parts[c], fields...,
                 nothing, nothing, nothing, c_dfields...)
             nothing
         end
-        if has_private
+        if copies !== nothing
             for k in 1:K
                 kinds[k] === :private || continue
                 dx = dfields[k]
@@ -1001,14 +1002,15 @@ function _reverse_pass(::typeof(tmapreduce), config, c::_Call, kept::_Recorded, 
     others = map(_ -> nothing, c.args[3:end])
     # The result was `init`
     kept.run === nothing && return map(_ -> (nothing, nothing, others...), dys), dys
+    run = kept.run::_Run
     if kept.reduced === nothing
-        totals = _replay!(kept.run, _pick(shadows, 1:2), _ -> dys)
+        totals = _replay!(run, _pick(shadows, 1:2), _ -> dys)
         return map(t -> (t[1:2]..., others...), totals),
         map(t -> get(t, 3, nothing), totals)
     end
     last = _replay!(kept.reduced, _pick(shadows, 2:2), _ -> dys)
     dresults = map(s -> s[end], kept.reduced.chunks[1].record.shadows)
-    totals = _replay!(kept.run, _pick(shadows, 1:2),
+    totals = _replay!(run, _pick(shadows, 1:2),
         i -> map(d -> d === nothing ? nothing : d[i], dresults))
     grads = map((t, l) -> (t[1], add_cotangent(t[2], l[1]), others...), totals, last)
     inits = map(
