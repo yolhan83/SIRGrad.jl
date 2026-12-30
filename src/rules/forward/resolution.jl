@@ -27,20 +27,21 @@ const _HOST_ONLY_FORWARD_LINALG = _functions([
     LinearAlgebra.svdvals])
 
 function _is_host_only_forward_on_device(f::FuncRef, argtypes::TypeRef)::Bool
-    ts = _type_list(argtypes.type)
-    isempty(ts) && return false
-    any(has_device_type, ts) || return false
     if f in _HOST_ONLY_FORWARD_LINALG
-        return true
-    elseif f.f === Core.kwcall && length(ts) >= 3
+        ts = _type_list(argtypes.type)
+        return any(has_device_type, ts)
+    elseif f.f === Core.kwcall
+        ts = _type_list(argtypes.type)
+        length(ts) >= 3 || return false
         K = TypeRef(Base.unwrap_unionall(ts[2].type))
-        if K.type isa DataType && isdefined(K.type, :instance) &&
-           FuncRef(K.type.instance) in _HOST_ONLY_FORWARD_LINALG
-            return true
-        end
-    elseif (f.f === (\) || f.f === LinearAlgebra.ldiv!) &&
-           ts[1].type <: Union{LinearAlgebra.LU,LinearAlgebra.Cholesky}
-        return true
+        K.type isa DataType && isdefined(K.type, :instance) &&
+            FuncRef(K.type.instance) in _HOST_ONLY_FORWARD_LINALG || return false
+        return any(has_device_type, ts)
+    elseif f.f === (\) || f.f === LinearAlgebra.ldiv!
+        ts = _type_list(argtypes.type)
+        return !isempty(ts) &&
+               ts[1].type <: Union{LinearAlgebra.LU,LinearAlgebra.Cholesky} &&
+               any(has_device_type, ts)
     end
     return false
 end
