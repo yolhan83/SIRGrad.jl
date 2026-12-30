@@ -356,7 +356,7 @@ function _augment_call!(::typeof(Base.getindex), s::_FwdStmt, call::CallParts)::
     args = call.args
     _is_memory_element_access(s.ctx, call.fn, args, s.typ, s.act) &&
         return _augment_memory_element!(s, call)
-    length(args) >= 2 && _is_primitive_getindex(s, args[1]) || return false
+    length(args) >= 1 && _is_primitive_getindex(s, args[1]) || return false
     val = emit!(s, _primal_call(s, call), s.typ, s.flag)
     _set_value!(s, val)
     if _has_shadow(s.act)
