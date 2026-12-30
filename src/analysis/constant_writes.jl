@@ -104,6 +104,7 @@ struct _MemorySummary
     read_globals::Set{UInt}          # as in `_MemoryFlow`
     # What functions only known when the program runs may write, called here or by the functions called
     dynamic::Vector{_MemoryAccess}
+    given::Set{_Site}                # what the result may be or hold, when such a function made it
 end
 const _MEMORY_SUMMARIES = Dict{_Key,_MemorySummary}()
 const _EFFECT_FREE_CALLS = Dict{_Key,Bool}()
@@ -150,6 +151,7 @@ struct _MemoryFlow
     maybe::Set{_Site}                         # as in `_MemorySummary`
     read_globals::Set{UInt}                   # globals that a statement reads, here or in the functions called
     dynamic::Vector{_MemoryAccess}            # as in `_MemorySummary`
+    given::Dict{_Site,Set{_Site}}             # for the result of such a function, what it received
 end
 
 # The field `path` of an object. An object that refers to itself, or with many nested fields, would have thousands of
@@ -340,6 +342,7 @@ function _write!(s::_MemoryFlow, sites::Set{_Site}, deps::BitSet, objects::Set{_
     end
     proven = filter(x -> !_is_one_of_many(s, x), proven)
     _access!(s, true, owners, deps, _reach(s, objects), proven, elem)
+    _dynamic_write!(s, _given(s, sites), deps)
     return nothing
 end
 
@@ -718,6 +721,9 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
     for x in sub.maybe
         union!(s.maybe, sites_of(x))
     end
+    for x in sub.given
+        _give!(s, id, sites_of(x))
+    end
     for a in sub.dynamic
         deps = BitSet()
         for p in a.deps
@@ -947,6 +953,11 @@ function _unknown_call_flow!(s::_MemoryFlow, out::_Value, id::Int, f::FuncRef,
     # Unanalyzed call (dynamic callee, opaque closure, or rule whose body was not inspected)
     s.known[] = false
     _reading_call!(s, out, id, callees)
+    if rule === :unknown && !derivative && _holds_memory(T)
+        for a in callees
+            _give!(s, id, _reach(s, _value(s, a)))
+        end
+    end
     # The closure that a function receives, or runs through `_run_opaque`, is that of a derivative when it takes a tape
     k = f.f === _run_opaque ? 2 : 1
     tape = length(types) > k && types[k + 1].type <: Tape &&
@@ -959,6 +970,28 @@ function _unknown_call_flow!(s::_MemoryFlow, out::_Value, id::Int, f::FuncRef,
     else
         _rule_writes!(s, f, rule, callees, types)
     end
+    return nothing
+end
+# What the functions chosen when the program runs received, for the results of these functions among the `sites`
+function _given(s::_MemoryFlow, sites::Set{_Site})::Set{_Site}
+    out = Set{_Site}()
+    isempty(s.given) && return out
+    work = collect(sites)
+    seen = Set{_Site}()
+    while !isempty(work)
+        x = _whole(pop!(work))
+        x in seen && continue
+        push!(seen, x)
+        for y in get(Set{_Site}, s.given, x)
+            push!(out, y)
+            push!(work, y)
+        end
+    end
+    return filter!(x -> x.kind != _SITE_LOCAL, out)
+end
+function _give!(s::_MemoryFlow, id::Int, sites::Set{_Site})
+    isempty(sites) && return nothing
+    _union!(s, get!(Set{_Site}, s.given, _Site(_SITE_LOCAL, id % UInt, 0)), sites)
     return nothing
 end
 # A function chosen when the program runs may write there something of `deps`
@@ -1040,7 +1073,7 @@ function _rule_writes!(s::_MemoryFlow, f::FuncRef, rule::Symbol, callees::Vector
                 union!(deps, _all_deps(s, _value(s, a)))
                 union!(sites, _reach(s, _value(s, a)))
             end
-            _dynamic_write!(s, sites, deps)
+            _dynamic_write!(s, union!(_given(s, sites), sites), deps)
         end
     end
     _may_modify!(s, written)
@@ -1119,7 +1152,8 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
         Set{_Site}(),
         Dict{UInt,Constant}(), _MemoryAccess[],
         Int[], Tuple{Int,Int}[], Dict{_Site,Set{UInt}}(), Ref(true), Ref(false), Ref(0),
-        Ref(0), Ref(true), Set{_Site}(), Set{UInt}(), _MemoryAccess[])
+        Ref(0), Ref(true), Set{_Site}(), Set{UInt}(), _MemoryAccess[], Dict{
+            _Site,Set{_Site}}())
     constants = _constant_edges!(Tuple{Operand,_FlowKey}[], index)
     while s.changed[]
         s.changed[] = false
@@ -1175,7 +1209,7 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
     return _MemorySummary(
         rules, s.accesses, s.objects, returned, fields, result, kept, _held_objects(s), s.known[],
         filter!(x -> x.kind != _SITE_LOCAL, s.maybe),
-        s.read_globals, s.dynamic)
+        s.read_globals, s.dynamic, _given(s, kept))
 end
 # Forward mode does not differentiate the code of such a function, so it makes no copy of what this code stores: a rule
 # looks at the derivatives that it writes into constant memory
@@ -1223,7 +1257,7 @@ function _unknown_summary(
         Dict{UInt,Set{_Site}}(_PATH_DEEP => sites), every, Set{_Site}(), Set{_Site}(), false,
         maybe ? copy(sites) : Set{_Site}(), Set{UInt}(),
         # Its arguments may not have the types of a method: the function called is then chosen when the program runs
-        _MemoryAccess[a for a in _dynamic_accesses(sites, every) if maybe])
+        _MemoryAccess[a for a in _dynamic_accesses(sites, every) if maybe], copy(sites))
 end
 
 # In forward mode, the last argument of the code may be the tuple of all the variable arguments of the call: its field `k`
@@ -1245,7 +1279,7 @@ function _spread_varargs(
         _spread(summary.returned, last, n), fields, _spread(summary.result, last, n),
         _spread(summary.kept, last, n), _spread(summary.held, last, n), summary.known,
         _spread(summary.maybe, last, n), summary.read_globals,
-        _spread(summary.dynamic, last, n))
+        _spread(summary.dynamic, last, n), _spread(summary.given, last, n))
 end
 function _spread(accesses::Vector{_MemoryAccess}, last::Int, n::Int)::Vector{_MemoryAccess}
     out = _MemoryAccess[]

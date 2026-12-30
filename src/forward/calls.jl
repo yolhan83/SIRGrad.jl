@@ -94,14 +94,14 @@ function _forward_call!(
         c.ct.type !== Nothing && !isbitstype(typ.type) &&
             _among(c.fn.f, (zero_tangent, zero_component, zero_tangent_batch)) &&
             _zero_result!(b, e, block, idx, y)
+    elseif haskey(b.unchecked, idx)
+        _forward_checked!(c, b.unchecked[idx])
     elseif c.fn.f isa Core.IntrinsicFunction
         _forward_intrinsic!(c)
     elseif c.fn.f isa Core.Builtin
         _forward_builtin!(c)
     elseif c.ct.type === Nothing && _is_nothing(c.df) && !_writes_derivative(c)
         primal!()
-    elseif haskey(b.unchecked, idx)
-        _forward_checked!(c, b.unchecked[idx])
     else
         _forward_function!(c)
     end
@@ -110,13 +110,19 @@ end
 
 # A call that may write a derivative into these constants: see `_check_constants`
 function _forward_checked!(call::_FwdCall, constants::Vector{Operand})
+    b, e = call.b, call.e
     # The tangents that the call receives are those to look at afterwards
-    c = _with_tangents(call, call.df, _materialize_tangents!(call))
-    _forward_function!(c)
-    values = Operand[_val(c.e, x) for x in constants]
-    _emit!(c,
-        Expr(:call, _check_constants, _emit_tuple!(c, values), _emit_tuple!(c, c.vals),
-            _emit_tuple!(c, c.ds)), TypeRef(Nothing))
+    df = _is_nothing(call.df) ? call.df :
+         _emit_materialized!(b, call.block, e, call.callee, call.F, call.df)
+    c = _with_tangents(call, df, _materialize_tangents!(call))
+    values = Operand[_val(e, x) for x in constants]
+    # Before the call, which may take the constants out of its arguments
+    tangents = _emit!(c,
+        Expr(:call, _constant_tangents, _emit_tuple!(c, values),
+            _emit_tuple!(c, Operand[c.f; c.vals]), _emit_tuple!(c, Operand[c.df; c.ds])),
+        TypeRef(Vector{Any}))
+    c.fn.f isa Core.Builtin ? _forward_builtin!(c) : _forward_function!(c)
+    _emit!(c, Expr(:call, _check_constants, tangents), TypeRef(Nothing))
     return nothing
 end
 

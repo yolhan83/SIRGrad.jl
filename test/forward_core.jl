@@ -936,6 +936,23 @@ const PAIRS, MIXED = [(1.0, 2.0), (3.0, 4.0)], [Mixed(1.0, 2), Mixed(3.0, 4)]
 const SETTERS = Any[set_pair!, set_mixed!]
 dynamic_pairs(a) = (SETTERS[1](Holder(PAIRS, a)); PAIRS[1][1] + a[2])
 dynamic_mixed(a) = (SETTERS[2](Holder(MIXED, a)); MIXED[1].v + a[2])
+# The call takes the constant out of what it received
+mutable struct Slot
+    x::Vector{Float64}
+    a::Vector{Float64}
+end
+@noinline replace!(h) = (h.x .= h.a[1] .* h.x; h.x = zeros(4); nothing)
+@noinline remove!(l) = (l[2] .= l[1][1] .* l[2]; pop!(l); nothing)
+const TAKERS = Any[replace!, remove!, identity, x -> 2 .* x]
+dynamic_replaced(a) = (TAKERS[1](Slot(X, a)); result(X, a))
+dynamic_removed(a) = (TAKERS[2]([a, X]); result(X, a))
+# The function called holds it, or gives it back
+dynamic_closure(a) = (x = X; f = () -> (x .= a[1] .* x; nothing); Any[f][1](); result(X, a))
+function dynamic_given(a)
+    (x = X; f = () -> (x .= a[1] .* x; nothing); TAKERS[3](f)(); result(X, a))
+end
+dynamic_result(a) = (y = TAKERS[3](X); y .= a[1] .* y; result(X, a))
+dynamic_new(a) = (y = TAKERS[4](X); y .= a[1] .* y; sum(y) + result(X, a))
 dynamic(a) = (CALLED[1](Holder(X, a)); result(X, a))
 dynamic_inside(a) = (call_it(1, Holder(X, a)); result(X, a))
 dynamic_alias(a) = (CALLED[1](Holder(vec(reshape(X, 2, 2)), a)); result(X, a))
@@ -965,7 +982,9 @@ end
         copyto!(LostWrites.Globals.X, X0)
     end
     if backend isa AutoSIRGradForward
-        for f in (LostWrites.dynamic, LostWrites.dynamic_inside, LostWrites.dynamic_alias)
+        for f in (LostWrites.dynamic, LostWrites.dynamic_inside, LostWrites.dynamic_alias,
+            LostWrites.dynamic_replaced, LostWrites.dynamic_removed,
+            LostWrites.dynamic_closure, LostWrites.dynamic_given, LostWrites.dynamic_result)
             @test_throws ArgumentError DI.gradient(f, backend, A)
             copyto!(LostWrites.X, X0)
         end
@@ -977,7 +996,8 @@ end
         q = sum(abs2, X0)
         for (f, g) in ((LostWrites.dynamic_double, [0, 0, 4q]),
             (LostWrites.dynamic_read, [sum(X0), 0, q]),
-            (LostWrites.dynamic_unread, [2A[1], 0, 0]))
+            (LostWrites.dynamic_unread, [2A[1], 0, 0]),
+            (LostWrites.dynamic_new, [2sum(X0), 0, q]))
             f === LostWrites.dynamic_double && !single && continue
             @test DI.gradient(f, backend, A) ≈ g
             copyto!(LostWrites.X, X0)

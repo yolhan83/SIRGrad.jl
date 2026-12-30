@@ -213,14 +213,20 @@ end
  a read of the array itself would miss it.
 =============================================================================#
 
-@noinline function _check_constants(constants::Tuple, xs::Tuple, dxs::Tuple)
-    memory = Base.IdSet{Any}()
+# The tangents of the constants in what the call receives, the function included
+@noinline function _constant_tangents(constants::Tuple, xs::Tuple, dxs::Tuple)::Vector{Any}
+    memory, seen, found = Base.IdSet{Any}(), Base.IdSet{Any}(), Any[]
     foreach(c -> _collect_memory!(memory, _constant_value_of(c)), constants)
-    seen = Base.IdSet{Any}()
     for (x, dx) in zip(xs, dxs)
-        dx isa TangentBatch ? foreach(d -> _check_parts(memory, seen, x, d), dx.vals) :
-        _check_parts(memory, seen, x, dx)
+        dx isa TangentBatch ?
+        foreach(d -> _collect_tangents!(found, memory, seen, x, d), dx.vals) :
+        _collect_tangents!(found, memory, seen, x, dx)
     end
+    return found
+end
+@noinline function _check_constants(tangents::Vector{Any})
+    seen = Base.IdSet{Any}()
+    all(d -> _is_zero_everywhere(seen, d), tangents) || _throw_const_write()
     return nothing
 end
 _constant_value_of(c) = c
@@ -243,25 +249,22 @@ function _each_part(f::F, @nospecialize(x)) where {F}
     return nothing
 end
 # `dx` has the form of `x`
-function _check_parts(
-        memory::Base.IdSet{Any}, seen::Base.IdSet{Any}, @nospecialize(x), @nospecialize(dx))
-    dx === nothing && return nothing
-    if _has_parts(x) && _memory_of(x) in memory
-        _is_zero_everywhere(Base.IdSet{Any}(), dx) || _throw_const_write()
-        return nothing
-    end
+function _collect_tangents!(found::Vector{Any}, memory::Base.IdSet{Any},
+        seen::Base.IdSet{Any}, @nospecialize(x), @nospecialize(dx))
     _has_parts(x) && typeof(x) === typeof(dx) && !(dx in seen) || return nothing
     ismutable(dx) && push!(seen, dx)
+    _memory_of(x) in memory && push!(found, dx)
+    # Also inside: the call may take a part out of an object
     if x isa Union{Array,Memory}
         _is_value_type(eltype(x)) && return nothing
         for i in eachindex(x)
             isassigned(x, i) && isassigned(dx, i) &&
-                _check_parts(memory, seen, x[i], dx[i])
+                _collect_tangents!(found, memory, seen, x[i], dx[i])
         end
     elseif !(x isa AbstractGPUArray)
         for i in 1:nfields(x)
             isdefined(x, i) && isdefined(dx, i) &&
-                _check_parts(memory, seen, getfield(x, i), getfield(dx, i))
+                _collect_tangents!(found, memory, seen, getfield(x, i), getfield(dx, i))
         end
     end
     return nothing
@@ -281,5 +284,7 @@ function _is_zero_everywhere(seen::Base.IdSet{Any}, @nospecialize(dx))::Bool
     return all(i -> !isdefined(dx, i) || _is_zero_everywhere(seen, getfield(dx, i)),
         1:nfields(dx))
 end
-push!(_INACTIVE_CALLS, FuncRef(_check_constants))
-EnzymeRules.inactive(::typeof(_check_constants), args...) = nothing
+for f in (_constant_tangents, _check_constants)
+    push!(_INACTIVE_CALLS, FuncRef(f))
+    @eval EnzymeRules.inactive(::typeof($f), args...) = nothing
+end
