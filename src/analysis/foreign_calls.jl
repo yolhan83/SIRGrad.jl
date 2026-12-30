@@ -10,7 +10,8 @@
 # These return an address, or an integer that changes by jumps with the values inside (`memcmp`, like any comparison):
 # there is no derivative to lose
 const _HARMLESS_FOREIGN_CALLS = (
-    :jl_value_ptr, :jl_object_id, :jl_type_hash, :memcmp, :jl_string_ptr, :jl_array_ptr)
+    :jl_value_ptr, :jl_object_id, :jl_type_hash, :jl_stored_inline, :memcmp, :jl_string_ptr,
+    :jl_array_ptr)
 
 # Functions of BLAS and LAPACK (solves with a factorization) that only write into the last array of numbers that they
 # receive, and those that write into none

@@ -164,9 +164,9 @@ function _forward_new!(
     return nothing
 end
 
-# They only read and return an integer, which has no derivative: `objectid` in `Base.mightalias`, or `memcmp`, a
-# comparison, whose result is constant between two jumps
-const _INTEGER_FOREIGN_CALLS = (:jl_object_id, :jl_type_hash, :memcmp)
+# They only read and return an integer, which has no derivative: `objectid` in `Base.mightalias`,
+# `jl_stored_inline` (`Base.allocatedinline`), or `memcmp`, a comparison whose result is constant between two jumps
+const _INTEGER_FOREIGN_CALLS = (:jl_object_id, :jl_type_hash, :jl_stored_inline, :memcmp)
 
 const _MEMORY_COPY_CALLS = (
     :memmove, :memcpy, :jl_genericmemory_copyto, :jl_genericmemory_copy_slice,

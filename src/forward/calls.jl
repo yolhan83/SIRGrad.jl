@@ -130,7 +130,7 @@ end
 
 # Functions that give access to memory which existed before the call
 const _ACCESSES = (Core.getfield, Core.tuple, Base.getindex, Core.memoryrefget,
-    Core.typeassert, Core.ifelse, Core.setfield!, Core.memoryrefset!)
+    Core.typeassert, Core.ifelse, Core.setfield!, Core.memoryrefset!, Core._svec_ref)
 
 # Whether a call without tangents may return memory that it has just allocated, which then needs a zero tangent
 Base.@constprop :none function _returns_new_memory(c::_FwdCall)::Bool
