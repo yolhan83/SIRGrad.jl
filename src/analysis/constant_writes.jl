@@ -640,6 +640,26 @@ function _summary_sites(s::_MemoryFlow, values::Vector{_Value}, x::_Site)::Set{_
     return _closure!(s, copy(base), true)
 end
 
+# Whether the elements of memory can be written through this field: not through the size of an array, that following the
+# fields of one object among several may give
+function _may_hold_memory(s::_MemoryFlow, x::_Site)::Bool
+    path = _field_bits(x.path)
+    # A deep path starts from an element of the object, whose type is not known here
+    (path == 0 || _is_deep(x)) && return true
+    T = x.kind == _SITE_ARG ? s.arg_types[Int(x.id)] :
+        x.kind == _SITE_LOCAL ? TypeRef(get(s.index.types, Int(x.id), Any)) :
+        TypeRef(Core.Typeof(_constant_global(s.objects[x.id]).value))
+    while path != 0
+        T = TypeRef(widen_type(T.type))
+        T.type isa DataType && Base.isconcretetype(T.type) || return true
+        k = Int(path & 0xffff)
+        k <= fieldcount(T.type) || return false
+        T = TypeRef(fieldtype(T.type, k))
+        path >>= 16
+    end
+    return _holds_memory(T)
+end
+
 # What a function reads and writes, `values` being those of its arguments
 function _apply_accesses!(s::_MemoryFlow, sub::_MemorySummary, values::Vector{_Value})
     deps_of = BitSet[_all_deps(s, v) for v in values]
@@ -660,7 +680,8 @@ function _apply_accesses!(s::_MemoryFlow, sub::_MemorySummary, values::Vector{_V
             end
             # `x.field = v` replaces what the field holds, and does not write there
             replaced = !a.elem && a.site.kind == _SITE_ARG && _field_bits(a.site.path) != 0
-            targets = replaced ? _replaced_fields(s, values, a.site) : sites_of(a.site)
+            targets = replaced ? _replaced_fields(s, values, a.site) :
+                      filter(x -> _may_hold_memory(s, x), sites_of(a.site))
             _write!(s, targets, deps, objects,
                 !a.proven ? Set{_Site}() : replaced ? targets : direct_sites(a.site), a.elem)
         elseif a.order == 0

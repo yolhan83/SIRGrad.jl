@@ -745,6 +745,14 @@ mutable struct Scaled
 end
 scale!(s) = (s.a .*= s.b; s.b += 1; sum(s.a) * s.b)
 reads(x) = sum(abs2, copy(x))
+# The field of an element, seen through two functions
+struct Numbered{A}
+    n::Int
+    a::A
+end
+@noinline store_first!(l) = (l[1].a[1] = l[1].a[1] * l[1].a[2]; nothing)
+@noinline pass!(l) = (store_first!(l); nothing)
+in_element!(x) = (pass!([Numbered(1, x)]); x)
 end
 @testset "Functions that modify the differentiated argument" begin
     REV = AutoSIRGrad()
@@ -752,7 +760,7 @@ end
     # Several passes, a single one, and one direction at a time
     @testset "$f, $backend" for f in (ModifiedInput.mix!, ModifiedInput.in_view!,
             ModifiedInput.in_base!, ModifiedInput.in_threads!,
-            ModifiedInput.in_varargs!),
+            ModifiedInput.in_varargs!, ModifiedInput.in_element!),
         backend in (AutoSIRGradForward(), AutoSIRGradForward(; chunksize = 20),
             AutoSIRGradForward(; chunksize = 1))
 
