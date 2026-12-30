@@ -277,6 +277,20 @@ function _rewrite_codeinfo_for_inference(@nospecialize(x))
             return Expr(
                 :call, Any[_rewrite_codeinfo_for_inference(a)
                            for a in x.args[2:end]]...)
+        elseif x.head === :call && isdefined(Core, :_task) &&
+               length(x.args) == 4 &&
+               (x.args[1] === getfield(Core, :_task) ||
+                (x.args[1] isa GlobalRef && x.args[1].mod === Core &&
+                 x.args[1].name === :_task)) &&
+               (x.args[4] isa Core.CodeInstance ||
+                (x.args[4] isa QuoteNode && x.args[4].value isa Core.CodeInstance))
+            # A `CodeInstance` attached by `SIRGradInterpreter` is foreign (never codegen'd);
+            # drop it so Julia's native compiler attaches a runnable one.
+            return Expr(
+                :call,
+                _rewrite_codeinfo_for_inference(x.args[1]),
+                _rewrite_codeinfo_for_inference(x.args[2]),
+                _rewrite_codeinfo_for_inference(x.args[3]))
         else
             return Expr(x.head, Any[_rewrite_codeinfo_for_inference(a) for a in x.args]...)
         end

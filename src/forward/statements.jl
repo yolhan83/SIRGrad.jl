@@ -8,7 +8,7 @@ end
 
 function _forward_stmt!(
         b::FwdBuilder, e::FwdEnv, idx::Int, @nospecialize(stmt::Statement), typ::TypeRef,
-        block::Block, loop::Union{Nothing,LoopTerms})
+        source::Block, block::Block, loop::Union{Nothing,LoopTerms})
     # `_forward_foreigncall!` handles the foreign calls whose arguments have tangents
     if haskey(b.lost, idx)
         call = stmt::Expr
@@ -20,7 +20,7 @@ function _forward_stmt!(
     if stmt isa ControlFlowOp
         _forward_control_flow!(b, e, idx, stmt, typ, block, loop)
     elseif stmt isa PiNode
-        _forward_pi!(b, e, idx, stmt, typ, block)
+        _forward_pi!(b, e, idx, stmt, typ, source, block)
     elseif stmt isa Expr
         _forward_expr!(b, e, idx, stmt, typ, block)
     elseif stmt isa Operand && _is_ref(stmt)
@@ -53,10 +53,32 @@ end
 
 # Reinference strips PiNodes. Preserve the scalar type selected from a
 # mixed tuple, without asserting a type on possibly undefined values.
+# `IRStructurizer` can place a `PiNode(x, T)` right before a multi-value `YieldOp(flag, pi)` where `x` still
+# has a wider type on the branch where `flag` marks the value unused. Lowering that `PiNode` to a throwing
+# `Core.typeassert` would crash on that branch.
+function _is_speculative_yield_pi(
+        source::Block, idx::Int, src_typ::TypeRef, dst_typ::TypeRef)::Bool
+    src_typ.type <: dst_typ.type && return false
+    term = terminator(source)
+    term isa YieldOp && length(term.values) >= 2 || return false
+    target = SSAValue(idx)
+    for k in eachindex(term.values)
+        _raw(Operand(term.values[k])) === target && return true
+    end
+    return false
+end
+
 function _forward_pi!(
-        b::FwdBuilder, e::FwdEnv, idx::Int, stmt::PiNode, typ::TypeRef, block::Block)
+        b::FwdBuilder, e::FwdEnv, idx::Int, stmt::PiNode, typ::TypeRef, source::Block,
+        block::Block)
     ssa, x = SSAValue(idx), Operand(stmt.val)
     isdef, val = _is_defined(e, x), _val(e, x)
+    if _is_speculative_yield_pi(source, idx, _orig_type(b, x), typ)
+        e.vals[ssa] = val
+        isdef === true || (e.defined[ssa] = isdef)
+        _set_tangent!(b, e, Operand(ssa), _tangent(e, x))
+        return nothing
+    end
     refined = isdef === true && typ.type <: Number ?
               Expr(:call, Core.typeassert, _raw(val), typ.type) :
               PiNode(_raw(val), stmt.typ)

@@ -59,6 +59,10 @@ end
 end
 
 @inline function is_inactive_type(::Type{T})::Bool where {T}
+    T === Union{} && return true
+    if T isa Union
+        return is_inactive_type(T.a) && is_inactive_type(T.b)
+    end
     if T === Int || T <: Integer || (T <: Enum && isprimitivetype(T)) ||
        T === Bool || T === Symbol || T === DataType ||
        T <: Type || T === UnionAll || T === Nothing || T === Missing || T === Module ||

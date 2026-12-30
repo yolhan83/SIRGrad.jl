@@ -52,6 +52,35 @@ function _set_results!(r::_FwdRegion, idx::Int, res::SSAValue, n::Int, outs::Sha
     return nothing
 end
 
+# A speculative `PiNode` skipped before a multi-value `YieldOp` leaves the wider source type in the yielded slot;
+# widen the `IfOp` result and shadow types so tape slots and downstream `getfield` accept it.
+function _widen_speculative_if_types(
+        ctx::DiffContext, op::IfOp, typ::TypeRef, types::TypeList)::Tuple{TypeRef,TypeList}
+    widened = false
+    out_types = copy(types)
+    for region in _child_blocks(op)
+        term = terminator(region)
+        term isa YieldOp && length(term.values) > 1 || continue
+        for inst in collect(instructions(region))
+            stmt = _statement(inst)
+            stmt isa PiNode || continue
+            dst_typ = _result_type(inst)
+            orig_typ = _orig_type(Operand(stmt.val), ctx.arg_types, ctx.ssa_types)
+            _is_speculative_yield_pi(region, inst.ssa_idx, orig_typ, dst_typ) || continue
+            target = SSAValue(inst.ssa_idx)
+            for k in eachindex(out_types)
+                k <= length(term.values) || break
+                if _raw(Operand(term.values[k])) === target
+                    out_types[k] = TypeRef(Union{orig_typ.type,out_types[k].type})
+                    widened = true
+                end
+            end
+        end
+    end
+    widened || return typ, types
+    return TypeRef(_tuple_type(out_types)), out_types
+end
+
 function _augment_control_flow!(r::_FwdRegion, idx::Int, op::IfOp, typ::TypeRef)
     (; ctx, b, am, block) = r
     cond = resolve_val(am, Operand(op.condition))
@@ -67,7 +96,7 @@ function _augment_control_flow!(r::_FwdRegion, idx::Int, op::IfOp, typ::TypeRef)
         t = terminator(region)
         t isa YieldOp && push!(yields, _operands(t.values))
     end
-    types = _result_types(typ)
+    typ, types = _widen_speculative_if_types(ctx, op, typ, _result_types(typ))
     shadows = _shadow_outs(ctx, types, yields)
     outs = RegionOuts(shadows, r.outs.cont, r.outs.brk, r.outs.n_brk)
     then_block, else_block = _new_block(block), _new_block(block)

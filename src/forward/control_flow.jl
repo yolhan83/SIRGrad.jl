@@ -13,7 +13,7 @@ function _forward_block!(b::FwdBuilder, e::FwdEnv, orig::Block, block::Block,
     for inst in instructions(orig)
         n = length(block.body)
         _forward_stmt!(
-            b, e, inst.ssa_idx, _statement(inst), _result_type(inst), block, loop)
+            b, e, inst.ssa_idx, _statement(inst), _result_type(inst), orig, block, loop)
         if _inbounds_flag(inst) != 0 && _statement(inst) isa Expr
             for k in (n + 1):length(block.body)
                 block.body.flags[k] |= _IR_FLAG_INBOUNDS
@@ -137,6 +137,20 @@ function _forward_if!(b::FwdBuilder, e::FwdEnv, idx::Int, op::IfOp, typ::TypeRef
         p = _forward_block!(b, copy(e), orig, new, loop)
         p === nothing || push!(terms, p)
     end
+    widened = false
+    for k in eachindex(types)
+        T = types[k]
+        for p in terms
+            k <= length(p.vals) && !(_raw(p.origs[k]) isa Undef) || continue
+            vt = _emitted_type(b, p.vals[k])
+            if !(vt.type <: T.type)
+                T = TypeRef(Union{T.type,vt.type})
+                widened = true
+            end
+        end
+        T.type === types[k].type || (types[k] = T)
+    end
+    widened && (typ = TypeRef(Tuple{_raw_types(types)...}))
     active = Int[k for k in eachindex(types) if _is_active_output(terms, k, types[k])]
     def_tracked = Int[k for k in eachindex(types) if _needs_def_flag(terms, k)]
     foreach(p -> _finish_term!(b, p, active, def_tracked, types), terms)
