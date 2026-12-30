@@ -96,19 +96,31 @@ end
 @inline storage_kind(
 ::Type{<:LinearAlgebra.TransposeFactorization{T,F}}) where {T,F} = storage_kind(F)
 
-@inline @generated function _fallback_array_storage_kind(::Type{T}) where {T<:AbstractArray}
-    _is_value_array(T) && !_wraps_memory(T) && return :(ValueArray())
-    T <: AnyGPUArray && return :(DeviceArray())
+# Pure recursive helper called from `@generated _fallback_array_storage_kind` so nested
+# custom wrappers never recurse through `storage_kind` across generator world-age boundaries.
+function _is_device_array_fallback(@nospecialize(T))::Bool
+    T isa Type || return false
+    T === Union{} && return false
+    if T isa Union
+        return _is_device_array_fallback(T.a) || _is_device_array_fallback(T.b)
+    end
     U = Base.unwrap_unionall(T)
-    if U isa DataType
+    U isa DataType || return false
+    U <: AbstractGPUArray && return true
+    U <: Array && return false
+    U <: AnyGPUArray && return true
+    if U <: AbstractArray
         E = _eltype(U)
-        ps = U.parameters
-        for i in 2:length(ps)
-            p = ps[i]
-            p isa Type && p !== E && p <: AbstractArray &&
-                storage_kind(p) isa DeviceArray && return :(DeviceArray())
+        for p in U.parameters
+            p isa Type && p !== E && _is_device_array_fallback(p) && return true
         end
     end
+    return false
+end
+
+@inline @generated function _fallback_array_storage_kind(::Type{T}) where {T<:AbstractArray}
+    _is_value_array(T) && !_wraps_memory(T) && return :(ValueArray())
+    _is_device_array_fallback(T) && return :(DeviceArray())
     return :(HostArray())
 end
 @inline storage_kind(::Type{T}) where {T<:AbstractArray} = _fallback_array_storage_kind(T)
@@ -154,9 +166,7 @@ function is_device_array_type(T::TypeRef)::Bool
     U.type <: AnyGPUArray && return true
     if U.type <: AbstractArray
         E = TypeRef(_eltype(U.type))
-        params = _type_params(U)
-        for i in 2:length(params)
-            p = params[i]
+        for p in _type_params(U)
             p.type === E.type && continue
             is_device_array_type(p) && return true
         end
@@ -213,9 +223,10 @@ function _is_kernel_array_type(T::TypeRef)::Bool
     U.type <: Union{KernelArray,KernelSlice} && return true
     U.type <: Array && return false
     if U.type <: AbstractArray
-        params = _type_params(U)
-        for i in 2:length(params)
-            _is_kernel_array_type(params[i]) && return true
+        E = TypeRef(_eltype(U.type))
+        for p in _type_params(U)
+            p.type === E.type && continue
+            _is_kernel_array_type(p) && return true
         end
     end
     return false

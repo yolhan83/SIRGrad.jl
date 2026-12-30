@@ -22,6 +22,15 @@ end
 Base.getindex(a::_OffsetVec, i::Int) = a.parent[i - a.offset]
 Base.setindex!(a::_OffsetVec, v, i::Int) = (a.parent[i - a.offset] = v; a)
 
+# Custom wrapper whose first type parameter is the parent array, not eltype
+struct _ParentFirstVec{A<:AbstractVector{Float32}} <: AbstractVector{Float32}
+    parent::A
+end
+Base.size(a::_ParentFirstVec) = size(a.parent)
+Base.getindex(a::_ParentFirstVec, i::Int) = a.parent[i]
+Base.setindex!(a::_ParentFirstVec, v, i::Int) = (a.parent[i] = v; a)
+Base.Array(a::_ParentFirstVec) = Array(a.parent)
+
 const _REV = AutoSIRGrad(; chainrules_fallback = false, enzyme_rules = false)
 const _FWD = AutoSIRGradForward(; chainrules_fallback = false, enzyme_rules = false)
 
@@ -61,6 +70,10 @@ const _FWD = AutoSIRGradForward(; chainrules_fallback = false, enzyme_rules = fa
     @test SIRGrad.storage_kind(Bidiagonal(v_cpu, v_cpu[1:3], :U)) === SIRGrad.HostArray()
     @test SIRGrad.storage_kind(sparse(A_cpu)) === SIRGrad.HostArray()
     @test SIRGrad.storage_kind(_OffsetVec(v_cpu, 1)) === SIRGrad.HostArray()
+    @test SIRGrad.storage_kind(_OffsetVec(_OffsetVec(v_cpu, 1), 2)) === SIRGrad.HostArray()
+    @test SIRGrad.storage_kind(_ParentFirstVec(v_cpu)) === SIRGrad.HostArray()
+    @test SIRGrad.storage_kind(_ParentFirstVec(_ParentFirstVec(v_cpu))) ===
+          SIRGrad.HostArray()
 
     # DeviceArray: AbstractGPUArray and ALL wrappers
     gpu_wrappers = (
@@ -82,7 +95,11 @@ const _FWD = AutoSIRGradForward(; chainrules_fallback = false, enzyme_rules = fa
         SymTridiagonal(v_gpu, JLArray(v_cpu[1:3])),
         Tridiagonal(JLArray(v_cpu[1:3]), v_gpu, JLArray(v_cpu[1:3])),
         Bidiagonal(v_gpu, JLArray(v_cpu[1:3]), :U),
-        _OffsetVec(v_gpu, 1)
+        _OffsetVec(v_gpu, 1),
+        _OffsetVec(_OffsetVec(v_gpu, 1), 2),
+        _OffsetVec(view(_OffsetVec(v_gpu, 0), 1:2), 1),
+        _ParentFirstVec(v_gpu),
+        _ParentFirstVec(_ParentFirstVec(v_gpu))
     )
     for w in gpu_wrappers
         T = SIRGrad.TypeRef(typeof(w))
@@ -154,11 +171,14 @@ end
         @test iszero(Matrix(z))
     end
 
-    # accumulate_tangent! between host SubArray and device SubArray (zero scalar indexing)
+    # accumulate_tangent! between host SubArray and device SubArray / custom GPU wrapper (zero scalar indexing)
     dst_cpu = zeros(Float32, 6)
     src_gpu = JLArray(Float32[10, 20, 30, 40, 50, 60])
     SIRGrad.accumulate_tangent!(view(dst_cpu, 2:5), view(src_gpu, 2:5))
     @test dst_cpu == Float32[0, 20, 30, 40, 50, 0]
+    dst_cpu2 = zeros(Float32, 6)
+    SIRGrad.accumulate_tangent!(dst_cpu2, _ParentFirstVec(src_gpu))
+    @test dst_cpu2 == Float32[10, 20, 30, 40, 50, 60]
 end
 
 @testset "GPU wrapper and StridedArray boundary regressions (allowscalar=false)" begin
