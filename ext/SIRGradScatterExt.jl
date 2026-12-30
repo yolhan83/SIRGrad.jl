@@ -10,12 +10,12 @@ import SIRGrad
 import KernelAbstractions as KA
 import Adapt, Atomix
 using KernelAbstractions: @kernel, @index, @Const
-using GPUArraysCore: AbstractGPUArray
+using GPUArraysCore: AbstractGPUArray, AnyGPUArray
 
 const _Real = Union{Float32,Float64}
 
 # The numbers that every back end adds atomically. A complex number is added as two real numbers.
-function SIRGrad.has_scatter(::AbstractGPUArray{<:_Real}, dy)
+function SIRGrad.has_scatter(::AnyGPUArray{<:_Real}, dy)
     SIRGrad.is_gpu_array(dy) &&
         eltype(dy) <: Real
 end
@@ -43,7 +43,7 @@ Adapt.@adapt_structure _Parts
     _add!(dx.parts, imag(v), (2, I...))
     return nothing
 end
-_parts(dx::AbstractGPUArray{<:Real}) = dx
+_parts(dx::AnyGPUArray{<:Real}) = dx
 _parts(dx::AbstractGPUArray{Complex{T}}) where {T} = _Parts(reinterpret(reshape, T, dx))
 
 _positions(i::Integer, axis) = i:i
@@ -51,7 +51,7 @@ _positions(::Colon, axis) = axis
 _positions(i::AbstractArray, axis) = vec(i)
 _positions(i::AbstractRange, axis) = i
 
-function SIRGrad.scatter!(dx::AbstractGPUArray, dy, idx::Tuple)
+function SIRGrad.scatter!(dx::AnyGPUArray, dy, idx::Tuple)
     # `x[idx]` with one index reads a matrix as a vector
     to = length(idx) == 1 ? vec(dx) : dx
     inds = map(_positions, idx, axes(to))

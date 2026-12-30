@@ -183,31 +183,24 @@ end
 for T in (Nothing, AbstractZero, Thunk, InplaceableThunk)
     @eval @inline accumulate_tangent!(::Nothing, ::$T) = nothing
 end
-@inline function accumulate_tangent!(
-        dst::AbstractGPUArray{T}, src::AbstractArray{T}) where {T<:Tuple}
-    dst .= accumulate_tangent.(dst, src)
-    return dst
-end
-@inline function accumulate_tangent!(dst::AbstractGPUArray, src::AbstractArray)
-    dst .+= src
-    return dst
-end
-@inline function accumulate_tangent!(dst::AbstractGPUArray, src::Number)
-    dst .+= src
-    return dst
-end
-@inline function accumulate_tangent!(dst::Array{T}, src::Array{T}) where {T<:Number}
-    @inbounds @simd for i in eachindex(dst, src)
-        dst[i] += src[i]
+@inline function _accumulate_array_tangent!(
+        ::DeviceArray, ::StorageKind, dst::AbstractArray{T}, src::AbstractArray) where {T}
+    if T <: Tuple
+        dst .= accumulate_tangent.(dst, src)
+    else
+        dst .+= src
     end
     return dst
 end
 # Host destination with device cotangent (e.g. reverse of `copyto!(gpu, cpu)`): copy to host
-# instead of broadcasting `Array .+= AbstractGPUArray`, which triggers disallowed scalar indexing.
-@inline function accumulate_tangent!(dst::Array, src::AbstractGPUArray)
+# instead of broadcasting `Host .+= Device`, which triggers disallowed scalar indexing.
+@inline function _accumulate_array_tangent!(
+        ::Union{HostStrided,HostArray}, ::DeviceArray,
+        dst::AbstractArray, src::AbstractArray)
     return accumulate_tangent!(dst, Array(src))
 end
-@inline function accumulate_tangent!(dst::AbstractArray{T}, src::AbstractArray) where {T}
+@inline function _accumulate_array_tangent!(
+        ::StorageKind, ::StorageKind, dst::AbstractArray{T}, src::AbstractArray) where {T}
     if T <: AbstractArray && !isbitstype(T)
         # The elements belong to other values: they must not be replaced
         for i in eachindex(dst, src)
@@ -222,6 +215,15 @@ end
         end
     end
     return dst
+end
+@inline function accumulate_tangent!(dst::Array{T}, src::Array{T}) where {T<:Number}
+    @inbounds @simd for i in eachindex(dst, src)
+        dst[i] += src[i]
+    end
+    return dst
+end
+@inline function accumulate_tangent!(dst::AbstractArray, src::AbstractArray)
+    return _accumulate_array_tangent!(storage_kind(dst), storage_kind(src), dst, src)
 end
 @inline function accumulate_tangent!(dst::AbstractArray, src::Number)
     dst .+= src
@@ -257,6 +259,9 @@ const _SparseWrapper = Union{
 const _SparseArray = Union{_SparseMatrix,_SparseVector,_SparseWrapper}
 const PartialMatrix = Union{
     StructuredMatrix,SymTridiagonal,Tridiagonal,Bidiagonal,_SparseArray}
+@inline structure_kind(x) = structure_kind(typeof(x))
+@inline structure_kind(::Type{<:PartialMatrix}) = PartialStructure()
+@inline structure_kind(::Type) = FullStructure()
 accumulate_tangent!(dst::_SparseArray, src::AbstractArray) = _add_stored!(dst, src)
 
 """

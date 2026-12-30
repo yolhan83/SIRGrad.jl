@@ -29,8 +29,8 @@ const GROUPS = [
         "find_rules.jl", "recomputed_values.jl", "number_types.jl"],
     ["silent_loss_stateful.jl", "silent_loss_closures.jl",
         "silent_loss_sparse_and_packages.jl", "silent_loss_gpu_and_symmetric.jl",
-        "ohmythreads_maps_reductions.jl", "ohmythreads_captures_loops.jl",
-        "ohmythreads_schedulers.jl"]]
+        "array_traits.jl", "ohmythreads_maps_reductions.jl",
+        "ohmythreads_captures_loops.jl", "ohmythreads_schedulers.jl"]]
 
 const FILES = [t for g in GROUPS for t in g]
 

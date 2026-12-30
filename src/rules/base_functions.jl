@@ -567,7 +567,8 @@ function _base_call(f::FuncRef, types::TypeList, forward::Bool)::Symbol
                _has_type(types[2], TypeRef(_RealVecOrMat)) ?
                :solve_pivoted : :none
     end
-    is_dense = _has_type(A, TypeRef(StridedMatrix{<:LinearAlgebra.BlasReal}))
+    is_dense = is_host_strided_type(A) &&
+               _has_type(A, TypeRef(StridedMatrix{<:LinearAlgebra.BlasReal}))
     if f.f === sqrt
         return n == 1 && is_dense ? :sqrt : :none
     elseif f.f === LinearAlgebra.cholesky
@@ -578,7 +579,8 @@ function _base_call(f::FuncRef, types::TypeList, forward::Bool)::Symbol
                (n == 1 || n == 2 && types[2].type === LinearAlgebra.RowMaximum) ? :lu! :
                :none
     elseif f.f === LinearAlgebra.cholesky!
-        return (is_dense || _has_type(A, TypeRef(_RealSymmetric))) &&
+        return (is_dense ||
+                has_host_strided_parent(A) && _has_type(A, TypeRef(_RealSymmetric))) &&
                (n == 1 || n == 2 && types[2].type === LinearAlgebra.NoPivot) ? :cholesky! :
                :none
     end

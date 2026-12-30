@@ -687,20 +687,23 @@ function _rewritten(::typeof(Core._apply_iterate), c::_CallSite)
     return Expr(:call, _splat_hcat, _raw(xs))
 end
 
-# Linear systems
+# Linear systems (CPU strided/LAPACK rewrites must not capture GPU arrays, since AbstractGPUArray <: StridedArray)
 function _rewritten(::typeof(\), c::_CallSite)
     _nargs(c) == 2 || return nothing
     A, B = c.types[1], c.types[2]
-    if A.type <: _RealSolveLHS && B.type <: _RealVecOrMat
-        return _call(_solve, c)
-    elseif A.type <: _RealSolveLHS && B.type <: AbstractVecOrMat{<:Real}
-        # A range or an array of integers: the same solve, with a dense copy of the right-hand side
-        return _call(_solve_copy, c)
+    if has_host_strided_parent(A) && !has_device_type(B)
+        if A.type <: _RealSolveLHS && B.type <: _RealVecOrMat
+            return _call(_solve, c)
+        elseif A.type <: _RealSolveLHS && B.type <: AbstractVecOrMat{<:Real}
+            # A range or an array of integers: the same solve, with a dense copy of the right-hand side
+            return _call(_solve_copy, c)
+        end
     end
     return _is_dense_solve(A, B) ? _call(_solve_dense, c) : nothing
 end
 function _rewritten(::typeof(LinearAlgebra.ldiv!), c::_CallSite)
-    return _nargs(c) == 2 && c.types[1].type <: _RealSolveLHS &&
+    return _nargs(c) == 2 && has_host_strided_parent(c.types[1]) &&
+           !has_device_type(c.types[2]) && c.types[1].type <: _RealSolveLHS &&
            c.types[2].type <: _RealVecOrMat ? _call(_solve!, c) : nothing
 end
 function _rewritten(::typeof(/), c::_CallSite)
@@ -712,7 +715,9 @@ function _rewritten(::typeof(LinearAlgebra.rdiv!), c::_CallSite)
     return _is_triangular_rsolve(c) ? _call(_rsolve!, c) : nothing
 end
 function _is_triangular_rsolve(c::_CallSite)::Bool
-    return _nargs(c) == 2 && c.types[1].type <: _RealMat && c.types[2].type <: _RealTriMat
+    return _nargs(c) == 2 && is_host_strided_type(c.types[1]) &&
+           has_host_strided_parent(c.types[2]) && c.types[1].type <: _RealMat &&
+           c.types[2].type <: _RealTriMat
 end
 
 # `a + b + c`: one operation at a time
@@ -754,18 +759,21 @@ function _rewritten(::typeof(Base.getproperty), c::_CallSite)
            _call(getfield, c) : nothing
 end
 function _rewritten(::typeof(inv), c::_CallSite)
-    return _nargs(c) == 1 && c.types[1].type <: _RealMat ? _call(_dense_inv, c) : nothing
+    return _nargs(c) == 1 && is_host_strided_type(c.types[1]) &&
+           c.types[1].type <: _RealMat ? _call(_dense_inv, c) : nothing
 end
 function _rewritten(::typeof(LinearAlgebra.logdet), c::_CallSite)
-    return _nargs(c) == 1 && c.types[1].type <: Union{_RealMat,_RealSymmetricMatrix} ?
+    return _nargs(c) == 1 && has_host_strided_parent(c.types[1]) &&
+           c.types[1].type <: Union{_RealMat,_RealSymmetricMatrix} ?
            _call(_logdet, c) : nothing
 end
 function _rewritten(::typeof(LinearAlgebra.cholesky), c::_CallSite)
-    return _nargs(c) == 1 ?
+    return _nargs(c) == 1 && !has_device_type(c.types[1]) ?
            Expr(:call, c.fn.f, _raw(c.args[1]), LinearAlgebra.NoPivot()) : nothing
 end
 function _rewritten(::typeof(LinearAlgebra.lu), c::_CallSite)
-    return _nargs(c) == 1 && c.types[1].type <: StridedMatrix ?
+    return _nargs(c) == 1 && is_host_strided_type(c.types[1]) &&
+           c.types[1].type <: StridedMatrix ?
            Expr(:call, c.fn.f, _raw(c.args[1]), LinearAlgebra.RowMaximum()) : nothing
 end
 

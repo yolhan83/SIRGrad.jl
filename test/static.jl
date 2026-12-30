@@ -197,9 +197,10 @@ const ALLOWED = mergewith(union,
     # 2. Functions on types, which the code that runs also calls on types that are known
     allowed("cotangent_type" => "T names", "forward_tangent_type" => "T",
         "widen_type" => "T", "number_types" => "T found seen",
-        "_is_fwd_inactive" => "T", "_is_value_array" => "T", "_union_number" => "N T", "_has_placeholder" => "T",
+        "_is_fwd_inactive" => "T", "_is_value_array" => "T",
+        "_union_number" => "N T", "_has_placeholder" => "T",
         "_duplicated_shadow_type" => "names", "_mixed_fshadow_type" => "names", "_forward_closure_type" => "R mask",
-        "is_gpu_array_type" => "p", "_is_active_ref" => "T", "resolve_forward_rule" => "argtypes",
+        "_is_active_ref" => "T", "resolve_forward_rule" => "argtypes",
         "infer_return_type" => "tt", "has_primitive_rule" => "argtypes", "_is_scalar_unary_func" => "f",
         "_is_scalar_binary_func" => "f", "_save_rule_arrays!" => "ts"),
     # 3. Entry points: the signature and the activities of the call to differentiate

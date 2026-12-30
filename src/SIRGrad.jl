@@ -23,7 +23,7 @@ using ChainRulesCore: rrule, rrule_via_ad, NoTangent, ZeroTangent, AbstractZero,
                       HasReverseMode, HasForwardsMode
 import ChainRules
 using ADTypes
-using GPUArraysCore: AbstractGPUArray
+using GPUArraysCore: AbstractGPUArray, AnyGPUArray
 using Adapt
 using PrecompileTools: @compile_workload, @setup_workload
 using LinearAlgebra
@@ -36,6 +36,7 @@ include("core/static.jl")
 include("core/placeholder.jl")
 include("core/kernel_array.jl")
 include("core/type_activity.jl")
+include("core/array_traits.jl")
 include("core/shadows.jl")
 include("core/shadow_form.jl")
 include("core/cotangents.jl")

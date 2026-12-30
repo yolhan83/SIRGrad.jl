@@ -173,7 +173,8 @@ end
             Val(B))
     elseif dA === nothing
         if B >= 4 && dX isa TangentBatch{B,<:AbstractVector} && A isa _BlasMat &&
-           X isa AbstractVector && C isa StridedVector &&
+           is_host_strided(A) && X isa AbstractVector && C isa StridedVector &&
+           is_host_strided(C) &&
            eltype(A) === eltype(X) === eltype(C) && eltype(C) <: LinearAlgebra.BlasFloat &&
            length(X) >= 16 && length(C) >= 8
             T = eltype(C)
@@ -202,8 +203,9 @@ end
         _check_const_write(dxs...)
     else
         use_gemm = B >= 4 && dA === nothing && dX isa TangentBatch{B,<:AbstractVector} &&
-                   dα === nothing && A isa _BlasMat && X isa AbstractVector &&
-                   C isa StridedVector && eltype(A) === eltype(X) === eltype(C) &&
+                   dα === nothing && A isa _BlasMat && is_host_strided(A) &&
+                   X isa AbstractVector && C isa StridedVector && is_host_strided(C) &&
+                   eltype(A) === eltype(X) === eltype(C) &&
                    eltype(C) <: LinearAlgebra.BlasFloat &&
                    length(X) >= 16 && length(C) >= 8
         if use_gemm
@@ -243,7 +245,7 @@ end
         return (Y, nothing)
     end
     if dα !== nothing && Base.mightalias(X, Y)
-        if Y isa AbstractGPUArray
+        if is_device_array(Y) || is_device_array(X)
             X0 = copy(X)
             ntuple(Val(B)) do b
                 dYb = @inbounds dY.vals[b]
@@ -305,7 +307,7 @@ end
         return (Y, nothing)
     end
     if Base.mightalias(X, Y)
-        if Y isa AbstractGPUArray
+        if is_device_array(Y) || is_device_array(X)
             X0 = dα === nothing ? nothing : copy(X)
             Y0 = dβ === nothing ? nothing : copy(Y)
             ntuple(Val(B)) do b
@@ -314,7 +316,7 @@ end
                     dX0 = copy(@inbounds dX.vals[b])
                     LinearAlgebra.axpby!(α, dX0, β, dYb)
                 else
-                    iszero(β) ? fill!(dYb, zero(eltype(dYb))) : rmul!(dYb, β)
+                    iszero(β) ? fill!(dYb, zero(eltype(dYb))) : (dYb .*= β)
                 end
                 dα === nothing || LinearAlgebra.axpy!(@inbounds(dα.vals[b]), X0, dYb)
                 dβ === nothing || LinearAlgebra.axpy!(@inbounds(dβ.vals[b]), Y0, dYb)

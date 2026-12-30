@@ -559,7 +559,7 @@ end
 @inline function prim_axpy!_rev!(dy, dx, y, α, x, saved_y, ::Val{R}) where {R}
     dα = α === nothing ? nothing : zero(α)
     aliased_primal = _root_parent(x) === _root_parent(y)
-    if aliased_primal && !(x isa AbstractGPUArray || y isa AbstractGPUArray)
+    if aliased_primal && !is_device_array(x) && !is_device_array(y)
         # Sequential reverse loop matches BLAS/Julia forward loop for any overlap direction
         want_α = !is_inactive_type(typeof(α))
         @inbounds for i in reverse(eachindex(x, y))
@@ -598,7 +598,7 @@ end
     dα = zero(α)
     dβ = zero(β)
     aliased_primal = _root_parent(x) === _root_parent(y)
-    if aliased_primal && !(x isa AbstractGPUArray || y isa AbstractGPUArray)
+    if aliased_primal && !is_device_array(x) && !is_device_array(y)
         want_α = !is_inactive_type(typeof(α))
         want_β = !is_inactive_type(typeof(β)) && saved_y !== nothing
         zβ = iszero(β)
@@ -629,11 +629,7 @@ end
         aliased = dx !== nothing && _root_parent(dx) === _root_parent(dy)
         dy_prop = aliased ? copy(_natural(dy)) : dy
         if aliased
-            if iszero(β)
-                fill!(dy, zero(eltype(dy)))
-            else
-                LinearAlgebra.rmul!(dy, conj(β))
-            end
+            _scale_shadow!(dy, β)
         end
         if !is_inactive_type(typeof(α))
             dα = convert(typeof(α), LinearAlgebra.dot(x, dy_prop))
@@ -645,11 +641,7 @@ end
             _add_scaled!(dx, conj(α), dy_prop)
         end
         if !aliased
-            if iszero(β)
-                fill!(dy, zero(eltype(dy)))
-            else
-                LinearAlgebra.rmul!(dy, conj(β))
-            end
+            _scale_shadow!(dy, β)
         end
     end
     return (dα, dβ)
@@ -665,11 +657,7 @@ end
         if !is_inactive_type(typeof(α)) && saved_B !== nothing
             dα = convert(typeof(α), LinearAlgebra.dot(saved_B, dB))
         end
-        if iszero(α)
-            fill!(dB, zero(eltype(dB)))
-        else
-            LinearAlgebra.rmul!(dB, conj(α))
-        end
+        _scale_shadow!(dB, α)
     end
     return dα
 end

@@ -1,40 +1,6 @@
 #=============================================================================
- GPU LinearAlgebra Rules (100% GPU-Native, Zero Scalar Indexing)
+ Array-level LinearAlgebra Rules (CPU & GPU, Zero Scalar Indexing on Device)
 =============================================================================#
-
-"""
-    gpu_matmul_rev!(dA, dB, A, B, dC)
-
-Reverse pass for `C = A * B` covering matrix-matrix, matrix-vector,
-adjoint-vector * vector, vector * adjoint-vector, and scalar-array products.
-Array-array products delegate to `prim_matmul_rev!`.
-"""
-@inline function gpu_matmul_rev!(dA, dB, A::AbstractArray, B::AbstractArray, dC)
-    prim_matmul_rev!(dA, dB, A, B, dC)
-    return (dA, dB)
-end
-
-function gpu_matmul_rev!(dA, dB, A::AbstractArray, b::Number, dC::AbstractArray)
-    if dA !== nothing
-        dA .+= conj(b) .* dC
-    end
-    db_grad = (dB === nothing) ? nothing : LinearAlgebra.dot(A, dC)
-    if dB isa Base.RefValue
-        dB[] += db_grad
-    end
-    return (dA, dB isa Number ? dB + db_grad : (dB isa Base.RefValue ? dB : db_grad))
-end
-
-function gpu_matmul_rev!(dA, dB, a::Number, B::AbstractArray, dC::AbstractArray)
-    da_grad = (dA === nothing) ? nothing : LinearAlgebra.dot(B, dC)
-    if dA isa Base.RefValue
-        dA[] += da_grad
-    end
-    if dB !== nothing
-        dB .+= conj(a) .* dC
-    end
-    return (dA isa Number ? dA + da_grad : (dA isa Base.RefValue ? dA : da_grad), dB)
-end
 
 @inline function gpu_mul_fwd!(C, A, B, ::Val{NeedSave}) where {NeedSave}
     saved = NeedSave ? copy(C) : nothing
@@ -42,20 +8,10 @@ end
     return (C, saved)
 end
 
-@inline function gpu_mul_rev!(dC, dA, dB, C, saved_C, A, B, v::Val)
-    prim_mul!_rev!(dC, dA, dB, C, A, B, saved_C, v)
-    return (dA, dB)
-end
-
 @inline function gpu_mul5_fwd!(C, A, B, α, β, ::Val{NeedSave}) where {NeedSave}
     saved = NeedSave ? copy(C) : nothing
     LinearAlgebra.mul!(C, A, B, α, β)
     return (C, saved)
-end
-
-@inline function gpu_dot_rev!(dx, dy, x, y, dz)
-    prim_dot_rev!(dx, dy, x, y, dz)
-    return (dx, dy)
 end
 
 function gpu_norm_rev!(dx, x, y, dy; p::Real = 2)
@@ -89,21 +45,21 @@ function gpu_norm_rev!(dx, x, y, dy; p::Real = 2)
     end
 end
 
-function gpu_tr_rev!(dA::AbstractMatrix{T}, A, dy) where {T}
-    dA === nothing && return nothing
-    if !(dA isa AbstractGPUArray)
-        n = min(size(dA, 1), size(dA, 2))
-        @inbounds for i in 1:n
-            dA[i, i] += dy
-        end
-        return dA
-    end
+@inline function _tr_rev!(::DeviceArray, dA::AbstractMatrix{T}, dy) where {T}
     m, n = size(dA)
     rows = copyto!(similar(dA, Int, m), collect(1:m))
     cols = copyto!(similar(dA, Int, n), collect(1:n))
     dA .+= ifelse.(rows .== permutedims(cols), dy, zero(T))
     return dA
 end
+@inline function _tr_rev!(::StorageKind, dA::AbstractMatrix, dy)
+    ax1, ax2 = axes(dA)
+    for (i, j) in zip(ax1, ax2)
+        @inbounds dA[i, j] += dy
+    end
+    return dA
+end
+@inline gpu_tr_rev!(dA::AbstractMatrix, A, dy) = _tr_rev!(storage_kind(dA), dA, dy)
 @inline gpu_tr_rev!(::Nothing, A, dy) = nothing
 
 function _gpu_identity_like(A::AbstractMatrix{T}) where {T}
@@ -113,7 +69,8 @@ function _gpu_identity_like(A::AbstractMatrix{T}) where {T}
     return ifelse.(rows .== permutedims(cols), one(T), zero(T))
 end
 
-@inline _gpu_inv(A::AbstractMatrix) = is_gpu_array(A) ? (A \ _gpu_identity_like(A)) : inv(A)
+@inline _gpu_inv(A::AbstractMatrix) = is_device_array(A) ? (A \ _gpu_identity_like(A)) :
+                                      inv(A)
 
 # With `X = A⁺ B`, the cotangent of `B` is `Y = A⁺ᴴ dX` and that of `A` is `-Y Xᴴ`. When `A` is not square, `A` also
 # acts through the residual `B - A X` (more rows than columns) or through the part of `dX` outside of the image of
@@ -160,11 +117,6 @@ function _check_full_rank(W, Z, C)
     scale = LinearAlgebra.norm(W) * LinearAlgebra.norm(Z) + LinearAlgebra.norm(C)
     r <= sqrt(eps(typeof(r))) * scale || _throw_rank_deficient()
     return nothing
-end
-
-@inline function gpu_det_rev!(dA, A, y, dy)
-    prim_det_rev!(dA, A, y, dy)
-    return dA
 end
 
 function gpu_logdet_rev!(dA, A, dy)

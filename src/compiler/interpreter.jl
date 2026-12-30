@@ -246,30 +246,7 @@ function _unwrap_type(T::TypeRef)
     return T
 end
 
-function _type_contains_gpu(T::TypeRef)::Bool
-    T = _unwrap_type(T)
-    T.type isa DataType || return false
-    if T.type <: AbstractGPUArray
-        return true
-    end
-    if T.type <: SubArray || T.type <: Base.ReshapedArray || T.type <: Transpose ||
-       T.type <: Adjoint
-        for p in _type_params(T)
-            _type_contains_gpu(p) && return true
-        end
-    end
-    if T.type <: Union{Base.Broadcast.Broadcasted,Base.RefValue}
-        for p in _type_params(T)
-            _type_contains_gpu(p) && return true
-        end
-    end
-    if T.type <: Tuple
-        for p in _type_params(T)
-            _type_contains_gpu(p) && return true
-        end
-    end
-    return false
-end
+@inline _type_contains_gpu(T::TypeRef)::Bool = has_device_type(T)
 
 # Reverse mode differentiates the methods of immutable arrays: no rule writes the shadow that they do not have
 function _has_value_array(T::TypeRef)::Bool
