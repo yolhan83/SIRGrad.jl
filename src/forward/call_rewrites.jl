@@ -107,6 +107,13 @@ end
 function _forward_rewritten(::typeof(Base.Broadcast.materialize), c::_CallSite)
     _nargs(c) == 1 || return nothing
     B = c.types[1]
+    # Inside a device kernel (`overlay !== nothing`), lower tuple and 0-D broadcasts to
+    # scalar loops so batched/single forward rules never allocate `Ref` or call `_forward_plan`.
+    if c.config.overlay !== nothing &&
+       (B.type <: Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tuple}} ||
+        B.type <: Base.Broadcast.Broadcasted{<:Base.Broadcast.AbstractArrayStyle{0}})
+        return _call(_broadcast_loop, c)
+    end
     _is_array_broadcast(B) && _has_struct_elements(B, c.numbers) &&
         return _call(_broadcast_loop, c)
     R = _result_type(c)

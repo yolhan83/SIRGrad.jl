@@ -371,13 +371,77 @@ Base.nameof(k::ForwardKernel) = Symbol(_label(k.f), " (derivative)")
 @inline _without_first(::Val{N}, xs::Tuple) where {N} = ntuple(
     k -> xs[k + N], Val(fieldcount(typeof(xs)) - N))
 
-# Atomic operations work on numbers of the processor: an element made of several is added part by part
+# Atomic operations work on numbers of the processor: an element made of several is added part by part.
+# Flatten struct fields at compile time without splatting so GPUCompiler never sees `_apply_iterate`.
+function _collect_part_exprs!(out::Vector{Any}, expr, @nospecialize(T))
+    if T <: Base.IEEEFloat
+        push!(out, expr)
+    elseif T <: Complex
+        push!(out, :(real($expr)))
+        push!(out, :(imag($expr)))
+    elseif T === Nothing || T <: Integer
+        return out
+    elseif isstructtype(T)
+        for i in 1:fieldcount(T)
+            _collect_part_exprs!(out, :(getfield($expr, $i)), fieldtype(T, i))
+        end
+    end
+    return out
+end
 @inline _parts(x::Base.IEEEFloat) = (x,)
 @inline _parts(x::Complex) = (real(x), imag(x))
 @inline _parts(::Union{Nothing,Integer}) = ()
 @inline @generated function _parts(x::T) where {T}
-    isstructtype(T) || return ()
-    return Expr(:tuple, (:(_parts(getfield(x, $i))...) for i in 1:fieldcount(T))...)
+    isstructtype(T) || return :(())
+    exprs = Any[]
+    _collect_part_exprs!(exprs, :x, T)
+    return Expr(:tuple, exprs...)
+end
+# Emit `device_atomic_add!` calls at exact field offsets of `T`, skipping `Nothing` cotangent leaves
+# so partial struct cotangents (e.g. a `NamedTuple` with inactive fields) still land at the right offset.
+function _emit_struct_adds!(stmts::Vector{Any}, data_sym::Symbol, expr,
+        @nospecialize(T), @nospecialize(X), base_sym::Symbol, offset::Ref{Int})
+    if T <: Base.IEEEFloat
+        offset[] += 1
+        X === Nothing ||
+            push!(stmts,
+                :(device_atomic_add!(
+                    $data_sym, convert($T, $expr), $base_sym + $(offset[]))))
+    elseif T <: Complex
+        F = real(T)
+        o1 = (offset[] += 1)
+        o2 = (offset[] += 1)
+        if X !== Nothing
+            push!(stmts,
+                :(device_atomic_add!($data_sym, convert($F, real($expr)), $base_sym + $o1)))
+            push!(stmts,
+                :(device_atomic_add!($data_sym, convert($F, imag($expr)), $base_sym + $o2)))
+        end
+    elseif isstructtype(T)
+        for j in 1:fieldcount(T)
+            FT = fieldtype(T, j)
+            if X === Nothing
+                _emit_struct_adds!(stmts, data_sym, nothing, FT, Nothing, base_sym, offset)
+            else
+                FX = fieldtype(X, j)
+                _emit_struct_adds!(
+                    stmts, data_sym, :(getfield($expr, $j)), FT, FX, base_sym, offset)
+            end
+        end
+    end
+    return stmts
+end
+@inline @generated function _atomic_add_struct!(
+        raw_data, x::X, ::Type{T}, i::Int) where {X,T}
+    F = _part_type(T)
+    F === nothing && return :nothing
+    stride = sizeof(T) ÷ sizeof(F)
+    stmts = Any[
+        :(data = reinterpret($F, raw_data)),
+        :(base = (i - 1) * $stride)
+    ]
+    _emit_struct_adds!(stmts, :data, :x, T, X, :base, Ref(0))
+    return Expr(:block, stmts..., :nothing)
 end
 """
     atomic_add!(a::KernelArray, x, i::Int)
@@ -387,16 +451,22 @@ end
 @inline function atomic_add!(a::KernelArray{T}, x, i::Int) where {T}
     T <: Base.IEEEFloat && x isa Number && !(x isa Complex) &&
         return device_atomic_add!(a.data, convert(T, x), i)
-    parts = _parts(x)
-    data = T <: Base.IEEEFloat ? a.data : reinterpret(typeof(parts[1]), a.data)
-    return _add_parts!(data, parts, (i - 1) * length(parts))
+    if T <: Base.IEEEFloat
+        parts = _parts(x)
+        return _add_parts!(a.data, parts, (i - 1) * length(parts))
+    end
+    return _atomic_add_struct!(a.data, x, T, i)
 end
 @inline atomic_add!(a::_SliceArray, x, i::Int) = atomic_add!(
     KernelArray(a.data.data), x, a.data.offset + i)
-@inline _add_parts!(data, ::Tuple{}, start::Int) = nothing
-@inline function _add_parts!(data, parts::Tuple, start::Int)
-    device_atomic_add!(data, convert(eltype(data), parts[1]), start + 1)
-    return _add_parts!(data, Base.tail(parts), start + 1)
+# Unroll part-by-part atomic adds with `@generated` so large isbits structs never hit
+# Julia's recursive inlining limit inside GPUCompiler.
+@inline @generated function _add_parts!(data, parts::Tuple, start::Int)
+    N = fieldcount(parts)
+    N == 0 && return :nothing
+    stmts = [:(device_atomic_add!(data, convert(eltype(data), parts[$i]), start + $i))
+             for i in 1:N]
+    return Expr(:block, stmts..., :nothing)
 end
 "The atomic sum of a back end, for one number. Its method is in the extension for KernelInterface."
 function device_atomic_add! end

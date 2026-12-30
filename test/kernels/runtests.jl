@@ -841,6 +841,68 @@ end
     @test all(m -> Base.invokelatest(DI.gradient, f, m, X) ≈ 3X .^ 2, (FWD, REV))
 end
 
+@kernel function tuple_bcast!(y, @Const(x))
+    i = @index(Global)
+    @inbounds begin
+        a = (x[i], 2.0 * x[i] + 1.0)
+        b = (x[i] - 0.5, 0.25 * x[i])
+        p = a .* b
+        q = (a .+ b) .* 0.5
+        s = sin.(x[i])
+        y[i] = p[1] + p[2] + q[1] + q[2] + s
+    end
+end
+
+@testset "Tuple and 0-D broadcasts inside kernels" begin
+    f(x) = (y = zeros_like(x); run!(tuple_bcast!, y, x); sum(y))
+    expected = [2 * t - 0.5 + t + 0.25 + 1.0 + 1.125 + cos(t) for t in X]
+    @test all(m -> DI.gradient(f, m, X) ≈ expected, (FWD, REV))
+end
+
+struct NestedKernelItem
+    pair::Tuple{Float64,Float64}
+    quad::Tuple{Float64,Float64,Float64,Float64}
+    unused::Tuple{Float64,Float64}
+end
+
+@kernel function nested_struct_kernel!(y, @Const(items))
+    i = @index(Global)
+    @inbounds begin
+        it = items[i]
+        # `it.unused` is only read in a branch condition so its cotangent is inactive (`Nothing`).
+        scale = it.unused[1] < it.unused[2] ? 1.0 : 2.0
+        y[i] = scale * (it.pair[1] * it.quad[1] + it.pair[2] * it.quad[2] +
+                it.quad[3]^2 + 3.0 * it.quad[4])
+    end
+end
+
+@testset "Large nested isbits structs with inactive fields" begin
+    items = [NestedKernelItem(
+                 (0.2 * i, 0.3 * i + 0.1),
+                 (0.5 * i, 0.4 * i, 0.1 * i + 0.2, 0.7 * i),
+                 (0.0, 1.0))
+             for i in 1:6]
+    f(ps) = (y = zeros(Float64, length(ps)); run!(nested_struct_kernel!, y, ps); sum(y))
+    g_rev = DI.gradient(f, REV, items)
+    for (i, (it, g)) in enumerate(zip(items, g_rev))
+        @test g.pair[1] ≈ it.quad[1]
+        @test g.pair[2] ≈ it.quad[2]
+        @test g.quad[1] ≈ it.pair[1]
+        @test g.quad[2] ≈ it.pair[2]
+        @test g.quad[3] ≈ 2.0 * it.quad[3]
+        @test g.quad[4] ≈ 3.0
+        @test g.unused == (0.0, 0.0)
+    end
+    d_items = [NestedKernelItem((1.0, 2.0), (0.5, -1.0, 0.25, 0.75), (0.0, 0.0))
+               for _ in 1:6]
+    _, dy = DI.value_and_pushforward(f, FWD, items, (d_items,))
+    expected_dir = sum(
+        g.pair[1] * d.pair[1] + g.pair[2] * d.pair[2] +
+        sum(g.quad[k] * d.quad[k] for k in 1:4)
+    for (g, d) in zip(g_rev, d_items))
+    @test dy[1] ≈ expected_dir
+end
+
 include("../jet/extensions.jl")
 @testset "Quality of the extensions" begin
     rules = [SIRGrad.forward_rule, SIRGrad.reverse_rule, SIRGrad.augmented_rule,
