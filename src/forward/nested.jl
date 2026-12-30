@@ -26,6 +26,9 @@ end
 @inline function forward_rule(::typeof(_save_memory), xs::Tuple, dxs::Tuple)
     return (_save_memory(xs...), map(_save_tangent, xs, dxs))
 end
+@inline _save_result_tangent(y, dy) = (_save_reachable(to_component(y, dy)),)
+@inline forward_rule(::typeof(_save_result), xs::Tuple{Any}, dxs::Tuple) = (
+    _save_result(xs[1]), _save_result_tangent(xs[1], dxs[1]))
 @inline function forward_rule(::typeof(_restore_memory!), xs::Tuple{Tuple}, dxs::Tuple)
     _restore_memory!(xs[1])
     dxs[1] === nothing || _restore_tangents!(dxs[1])

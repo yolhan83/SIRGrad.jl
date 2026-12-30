@@ -35,7 +35,7 @@ end
     ctx_vals = _unwrap_contexts(contexts...)
     ad = prep.adprep
     y, rgrads, shadows = SIRGrad._execute_prepared!(
-        ad.plan.fwds_mc, ad, nothing, f, x, ctx_vals...)
+        Val(true), ad.plan.fwds_mc, ad, nothing, f, x, ctx_vals...)
     dx = SIRGrad._extract_arg_grad(rgrads[2], shadows[2], x)
     return (y, dx)
 end
@@ -52,7 +52,7 @@ end
     ctx_vals = _unwrap_contexts(contexts...)
     ad = prep.adprep
     y, rgrads, shadows = SIRGrad._execute_prepared!(
-        ad.plan.fwds_mc, ad, nothing, f, x, ctx_vals...)
+        Val(true), ad.plan.fwds_mc, ad, nothing, f, x, ctx_vals...)
     SIRGrad._store_grad!(grad, rgrads[2], shadows[2])
     return (y, grad)
 end
@@ -68,7 +68,7 @@ end
     ctx_vals = _unwrap_contexts(contexts...)
     ad = prep.adprep
     _, rgrads, shadows = SIRGrad._execute_prepared!(
-        ad.plan.gradient_mc, ad, nothing, f, x, ctx_vals...)
+        Val(false), ad.plan.gradient_mc, ad, nothing, f, x, ctx_vals...)
     return SIRGrad._extract_arg_grad(rgrads[2], shadows[2], x)
 end
 
@@ -84,7 +84,7 @@ end
     ctx_vals = _unwrap_contexts(contexts...)
     ad = prep.adprep
     _, rgrads, shadows = SIRGrad._execute_prepared!(
-        ad.plan.gradient_mc, ad, nothing, f, x, ctx_vals...)
+        Val(false), ad.plan.gradient_mc, ad, nothing, f, x, ctx_vals...)
     SIRGrad._store_grad!(grad, rgrads[2], shadows[2])
     return grad
 end

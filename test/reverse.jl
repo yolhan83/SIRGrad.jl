@@ -1188,6 +1188,136 @@ end
     end
 end
 
+# The reverse pass puts overwritten arrays back to their earlier content: the returned value must not see it
+function own_loop(x)
+    y = zero(x)
+    for i in eachindex(x)
+        y[i] = x[i]
+        y[i] = y[i]^2
+    end
+    return y
+end
+own_broadcast(x) = (y = copy(x); y .= y .^ 2; y)
+function own_called!(y)
+    for i in eachindex(y)
+        y[i] = y[i]^2
+    end
+    return nothing
+end
+own_called(x) = (y = copy(x); own_called!(y); y)
+own_map(x) = (y = copy(x); map!(abs2, y, y); y)
+own_view(x) = (y = copy(x); y .= y .^ 2; view(y, 1:length(y)))
+own_tuple(x) = (y = copy(x); y .= y .^ 2; (y, sum(y)))
+own_twice(x) = (y = copy(x); y .= y .^ 2; (y, y))
+own_part(x) = (y = copy(x); y .= y .^ 2; view(y, 2:3))
+own_input_part(x) = (x .= x .^ 2; view(x, 2:3))
+own_part_of_part(x) = PermutedDimsArray(view(reshape(own_part(x), 1, 2), :, 2:2), (2, 1))
+own_both(x) = (y = copy(x); y .= y .^ 2; (y, view(y, 1:2)))
+struct OwnResult{V,T}
+    v::V
+    name::Symbol
+    part::T
+end
+mutable struct OwnState
+    v::Vector{Float64}
+    a::Float64
+end
+own_struct(x) = (y = copy(x); y .= y .^ 2; OwnResult(y, :y, (view(y, 2:3), Base)))
+own_state(x) = (s = OwnState(copy(x), 0.0); s.v .= s.v .^ 2; s.a = s.v[1]; s.a *= s.v[2]; s)
+own_nested(x) = (y = [copy(x), copy(x)]; y[1] .= y[1] .^ 2; y[2] .= y[2] .* y[1]; y)
+own_dict(x) = (y = copy(x); y .= y .^ 2; Dict(:a => y, :b => y))
+own_input(x) = (x .= x .^ 2; x)
+own_with(x, c) = (y = copy(x); y .= y .^ 2; (y, c))
+own_counted(x, n) = (n[1] += 1; y = x .* n[1]; y .= y .^ 2; y)
+own_inplace!(y, x) = (y .= x; y .= y .^ 2; nothing)
+@testset "The value of a function that overwrites its result" begin
+    R = AutoSIRGrad()
+    x, dy = [1.0, 2.0, 3.0], [1.0, -1.0, 0.5]
+    dy2 = [0.5, 2.0, 1.0]
+    y, g, g2 = x .^ 2, 2 .* x .* dy, 2 .* x .* dy2
+    for f in (own_loop, own_broadcast, own_called, own_map)
+        value, (dx,) = DI.value_and_pullback(f, R, x, (dy,))
+        @test value == y && typeof(value) == typeof(f(x)) && dx ≈ g
+        prep = DI.prepare_pullback(f, R, x, (dy,))
+        first_value, _ = DI.value_and_pullback(f, prep, R, x, (dy,))
+        buffer = zero(x)
+        value, _ = DI.value_and_pullback!(f, (buffer,), prep, R, 2x, (dy,))
+        @test value == 4y && buffer ≈ 2g
+        @test first_value == y    # not an array that the next call writes
+        value, dxs = DI.value_and_pullback(f, R, x, (dy, dy2))
+        @test value == y && dxs[1] ≈ g && dxs[2] ≈ g2
+        value, dx = SIRGrad.value_and_pullback(f, x, dy)
+        @test value == y && dx ≈ g
+        value, J = DI.value_and_jacobian(f, R, x)
+        @test value == y && J ≈ [2x[i] * (i == j) for i in 1:3, j in 1:3]
+    end
+    value, (dx,) = DI.value_and_pullback(own_view, R, x, (view(dy, 1:3),))
+    @test value == y && typeof(value) == typeof(own_view(x)) && dx ≈ g
+    value, (dx,) = DI.value_and_pullback(own_tuple, R, x, ((dy, 1.0),))
+    @test value == (y, sum(y)) && dx ≈ g .+ 2x
+    # The result itself is returned: its types, what it shares, and an argument when it is one
+    value, (dx,) = DI.value_and_pullback(own_twice, R, x, ((dy, dy),))
+    @test value == (y, y) && value[1] === value[2] && dx ≈ 2g
+    value, _ = DI.value_and_pullback(own_both, R, x, ((dy, view(dy, 1:2)),))
+    @test value == (y, y[1:2]) && parent(value[2]) === value[1]
+    # A view of a part of an array: the whole array has its final content, and its derivative too
+    memory(a) = a === parent(a) ? a : memory(parent(a))
+    part, part2 = view(dy, 2:3), view(dy2, 2:3)
+    for f in (own_part, own_input_part), seeds in ((part,), (part, part2))
+        value, dxs = DI.value_and_pullback(f, R, copy(x), seeds)
+        @test value == y[2:3] && parent(value) == y && dxs[1] ≈ [0, g[2], g[3]]
+    end
+    seeds = (own_part_of_part(ones(3)),)
+    value, _ = DI.value_and_pullback(own_part_of_part, R, x, seeds)
+    @test value == own_part_of_part(x) && memory(value) == y
+    of_part = DI.prepare_pullback(own_part, R, x, (part,))
+    whole(x) = sum(parent(DI.value_and_pullback(own_part, of_part, R, x, (part,))[1]))
+    for outer in (AutoSIRGradForward(), R)
+        @test DI.gradient(whole, outer, x) ≈ 2x
+    end
+    value, (dx,) = DI.value_and_pullback(
+        own_struct, R, x, (OwnResult(dy, :y, (view(zeros(3), 2:3), Base)),))
+    @test value.v == y && value.part[1] == y[2:3] && value.part[2] === Base
+    @test parent(value.part[1]) === value.v && dx ≈ g
+    value, _ = DI.value_and_pullback(own_state, R, x, (OwnState(dy, 1.0),))
+    @test value.v == y && value.a == y[1] * y[2]
+    value, (dx,) = DI.value_and_pullback(own_nested, R, x, ([dy, dy],))
+    @test value == [x .^ 2, x .^ 3] && dx ≈ g .+ 3 .* x .^ 2 .* dy
+    value, _ = DI.value_and_pullback(own_dict, R, x, (Dict(:a => dy, :b => zero(dy)),))
+    @test value[:a] == y && value[:a] === value[:b]
+    z = copy(x)
+    value, dxs = DI.value_and_pullback(own_input, R, z, (dy, dy2))
+    @test value === z && z == y && dxs[1] ≈ g && dxs[2] ≈ g2
+    for c in (Threads.Atomic{Int}(2), ReentrantLock(), current_task(), Dict(1 => 2))
+        value, _ = DI.value_and_pullback(own_with, R, x, ((dy, nothing),), DI.Constant(c))
+        @test value[1] == y && value[2] === c
+    end
+    # The value of the first run, when each one changes a state
+    calls = [0.0]
+    value, _ = DI.value_and_pullback(own_counted, R, x, (dy, dy2), DI.Constant(calls))
+    @test value == y && calls == [2.0]
+    # The cotangents alone do not keep the value
+    seeds, buffers = (rand(1000),), (zeros(1000),)
+    big = rand(1000)
+    prep = DI.prepare_pullback(own_broadcast, R, big, seeds)
+    alone() = DI.pullback!(own_broadcast, buffers, prep, R, big, seeds)
+    with_value() = DI.value_and_pullback!(own_broadcast, buffers, prep, R, big, seeds)
+    alone(), with_value()
+    @test (@allocated alone()) + 8000<=(@allocated with_value()) skip=Base.JLOptions().code_coverage !=
+                                                                      0
+    @test DI.pullback(own_broadcast, prep, R, big, seeds)[1] ≈ 2 .* big .* seeds[1]
+    @test all(DI.pullback(own_broadcast, R, x, (dy, dy2)) .≈ (g, g2))
+    @test SIRGrad.pullback(own_broadcast, x, dy) ≈ g
+    prep = SIRGrad.prepare_pullback_inplace(own_inplace!, zero(x), x)
+    out = zero(x)
+    value, dx = SIRGrad.value_and_pullback(prep, own_inplace!, out, x, dy)
+    @test value === out && out == y && dx ≈ g
+    # The value inside another derivative
+    inner = DI.prepare_pullback(own_broadcast, R, x, (dy,))
+    total(x) = sum(DI.value_and_pullback(own_broadcast, inner, R, x, (dy,))[1])
+    @test DI.gradient(total, AutoSIRGradForward(), x) ≈ 2x
+    @test DI.gradient(total, R, x) ≈ 2x
+end
 end # module
 
 module KnownBounds

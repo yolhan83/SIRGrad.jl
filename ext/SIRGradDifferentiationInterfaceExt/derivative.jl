@@ -133,7 +133,7 @@ end
     ctx_vals = _unwrap_contexts(contexts...)
     ad = prep.adprep
     y, rgrads, shadows = SIRGrad._execute_prepared!(
-        ad.plan.fwds_mc, ad, nothing, f, x, ctx_vals...)
+        Val(true), ad.plan.fwds_mc, ad, nothing, f, x, ctx_vals...)
     a = SIRGrad._extract_arg_grad(rgrads[2], shadows[2], x)
     return (y, _reverse_derivative_result(y, a, x, prep.adprep))
 end
