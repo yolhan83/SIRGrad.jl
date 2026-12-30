@@ -78,6 +78,9 @@ function _forward_call!(
     c = _FwdCall(b, e, idx, stmt, typ, block)
     # The statement is copied as it is, to keep the method of an `invoke`
     primal!() = (e.vals[SSAValue(idx)] = Operand(_emit!(c, _remap_expr(e, stmt), typ)))
+    # Also without any tangent: what this function gives back may then be written
+    c.fn.f isa Union{Core.Builtin,Core.IntrinsicFunction} ||
+        Base.isdispatchtuple(Tuple{c.F.type,_raw_types(c.types)...}) || (b.dynamic = true)
     if idx in b.index.dead
         primal!()
     elseif _is_region_output(c)
@@ -181,6 +184,7 @@ Base.@constprop :none function _may_return_shared(c::_FwdCall)::Bool
     tt = TypeRef(_tuple_type(types))
     Base.isdispatchtuple(tt.type) || return false
     summary = _memory_summary(tt, c.b.config, c.b.world)
+    isempty(summary.given) || (c.b.dynamic = true)
     return !isempty(summary.returned) || any(!isempty, values(summary.fields))
 end
 # Whether a derivative can leave the call through memory: that of an argument which has a tangent, or constant memory,

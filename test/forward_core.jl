@@ -952,6 +952,16 @@ function dynamic_given(a)
     (x = X; f = () -> (x .= a[1] .* x; nothing); TAKERS[3](f)(); result(X, a))
 end
 dynamic_result(a) = (y = TAKERS[3](X); y .= a[1] .* y; result(X, a))
+# The types known again after the call, here or in another function
+typed_result(a) = (y = TAKERS[3](X)::Vector{Float64}; y .= a[1] .* y; result(X, a))
+@noinline given(x) = TAKERS[3](x)::Vector{Float64}
+@noinline write!(y, a) = (y .= a[1] .* y; nothing)
+@noinline given_and_write!(x, a) = (y = TAKERS[3](x)::Vector{Float64}; y .= a[1] .* y; nothing)
+@noinline write_global!(a) = (y = TAKERS[3](X)::Vector{Float64}; y .= a[1] .* y; nothing)
+typed_functions(a) = (write!(given(X), a); result(X, a))
+typed_grouped(a) = (given_and_write!(X, a); result(X, a))
+typed_global(a) = (write_global!(a); result(X, a))
+typed_new(a) = (y = TAKERS[4](X)::Vector{Float64}; write!(y, a); sum(y) + result(X, a))
 dynamic_new(a) = (y = TAKERS[4](X); y .= a[1] .* y; sum(y) + result(X, a))
 dynamic(a) = (CALLED[1](Holder(X, a)); result(X, a))
 dynamic_inside(a) = (call_it(1, Holder(X, a)); result(X, a))
@@ -984,7 +994,9 @@ end
     if backend isa AutoSIRGradForward
         for f in (LostWrites.dynamic, LostWrites.dynamic_inside, LostWrites.dynamic_alias,
             LostWrites.dynamic_replaced, LostWrites.dynamic_removed,
-            LostWrites.dynamic_closure, LostWrites.dynamic_given, LostWrites.dynamic_result)
+            LostWrites.dynamic_closure, LostWrites.dynamic_given, LostWrites.dynamic_result,
+            LostWrites.dynamic_unread, LostWrites.typed_result, LostWrites.typed_functions,
+            LostWrites.typed_grouped, LostWrites.typed_global)
             @test_throws ArgumentError DI.gradient(f, backend, A)
             copyto!(LostWrites.X, X0)
         end
@@ -996,7 +1008,7 @@ end
         q = sum(abs2, X0)
         for (f, g) in ((LostWrites.dynamic_double, [0, 0, 4q]),
             (LostWrites.dynamic_read, [sum(X0), 0, q]),
-            (LostWrites.dynamic_unread, [2A[1], 0, 0]),
+            (LostWrites.typed_new, [2sum(X0), 0, q]),
             (LostWrites.dynamic_new, [2sum(X0), 0, q]))
             f === LostWrites.dynamic_double && !single && continue
             @test DI.gradient(f, backend, A) ≈ g

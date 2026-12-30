@@ -1550,8 +1550,8 @@ function _unchecked_writes(sci::StructuredIRCode, index::_AnalysisIndex, active:
     flow = _memory_flow(
         sci.entry, index, arg_types, config, world, true, active, false, false)
     for w in flow.dynamic
-        _loses_derivative(w, active) &&
-            _is_read_back(w, flow, arg_types, config.aliased) || continue
+        # Whether it is read afterwards is not looked at: a function that calls this one may do it
+        _loses_derivative(w, active) || continue
         x = w.site
         v = x.kind == _SITE_ARG ? Operand(Argument(Int(x.id))) :
             Operand(_construct(_SharedObject, flow.objects[x.id].value))

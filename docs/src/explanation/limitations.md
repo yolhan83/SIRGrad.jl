@@ -223,6 +223,9 @@ DI.gradient(with_ref, AutoSIRGrad(), [1.0, 2.0])
   `jacobian`, or copy the argument inside the function.
 - **The same buffer given twice**, as two constant arguments or in two fields of a captured object: an active value written
   through one and read through the other has no derivative.
+- **A global returned by a function chosen when the program runs**, as `v = table[1]()` where this function returns the global
+  array `X`: in forward mode, an active value written into `v` and read back through `X` loses its derivative. Pass the array
+  as a `DI.Cache` argument.
 - **Points without derivative** give the one of a side, or zero, as most tools do: `abs(0.0)`, `max(x, x)`.
 - **Vectors of `eigen` and `svd`** have no derivative when eigenvalues or singular values are equal. Results can be
   nonfinite or depend on the basis chosen by the factorization.
