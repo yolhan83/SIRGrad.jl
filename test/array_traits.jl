@@ -31,6 +31,13 @@ Base.getindex(a::_ParentFirstVec, i::Int) = a.parent[i]
 Base.setindex!(a::_ParentFirstVec, v, i::Int) = (a.parent[i] = v; a)
 Base.Array(a::_ParentFirstVec) = Array(a.parent)
 
+# Custom array wrapper backed by a Factorization
+struct _FactorView{F<:LinearAlgebra.Factorization{Float32}} <: AbstractMatrix{Float32}
+    factor::F
+end
+Base.size(a::_FactorView) = size(a.factor)
+Base.getindex(a::_FactorView, i::Int, j::Int) = a.factor[i, j]
+
 const _REV = AutoSIRGrad(; chainrules_fallback = false, enzyme_rules = false)
 const _FWD = AutoSIRGradForward(; chainrules_fallback = false, enzyme_rules = false)
 
@@ -74,6 +81,10 @@ const _FWD = AutoSIRGradForward(; chainrules_fallback = false, enzyme_rules = fa
     @test SIRGrad.storage_kind(_ParentFirstVec(v_cpu)) === SIRGrad.HostArray()
     @test SIRGrad.storage_kind(_ParentFirstVec(_ParentFirstVec(v_cpu))) ===
           SIRGrad.HostArray()
+    @test SIRGrad.storage_kind(_FactorView(cholesky(P_cpu))) === SIRGrad.HostArray()
+    gpu_chol = Cholesky(P_gpu, 'U', 0)
+    @test SIRGrad.storage_kind(_FactorView(gpu_chol)) === SIRGrad.DeviceArray()
+    @test SIRGrad.is_device_array_type(SIRGrad.TypeRef(typeof(_FactorView(gpu_chol))))
 
     # DeviceArray: AbstractGPUArray and ALL wrappers
     gpu_wrappers = (

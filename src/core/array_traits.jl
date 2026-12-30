@@ -114,6 +114,10 @@ function _is_device_array_fallback(@nospecialize(T))::Bool
         for p in U.parameters
             p isa Type && p !== E && _is_device_array_fallback(p) && return true
         end
+    elseif U <: LinearAlgebra.Factorization
+        for p in U.parameters
+            p isa Type && _is_device_array_fallback(p) && return true
+        end
     end
     return false
 end
