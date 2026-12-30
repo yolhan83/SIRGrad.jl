@@ -142,10 +142,11 @@ f, x, seed, contexts::Vararg{Any,N}) where {N} = (f, x, seed, contexts...)
 
 # DI owns these buffers. Keep the plan constant and leave raw ADPrep calls
 # under their existing constant-write checks.
-@inline function _execute_prepared!(
-        fw, prep::ADPrep, seed, f::F, x, contexts::Vararg{Any,N}) where {F,N}
+@inline function _execute_prepared!(keep_value::Val, fw, prep::ADPrep, seed, f::F, x,
+        contexts::Vararg{Any,N}) where {F,N}
     shadows, tape = _reverse_workspace(prep, _workspace_input(f, x, seed, contexts...))
-    return _execute_ad!(fw, prep.plan, shadows, tape, seed, f, x, contexts...)
+    return _execute_ad!(
+        keep_value, fw, prep.plan, shadows, tape, seed, f, x, contexts...)
 end
 
 """
@@ -155,34 +156,30 @@ Execute forward and reverse AD passes on `prep` with zero heap allocations.
 Returns `(y, grads, shadows)`.
 """
 @inline function execute_ad!(prep::ADPrep, dret_in, f::F, args::Vararg{Any,N}) where {F,N}
-    return _execute_ad!(prep.plan.fwds_mc, prep, dret_in, f, args...)
+    return _execute_ad!(Val(true), prep.plan.fwds_mc, prep, dret_in, f, args...)
 end
 
-@inline function _execute_ad!(
-        fw, prep::ADPrep, dret_in, f::F, args::Vararg{Any,N}) where {F,N}
-    return _execute_ad!(fw, prep.plan, prep.shadows, prep.tape, dret_in, f, args...)
+@inline function _execute_ad!(keep_value::Val, fw, prep::ADPrep, dret_in, f::F,
+        args::Vararg{Any,N}) where {F,N}
+    return _execute_ad!(
+        keep_value, fw, prep.plan, prep.shadows, prep.tape, dret_in, f, args...)
 end
+# The reverse pass puts the overwritten memory back to its earlier content, and the result may hold some of it, alone,
+# several times or inside any object. The result itself is returned, not a copy: its final content is written back.
+# With `Val(false)`, for the callers that only want the cotangents, the value is `nothing`.
 @inline function _execute_ad!(
-        fw, plan::AbstractReverseADPlan, shadows_in, tape, dret_in,
-        f::F, args::Vararg{Any,N}) where {F,N}
+        ::Val{KeepValue}, fw, plan::AbstractReverseADPlan, shadows_in, tape, dret_in,
+        f::F, args::Vararg{Any,N}) where {KeepValue,F,N}
     reset!(tape)
     shadows = _start_shadows!(plan, shadows_in, f, args...)
     y = _call_ad(fw, tape, f, args..., shadows...)
     dret = _resolve_dret(plan, y, dret_in)
-    # The reverse pass puts the overwritten arrays back to their earlier content, and `y` may hold one of them
-    result = plan.has_overwrites ? _own_result(y) : y
+    saved = KeepValue && plan.has_overwrites ? _save_memory(y) : nothing
     rev = plan.rev_mc
     grads = _call_ad(rev, tape, _fit_dret(rev, dret), f, args..., shadows...)
-    return (result, grads, shadows)
+    saved === nothing || _restore_memory!(saved)
+    return (KeepValue ? y : nothing, grads, shadows)
 end
-
-# A copy of the result of the same type, which no longer shares memory with what the reverse pass writes.
-# `copy` would turn a view or a wrapper into another type: they take the last method.
-@inline _own_result(y::Union{Number,Nothing,AbstractString,Symbol}) = y
-@inline _own_result(y::Union{Array,AbstractGPUArray}) = _is_value_type(eltype(y)) ?
-                                                        copy(y) : deepcopy(y)
-@inline _own_result(y::Union{Tuple,NamedTuple}) = map(_own_result, y)
-@inline _own_result(y::Y) where {Y} = isbitstype(Y) ? y : deepcopy(y)::Y
 
 @inline function execute_inplace_ad!(
         prep::ADPrep, dy, f!::F, y, args::Vararg{Any,N}) where {F,N}
@@ -191,7 +188,7 @@ end
     _call_ad(prep.plan.fwds_mc, prep.tape, f!, y, args..., shadows...)
     accumulate_natural!(shadows[2], dy)
     rev = prep.plan.rev_mc
-    # As in `_execute_ad!`, but the caller keeps `y`: its final content is written back
+    # As in `_execute_ad!`
     saved = prep.plan.has_overwrites ? _save_memory(y) : nothing
     grads = _call_ad(
         rev, prep.tape, _fit_dret(rev, nothing), f!, y, args..., shadows...)
@@ -275,7 +272,8 @@ end
 end
 
 @inline function _multi_full_step!(_, dy, prep::ADPrep, f::F, args::Tuple) where {F}
-    _, grads, shadows = _execute_prepared!(prep.plan.fwds_mc, prep, dy, f, args...)
+    _, grads, shadows = _execute_prepared!(
+        Val(false), prep.plan.fwds_mc, prep, dy, f, args...)
     return (grads, make_shadow_copy(shadows))
 end
 
@@ -290,8 +288,11 @@ end
     return true
 end
 
-@inline function execute_multi_pullback!(
-        prep::ADPrep, dys::NTuple{B,Any}, f::F, args::Vararg{Any,N}) where {B,F,N}
+@inline execute_multi_pullback!(
+prep::ADPrep, dys::NTuple{B,Any}, f::F, args::Vararg{Any,N}) where {B,F,N} = execute_multi_pullback!(
+    Val(true), prep, dys, f, args...)
+@inline function execute_multi_pullback!(keep_value::Val, prep::ADPrep,
+        dys::NTuple{B,Any}, f::F, args::Vararg{Any,N}) where {B,F,N}
     B == 0 && return (f(args...), ())
     if _can_reverse_again(prep.plan)
         buffers, tape = _reverse_workspace(prep, (f, dys, args...))
@@ -303,10 +304,10 @@ end
             _multi_rev_step!, dys, prep.plan.rev_mc, tape, shadows, ptrs, f, args)
         return (y, results)
     else
-        res1 = _execute_prepared!(prep.plan.fwds_mc, prep, dys[1], f, args...)
-        y = res1[1]
-        r1 = (res1[2], make_shadow_copy(res1[3]))
+        # The run that keeps the value is the last one: the value may be an argument, which the others read
         rest = _map_seeds(_multi_full_step!, Base.tail(dys), prep, f, args)
-        return (y, (r1, rest...))
+        y, grads, shadows = _execute_prepared!(
+            keep_value, prep.plan.fwds_mc, prep, dys[1], f, args...)
+        return (y, ((grads, make_shadow_copy(shadows)), rest...))
     end
 end

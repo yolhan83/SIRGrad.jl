@@ -1208,6 +1208,21 @@ own_called(x) = (y = copy(x); own_called!(y); y)
 own_map(x) = (y = copy(x); map!(abs2, y, y); y)
 own_view(x) = (y = copy(x); y .= y .^ 2; view(y, 1:length(y)))
 own_tuple(x) = (y = copy(x); y .= y .^ 2; (y, sum(y)))
+own_twice(x) = (y = copy(x); y .= y .^ 2; (y, y))
+own_both(x) = (y = copy(x); y .= y .^ 2; (y, view(y, 1:2)))
+struct OwnResult{V,T}
+    v::V
+    name::Symbol
+    part::T
+end
+mutable struct OwnState
+    v::Vector{Float64}
+    a::Float64
+end
+own_struct(x) = (y = copy(x); y .= y .^ 2; OwnResult(y, :y, (view(y, 2:3), Base)))
+own_state(x) = (s = OwnState(copy(x), 0.0); s.v .= s.v .^ 2; s.a = s.v[1]; s.a *= s.v[2]; s)
+own_nested(x) = (y = [copy(x), copy(x)]; y[1] .= y[1] .^ 2; y[2] .= y[2] .* y[1]; y)
+own_dict(x) = (y = copy(x); y .= y .^ 2; Dict(:a => y, :b => y))
 own_input(x) = (x .= x .^ 2; x)
 own_inplace!(y, x) = (y .= x; y .= y .^ 2; nothing)
 @testset "The value of a function that overwrites its result" begin
@@ -1235,9 +1250,35 @@ own_inplace!(y, x) = (y .= x; y .= y .^ 2; nothing)
     @test value == y && typeof(value) == typeof(own_view(x)) && dx ≈ g
     value, (dx,) = DI.value_and_pullback(own_tuple, R, x, ((dy, 1.0),))
     @test value == (y, sum(y)) && dx ≈ g .+ 2x
+    # The result itself is returned: its types, what it shares, and an argument when it is one
+    value, (dx,) = DI.value_and_pullback(own_twice, R, x, ((dy, dy),))
+    @test value == (y, y) && value[1] === value[2] && dx ≈ 2g
+    value, _ = DI.value_and_pullback(own_both, R, x, ((dy, view(dy, 1:2)),))
+    @test value == (y, y[1:2]) && parent(value[2]) === value[1]
+    value, (dx,) = DI.value_and_pullback(
+        own_struct, R, x, (OwnResult(dy, :y, (view(zeros(3), 2:3), Base)),))
+    @test value.v == y && value.part[1] == y[2:3] && value.part[2] === Base
+    @test parent(value.part[1]) === value.v && dx ≈ g
+    value, _ = DI.value_and_pullback(own_state, R, x, (OwnState(dy, 1.0),))
+    @test value.v == y && value.a == y[1] * y[2]
+    value, (dx,) = DI.value_and_pullback(own_nested, R, x, ([dy, dy],))
+    @test value == [x .^ 2, x .^ 3] && dx ≈ g .+ 3 .* x .^ 2 .* dy
+    value, _ = DI.value_and_pullback(own_dict, R, x, (Dict(:a => dy, :b => zero(dy)),))
+    @test value[:a] == y && value[:a] === value[:b]
     z = copy(x)
-    value, (dx,) = DI.value_and_pullback(own_input, R, z, (dy,))
-    @test value == y && dx ≈ g
+    value, dxs = DI.value_and_pullback(own_input, R, z, (dy, dy2))
+    @test value === z && z == y && dxs[1] ≈ g && dxs[2] ≈ g2
+    # The cotangents alone do not keep the value
+    seeds, buffers = (rand(1000),), (zeros(1000),)
+    big = rand(1000)
+    prep = DI.prepare_pullback(own_broadcast, R, big, seeds)
+    alone() = DI.pullback!(own_broadcast, buffers, prep, R, big, seeds)
+    with_value() = DI.value_and_pullback!(own_broadcast, buffers, prep, R, big, seeds)
+    alone(), with_value()
+    @test (@allocated alone()) + 8000 <= (@allocated with_value())
+    @test DI.pullback(own_broadcast, prep, R, big, seeds)[1] ≈ 2 .* big .* seeds[1]
+    @test all(DI.pullback(own_broadcast, R, x, (dy, dy2)) .≈ (g, g2))
+    @test SIRGrad.pullback(own_broadcast, x, dy) ≈ g
     prep = SIRGrad.prepare_pullback_inplace(own_inplace!, zero(x), x)
     out = zero(x)
     value, dx = SIRGrad.value_and_pullback(prep, own_inplace!, out, x, dy)

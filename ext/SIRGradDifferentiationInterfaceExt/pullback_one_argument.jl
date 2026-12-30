@@ -51,7 +51,7 @@ function DI.value_and_pullback(
     ctx_vals = _unwrap_contexts(contexts...)
     ad = prep.adprep
     y, rgrads, shadows = SIRGrad._execute_prepared!(
-        ad.plan.fwds_mc, ad, ty[1], f, x, ctx_vals...)
+        Val(true), ad.plan.fwds_mc, ad, ty[1], f, x, ctx_vals...)
     dx = SIRGrad._extract_arg_grad(rgrads[2], shadows[2], x)
     return (y, (dx,))
 end
@@ -101,7 +101,7 @@ function DI.value_and_pullback!(
     ctx_vals = _unwrap_contexts(contexts...)
     ad = prep.adprep
     y, rgrads, shadows = SIRGrad._execute_prepared!(
-        ad.plan.fwds_mc, ad, ty[1], f, x, ctx_vals...)
+        Val(true), ad.plan.fwds_mc, ad, ty[1], f, x, ctx_vals...)
     SIRGrad._store_grad!(tx[1], rgrads[2], shadows[2])
     return (y, tx)
 end
@@ -125,6 +125,18 @@ function DI.value_and_pullback!(
     return (y, tx)
 end
 
+# The cotangents without the value, whose content is then not kept: `(grads, shadows)` for each seed
+@inline function _run_cotangents(
+        ad::SIRGrad.ADPrep, ty::NTuple{1}, f::F, x, ctx::Tuple) where {F}
+    _, grads, shadows = SIRGrad._execute_prepared!(
+        Val(false), ad.plan.fwds_mc, ad, ty[1], f, x, ctx...)
+    return ((grads, shadows),)
+end
+@inline function _run_cotangents(
+        ad::SIRGrad.ADPrep, ty::NTuple{B,Any}, f::F, x, ctx::Tuple) where {B,F}
+    return SIRGrad.execute_multi_pullback!(Val(false), ad, ty, f, x, ctx...)[2]
+end
+
 function DI.pullback(
         f::F,
         prep::SIRGradOneArgPullbackPrep,
@@ -133,7 +145,10 @@ function DI.pullback(
         ty::NTuple,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}
-    return DI.value_and_pullback(f, prep, backend, x, ty, contexts...)[2]
+    DI.check_prep(f, prep, backend, x, ty, contexts...)
+    results = _run_cotangents(prep.adprep, ty, f, x, _unwrap_contexts(contexts...))
+    return map(
+        ((grads, shadows),) -> SIRGrad._extract_arg_grad(grads[2], shadows[2], x), results)
 end
 
 function DI.pullback!(
@@ -145,5 +160,9 @@ function DI.pullback!(
         ty::NTuple,
         contexts::Vararg{DI.Context,C}
 ) where {F,C}
-    return DI.value_and_pullback!(f, tx, prep, backend, x, ty, contexts...)[2]
+    DI.check_prep(f, prep, backend, x, ty, contexts...)
+    results = _run_cotangents(prep.adprep, ty, f, x, _unwrap_contexts(contexts...))
+    foreach(
+        (t, (grads, shadows)) -> SIRGrad._store_grad!(t, grads[2], shadows[2]), tx, results)
+    return tx
 end

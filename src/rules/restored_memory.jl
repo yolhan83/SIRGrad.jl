@@ -19,6 +19,13 @@ _save_memory(xs...) = map(_save_content, xs)
 @inline function _save_content(x::X) where {X}
     X <: StridedArray && _is_value_type(eltype(X)) && return x => copy(x)
     X <: Base.RefValue && isbitstype(eltype(X)) && return x => x[]
+    _is_value_type(X) && return nothing
+    X <: AbstractGPUArray && _is_value_type(eltype(X)) && return x => copy(x)
+    # The fields of a complete immutable object, whose types are known: `juliac --trim` cannot follow the search below
+    if isconcretetype(X) && !ismutabletype(X) &&
+       Base.datatype_min_ninitialized(X) == fieldcount(X)
+        return ntuple(i -> _save_content(getfield(x, i)), Val(fieldcount(X)))
+    end
     objects = IdDict{Any,Any}()
     _save_objects!(objects, x)
     return objects
@@ -72,6 +79,7 @@ end
 _save_length(x::Vector) = x => length(x)
 _save_length(x::_SharedObject) = _save_length(_shared_value(x))
 
+_restore_memory!(::Nothing) = nothing
 _restore_memory!(saved::Tuple) = (foreach(_restore_memory!, saved); nothing)
 function _restore_memory!((x, content)::Pair{<:AbstractArray,<:AbstractArray})
     x isa Vector && length(x) != length(content) && resize!(x, length(content))

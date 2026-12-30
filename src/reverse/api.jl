@@ -80,14 +80,24 @@ function value_and_pullback(f, x, dy, contexts...; backend::AutoSIRGrad = AutoSI
     return value_and_pullback(prep, f, x, dy, contexts...)
 end
 
-@inline pullback(prep::ADPrep, f, x, dy, contexts...) = value_and_pullback(
-    prep, f, x, dy, contexts...)[2]
+@inline function pullback(prep::ADPrep, f, x, dy, contexts...)
+    _is_inplace(prep) && return value_and_pullback(prep, f, x, dy, contexts...)[2]
+    _, grads, shadows = _execute_ad!(
+        Val(false), prep.plan.fwds_mc, prep, dy, f, x, contexts...)
+    return _extract_arg_grad(grads[2], shadows[2], x)
+end
 
-@inline pullback!(prep::ADPrep, dx, f, x, dy, contexts...) = value_and_pullback!(
-    prep, dx, f, x, dy, contexts...)[2]
+@inline function pullback!(prep::ADPrep, dx, f, x, dy, contexts...)
+    _is_inplace(prep) && return value_and_pullback!(prep, dx, f, x, dy, contexts...)[2]
+    _, grads, shadows = _execute_ad!(
+        Val(false), prep.plan.fwds_mc, prep, dy, f, x, contexts...)
+    _store_grad!(dx, grads[2], shadows[2])
+    return dx
+end
 
 function pullback(f, x, dy, contexts...; backend::AutoSIRGrad = AutoSIRGrad())
-    return value_and_pullback(f, x, dy, contexts...; backend = backend)[2]
+    prep = prepare_pullback(f, x, contexts...; backend = backend)
+    return pullback(prep, f, x, dy, contexts...)
 end
 
 function pullback!(dx, f, x, dy, contexts...; backend::AutoSIRGrad = AutoSIRGrad())
@@ -119,13 +129,13 @@ end
 
 @inline function gradient(prep::ADPrep, f::F, x, contexts::Vararg{Any,C}) where {F,C}
     _, grads, shadows = _execute_ad!(
-        prep.plan.gradient_mc, prep, nothing, f, x, contexts...)
+        Val(false), prep.plan.gradient_mc, prep, nothing, f, x, contexts...)
     return _extract_arg_grad(grads[2], shadows[2], x)
 end
 
 @inline function gradient!(prep::ADPrep, grad, f::F, x, contexts::Vararg{Any,C}) where {F,C}
     _, grads, shadows = _execute_ad!(
-        prep.plan.gradient_mc, prep, nothing, f, x, contexts...)
+        Val(false), prep.plan.gradient_mc, prep, nothing, f, x, contexts...)
     _store_grad!(grad, grads[2], shadows[2])
     return grad
 end
