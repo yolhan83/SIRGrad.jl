@@ -301,6 +301,11 @@ end
     return (_save_memory(xs...), TangentBatch(lanes))
 end
 @inline function forward_rule(
+        ::Val{B}, ::typeof(_save_result), xs::Tuple{Any}, dxs::Tuple) where {B}
+    lanes = ntuple(b -> _save_result_tangent(xs[1], _lane(dxs[1], b)), Val(B))
+    return (_save_result(xs[1]), TangentBatch(lanes))
+end
+@inline function forward_rule(
         ::Val{B}, ::typeof(_restore_memory!), xs::Tuple{Tuple}, dxs::Tuple) where {B}
     _restore_memory!(xs[1])
     d = dxs[1]

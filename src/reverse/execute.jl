@@ -182,7 +182,7 @@ end
     shadows = _start_shadows!(plan, shadows_in, f, args...)
     y = _call_ad(fw, tape, f, args..., shadows...)
     dret = _resolve_dret(plan, y, dret_in)
-    saved = KeepValue && plan.has_overwrites ? _save_memory(y) : nothing
+    saved = KeepValue && plan.has_overwrites ? _save_result(y) : nothing
     rev = plan.rev_mc
     grads = _call_ad(rev, tape, _fit_dret(rev, dret), f, args..., shadows...)
     return (KeepValue ? y : nothing, grads, shadows, saved)

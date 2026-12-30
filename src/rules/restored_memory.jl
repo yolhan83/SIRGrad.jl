@@ -21,14 +21,24 @@ _save_memory(xs...) = map(_save_content, xs)
     X <: Base.RefValue && isbitstype(eltype(X)) && return x => x[]
     _is_value_type(X) && return nothing
     X <: AbstractGPUArray && _is_value_type(eltype(X)) && return x => copy(x)
-    # The fields of a complete immutable object, whose types are known: `juliac --trim` cannot follow the search below
-    if isconcretetype(X) && !ismutabletype(X) &&
-       Base.datatype_min_ninitialized(X) == fieldcount(X)
+    _has_known_fields(X) &&
         return ntuple(i -> _save_content(getfield(x, i)), Val(fieldcount(X)))
-    end
     objects = IdDict{Any,Any}()
     _save_objects!(objects, x)
     return objects
+end
+# A complete immutable object, whose fields are saved one by one: `juliac --trim` cannot follow the search of `_save_objects!`
+@inline _has_known_fields(::Type{X}) where {X} = isconcretetype(X) && !ismutabletype(X) &&
+                                                 Base.datatype_min_ninitialized(X) ==
+                                                 fieldcount(X)
+
+# The memory that the result of a function gives access to. `_save_memory` only copies the elements that a view shows, all
+# that an operation can overwrite through it. The reverse pass restores the whole array, which `parent` reaches.
+_save_result(y) = (_save_reachable(y),)
+@inline function _save_reachable(y::Y) where {Y}
+    Y <: Union{Array,AbstractGPUArray} || _is_value_type(Y) || !_has_known_fields(Y) ||
+        return ntuple(i -> _save_reachable(getfield(y, i)), Val(fieldcount(Y)))
+    return _save_content(y)
 end
 
 # `BigFloat` and the like, strings, types... are never modified in place

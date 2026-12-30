@@ -1209,6 +1209,9 @@ own_map(x) = (y = copy(x); map!(abs2, y, y); y)
 own_view(x) = (y = copy(x); y .= y .^ 2; view(y, 1:length(y)))
 own_tuple(x) = (y = copy(x); y .= y .^ 2; (y, sum(y)))
 own_twice(x) = (y = copy(x); y .= y .^ 2; (y, y))
+own_part(x) = (y = copy(x); y .= y .^ 2; view(y, 2:3))
+own_input_part(x) = (x .= x .^ 2; view(x, 2:3))
+own_part_of_part(x) = PermutedDimsArray(view(reshape(own_part(x), 1, 2), :, 2:2), (2, 1))
 own_both(x) = (y = copy(x); y .= y .^ 2; (y, view(y, 1:2)))
 struct OwnResult{V,T}
     v::V
@@ -1257,6 +1260,21 @@ own_inplace!(y, x) = (y .= x; y .= y .^ 2; nothing)
     @test value == (y, y) && value[1] === value[2] && dx ≈ 2g
     value, _ = DI.value_and_pullback(own_both, R, x, ((dy, view(dy, 1:2)),))
     @test value == (y, y[1:2]) && parent(value[2]) === value[1]
+    # A view of a part of an array: the whole array has its final content, and its derivative too
+    memory(a) = a === parent(a) ? a : memory(parent(a))
+    part, part2 = view(dy, 2:3), view(dy2, 2:3)
+    for f in (own_part, own_input_part), seeds in ((part,), (part, part2))
+        value, dxs = DI.value_and_pullback(f, R, copy(x), seeds)
+        @test value == y[2:3] && parent(value) == y && dxs[1] ≈ [0, g[2], g[3]]
+    end
+    seeds = (own_part_of_part(ones(3)),)
+    value, _ = DI.value_and_pullback(own_part_of_part, R, x, seeds)
+    @test value == own_part_of_part(x) && memory(value) == y
+    of_part = DI.prepare_pullback(own_part, R, x, (part,))
+    whole(x) = sum(parent(DI.value_and_pullback(own_part, of_part, R, x, (part,))[1]))
+    for outer in (AutoSIRGradForward(), R)
+        @test DI.gradient(whole, outer, x) ≈ 2x
+    end
     value, (dx,) = DI.value_and_pullback(
         own_struct, R, x, (OwnResult(dy, :y, (view(zeros(3), 2:3), Base)),))
     @test value.v == y && value.part[1] == y[2:3] && value.part[2] === Base
