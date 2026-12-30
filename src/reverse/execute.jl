@@ -169,10 +169,20 @@ end
     shadows = _start_shadows!(plan, shadows_in, f, args...)
     y = _call_ad(fw, tape, f, args..., shadows...)
     dret = _resolve_dret(plan, y, dret_in)
+    # The reverse pass puts the overwritten arrays back to their earlier content, and `y` may hold one of them
+    result = plan.has_overwrites ? _own_result(y) : y
     rev = plan.rev_mc
     grads = _call_ad(rev, tape, _fit_dret(rev, dret), f, args..., shadows...)
-    return (y, grads, shadows)
+    return (result, grads, shadows)
 end
+
+# A copy of the result of the same type, which no longer shares memory with what the reverse pass writes.
+# `copy` would turn a view or a wrapper into another type: they take the last method.
+@inline _own_result(y::Union{Number,Nothing,AbstractString,Symbol}) = y
+@inline _own_result(y::Union{Array,AbstractGPUArray}) = _is_value_type(eltype(y)) ?
+                                                        copy(y) : deepcopy(y)
+@inline _own_result(y::Union{Tuple,NamedTuple}) = map(_own_result, y)
+@inline _own_result(y::Y) where {Y} = isbitstype(Y) ? y : deepcopy(y)::Y
 
 @inline function execute_inplace_ad!(
         prep::ADPrep, dy, f!::F, y, args::Vararg{Any,N}) where {F,N}
@@ -181,8 +191,11 @@ end
     _call_ad(prep.plan.fwds_mc, prep.tape, f!, y, args..., shadows...)
     accumulate_natural!(shadows[2], dy)
     rev = prep.plan.rev_mc
+    # As in `_execute_ad!`, but the caller keeps `y`: its final content is written back
+    saved = prep.plan.has_overwrites ? _save_memory(y) : nothing
     grads = _call_ad(
         rev, prep.tape, _fit_dret(rev, nothing), f!, y, args..., shadows...)
+    saved === nothing || _restore_memory!(saved)
     return (y, grads, shadows)
 end
 

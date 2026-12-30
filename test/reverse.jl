@@ -1188,6 +1188,66 @@ end
     end
 end
 
+# The reverse pass puts overwritten arrays back to their earlier content: the returned value must not see it
+function own_loop(x)
+    y = zero(x)
+    for i in eachindex(x)
+        y[i] = x[i]
+        y[i] = y[i]^2
+    end
+    return y
+end
+own_broadcast(x) = (y = copy(x); y .= y .^ 2; y)
+function own_called!(y)
+    for i in eachindex(y)
+        y[i] = y[i]^2
+    end
+    return nothing
+end
+own_called(x) = (y = copy(x); own_called!(y); y)
+own_map(x) = (y = copy(x); map!(abs2, y, y); y)
+own_view(x) = (y = copy(x); y .= y .^ 2; view(y, 1:length(y)))
+own_tuple(x) = (y = copy(x); y .= y .^ 2; (y, sum(y)))
+own_input(x) = (x .= x .^ 2; x)
+own_inplace!(y, x) = (y .= x; y .= y .^ 2; nothing)
+@testset "The value of a function that overwrites its result" begin
+    R = AutoSIRGrad()
+    x, dy = [1.0, 2.0, 3.0], [1.0, -1.0, 0.5]
+    dy2 = [0.5, 2.0, 1.0]
+    y, g, g2 = x .^ 2, 2 .* x .* dy, 2 .* x .* dy2
+    for f in (own_loop, own_broadcast, own_called, own_map)
+        value, (dx,) = DI.value_and_pullback(f, R, x, (dy,))
+        @test value == y && typeof(value) == typeof(f(x)) && dx ≈ g
+        prep = DI.prepare_pullback(f, R, x, (dy,))
+        first_value, _ = DI.value_and_pullback(f, prep, R, x, (dy,))
+        buffer = zero(x)
+        value, _ = DI.value_and_pullback!(f, (buffer,), prep, R, 2x, (dy,))
+        @test value == 4y && buffer ≈ 2g
+        @test first_value == y    # not an array that the next call writes
+        value, dxs = DI.value_and_pullback(f, R, x, (dy, dy2))
+        @test value == y && dxs[1] ≈ g && dxs[2] ≈ g2
+        value, dx = SIRGrad.value_and_pullback(f, x, dy)
+        @test value == y && dx ≈ g
+        value, J = DI.value_and_jacobian(f, R, x)
+        @test value == y && J ≈ [2x[i] * (i == j) for i in 1:3, j in 1:3]
+    end
+    value, (dx,) = DI.value_and_pullback(own_view, R, x, (view(dy, 1:3),))
+    @test value == y && typeof(value) == typeof(own_view(x)) && dx ≈ g
+    value, (dx,) = DI.value_and_pullback(own_tuple, R, x, ((dy, 1.0),))
+    @test value == (y, sum(y)) && dx ≈ g .+ 2x
+    z = copy(x)
+    value, (dx,) = DI.value_and_pullback(own_input, R, z, (dy,))
+    @test value == y && dx ≈ g
+    prep = SIRGrad.prepare_pullback_inplace(own_inplace!, zero(x), x)
+    out = zero(x)
+    value, dx = SIRGrad.value_and_pullback(prep, own_inplace!, out, x, dy)
+    @test value === out && out == y && dx ≈ g
+    # The value inside another derivative
+    inner = DI.prepare_pullback(own_broadcast, R, x, (dy,))
+    total(x) = sum(DI.value_and_pullback(own_broadcast, inner, R, x, (dy,))[1])
+    @test DI.gradient(total, AutoSIRGradForward(), x) ≈ 2x
+    @test DI.gradient(total, R, x) ≈ 2x
+end
 end # module
 
 module KnownBounds

@@ -933,6 +933,19 @@ end
     @test buf2[2][3] === 5.5f0
 end
 
+@kernel function read_back!(y, @Const(x))
+    i = @index(Global)
+    @inbounds y[i] = x[i]
+    @inbounds y[i] = y[i]^2
+end
+@testset "The value of a kernel that overwrites its result" begin
+    f(x) = (y = zeros_like(x); run!(read_back!, y, x); y)
+    for A in ARRAYS
+        value, (dx,) = DI.value_and_pullback(f, REV, A(X), (A(ones(N)),))
+        @test Array(value) ≈ X .^ 2 && Array(dx) ≈ 2X
+    end
+end
+
 include("../jet/extensions.jl")
 @testset "Quality of the extensions" begin
     rules = [SIRGrad.forward_rule, SIRGrad.reverse_rule, SIRGrad.augmented_rule,
