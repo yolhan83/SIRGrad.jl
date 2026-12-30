@@ -397,36 +397,49 @@ end
     _collect_part_exprs!(exprs, :x, T)
     return Expr(:tuple, exprs...)
 end
-# Emit `device_atomic_add!` calls at exact field offsets of `T`, skipping `Nothing` cotangent leaves
-# so partial struct cotangents (e.g. a `NamedTuple` with inactive fields) still land at the right offset.
+# Whether an element of type `T` is only made of such numbers, all of one type
+function _part_type(@nospecialize(T))
+    T <: Base.IEEEFloat && return T
+    isstructtype(T) && fieldcount(T) > 0 || return nothing
+    Fs = map(_part_type, fieldtypes(T))
+    return all(F -> F === Fs[1], Fs) ? Fs[1] : nothing
+end
+function _is_summable(@nospecialize(T))::Bool
+    T <: Base.IEEEFloat && return true
+    isbitstype(T) && isstructtype(T) && fieldcount(T) > 0 || return false
+    F = _part_type(T)
+    return F !== nothing && sizeof(T) % sizeof(F) == 0
+end
+# Emit `device_atomic_add!` calls using `fieldoffset(T, j)` in bytes so internal padding
+# (e.g. SIMD-aligned fields) and `Nothing` cotangent leaves (inactive fields anywhere in the
+# struct) always land at the exact memory slot.
 function _emit_struct_adds!(stmts::Vector{Any}, data_sym::Symbol, expr,
-        @nospecialize(T), @nospecialize(X), base_sym::Symbol, offset::Ref{Int})
+        @nospecialize(T), @nospecialize(X), @nospecialize(F),
+        base_sym::Symbol, byte_offset::Int)
+    X === Nothing && return stmts
+    sz = sizeof(F)
     if T <: Base.IEEEFloat
-        offset[] += 1
-        X === Nothing ||
-            push!(stmts,
-                :(device_atomic_add!(
-                    $data_sym, convert($T, $expr), $base_sym + $(offset[]))))
+        byte_offset % sz == 0 ||
+            error("SIRGrad internal error: unaligned field offset $byte_offset for `$F`")
+        slot = byte_offset ÷ sz + 1
+        push!(stmts,
+            :(device_atomic_add!($data_sym, convert($T, $expr), $base_sym + $slot)))
     elseif T <: Complex
-        F = real(T)
-        o1 = (offset[] += 1)
-        o2 = (offset[] += 1)
-        if X !== Nothing
-            push!(stmts,
-                :(device_atomic_add!($data_sym, convert($F, real($expr)), $base_sym + $o1)))
-            push!(stmts,
-                :(device_atomic_add!($data_sym, convert($F, imag($expr)), $base_sym + $o2)))
-        end
+        byte_offset % sz == 0 ||
+            error("SIRGrad internal error: unaligned field offset $byte_offset for `$F`")
+        o1 = byte_offset ÷ sz + 1
+        o2 = o1 + 1
+        push!(stmts,
+            :(device_atomic_add!($data_sym, convert($F, real($expr)), $base_sym + $o1)))
+        push!(stmts,
+            :(device_atomic_add!($data_sym, convert($F, imag($expr)), $base_sym + $o2)))
     elseif isstructtype(T)
         for j in 1:fieldcount(T)
             FT = fieldtype(T, j)
-            if X === Nothing
-                _emit_struct_adds!(stmts, data_sym, nothing, FT, Nothing, base_sym, offset)
-            else
-                FX = fieldtype(X, j)
-                _emit_struct_adds!(
-                    stmts, data_sym, :(getfield($expr, $j)), FT, FX, base_sym, offset)
-            end
+            FX = fieldtype(X, j)
+            off = byte_offset + Int(fieldoffset(T, j))
+            _emit_struct_adds!(
+                stmts, data_sym, :(getfield($expr, $j)), FT, FX, F, base_sym, off)
         end
     end
     return stmts
@@ -440,7 +453,7 @@ end
         :(data = reinterpret($F, raw_data)),
         :(base = (i - 1) * $stride)
     ]
-    _emit_struct_adds!(stmts, :data, :x, T, X, :base, Ref(0))
+    _emit_struct_adds!(stmts, :data, :x, T, X, F, :base, 0)
     return Expr(:block, stmts..., :nothing)
 end
 """
@@ -482,19 +495,6 @@ end
     dxs[1] === nothing || dxs[2] === nothing ||
         ntuple(b -> atomic_add!(dxs[1].vals[b], dxs[2].vals[b], xs[3]), Val(B))
     return nothing, nothing
-end
-# Whether an element of type `T` is only made of such numbers, all of one type
-function _is_summable(@nospecialize(T))::Bool
-    T <: Base.IEEEFloat && return true
-    isbitstype(T) && isstructtype(T) && fieldcount(T) > 0 || return false
-    F = _part_type(T)
-    return F !== nothing && sizeof(T) % sizeof(F) == 0
-end
-function _part_type(@nospecialize(T))
-    T <: Base.IEEEFloat && return T
-    isstructtype(T) && fieldcount(T) > 0 || return nothing
-    Fs = map(_part_type, fieldtypes(T))
-    return all(F -> F === Fs[1], Fs) ? Fs[1] : nothing
 end
 
 @inline prim_getindex_rev!(::KernelArray, ::Nothing, idx...) = nothing

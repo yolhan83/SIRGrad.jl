@@ -861,16 +861,19 @@ end
 
 struct NestedKernelItem
     pair::Tuple{Float64,Float64}
+    unused_mid::Tuple{Float64,Float64}
     quad::Tuple{Float64,Float64,Float64,Float64}
-    unused::Tuple{Float64,Float64}
+    unused_end::Tuple{Float64,Float64}
 end
 
 @kernel function nested_struct_kernel!(y, @Const(items))
     i = @index(Global)
     @inbounds begin
         it = items[i]
-        # `it.unused` is only read in a branch condition so its cotangent is inactive (`Nothing`).
-        scale = it.unused[1] < it.unused[2] ? 1.0 : 2.0
+        # `unused_mid` and `unused_end` are only read in branch conditions so their
+        # cotangents are inactive (`Nothing`) in the middle and at the end of the struct.
+        scale = (it.unused_mid[1] < it.unused_mid[2] &&
+                 it.unused_end[1] < it.unused_end[2]) ? 1.0 : 2.0
         y[i] = scale * (it.pair[1] * it.quad[1] + it.pair[2] * it.quad[2] +
                 it.quad[3]^2 + 3.0 * it.quad[4])
     end
@@ -879,21 +882,24 @@ end
 @testset "Large nested isbits structs with inactive fields" begin
     items = [NestedKernelItem(
                  (0.2 * i, 0.3 * i + 0.1),
+                 (0.0, 1.0),
                  (0.5 * i, 0.4 * i, 0.1 * i + 0.2, 0.7 * i),
                  (0.0, 1.0))
              for i in 1:6]
     f(ps) = (y = zeros(Float64, length(ps)); run!(nested_struct_kernel!, y, ps); sum(y))
     g_rev = DI.gradient(f, REV, items)
-    for (i, (it, g)) in enumerate(zip(items, g_rev))
+    for (it, g) in zip(items, g_rev)
         @test g.pair[1] ≈ it.quad[1]
         @test g.pair[2] ≈ it.quad[2]
+        @test g.unused_mid == (0.0, 0.0)
         @test g.quad[1] ≈ it.pair[1]
         @test g.quad[2] ≈ it.pair[2]
         @test g.quad[3] ≈ 2.0 * it.quad[3]
         @test g.quad[4] ≈ 3.0
-        @test g.unused == (0.0, 0.0)
+        @test g.unused_end == (0.0, 0.0)
     end
-    d_items = [NestedKernelItem((1.0, 2.0), (0.5, -1.0, 0.25, 0.75), (0.0, 0.0))
+    d_items = [NestedKernelItem(
+                   (1.0, 2.0), (0.0, 0.0), (0.5, -1.0, 0.25, 0.75), (0.0, 0.0))
                for _ in 1:6]
     _, dy = DI.value_and_pushforward(f, FWD, items, (d_items,))
     expected_dir = sum(
@@ -901,6 +907,30 @@ end
         sum(g.quad[k] * d.quad[k] for k in 1:4)
     for (g, d) in zip(g_rev, d_items))
     @test dy[1] ≈ expected_dir
+end
+
+@testset "Padded struct offsets in atomic_add!" begin
+    V = NTuple{3,VecElement{Float32}}
+    T = Tuple{Float32,V,Float32}
+    @test sizeof(T) == 48
+    @test Int(fieldoffset(T, 3)) == 32
+    z0 = (0.0f0, (VecElement(0.0f0), VecElement(0.0f0), VecElement(0.0f0)), 0.0f0)
+    buf = fill(z0, 2)
+    ka = SIRGrad.KernelArray(buf)
+    x = (1.5f0, (VecElement(2.0f0), VecElement(3.0f0), VecElement(4.0f0)), 5.5f0)
+    SIRGrad.atomic_add!(ka, x, 2)
+    @test buf[1] == z0
+    @test buf[2][1] === 1.5f0
+    @test buf[2][2][1].value === 2.0f0
+    @test buf[2][2][2].value === 3.0f0
+    @test buf[2][2][3].value === 4.0f0
+    @test buf[2][3] === 5.5f0
+    # Partial cotangent with an inactive (`Nothing`) padded field in the middle
+    buf2 = fill(z0, 2)
+    SIRGrad.atomic_add!(SIRGrad.KernelArray(buf2), (1.5f0, nothing, 5.5f0), 2)
+    @test buf2[2][1] === 1.5f0
+    @test buf2[2][2][1].value === 0.0f0
+    @test buf2[2][3] === 5.5f0
 end
 
 include("../jet/extensions.jl")
