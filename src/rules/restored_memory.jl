@@ -99,7 +99,12 @@ function _restore_memory!(objects::IdDict{Any,Any})
             _restore_memory!(x => content)
         else
             for (i, v) in enumerate(content)
-                v === nothing || isconst(typeof(x), i) || setfield!(x, i, something(v))
+                (v === nothing || isconst(typeof(x), i)) && continue
+                # Not written for nothing: other tasks may use an object that the program only holds
+                isdefined(x, i) && getfield(x, i) === something(v) && continue
+                Base.isfieldatomic(typeof(x), i) ?
+                setfield!(x, i, something(v), :sequentially_consistent) :
+                setfield!(x, i, something(v))
             end
         end
     end

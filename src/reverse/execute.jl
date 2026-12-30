@@ -167,7 +167,15 @@ end
 # The reverse pass puts the overwritten memory back to its earlier content, and the result may hold some of it, alone,
 # several times or inside any object. The result itself is returned, not a copy: its final content is written back.
 # With `Val(false)`, for the callers that only want the cotangents, the value is `nothing`.
-@inline function _execute_ad!(
+@inline function _execute_ad!(keep_value::Val, fw, plan::AbstractReverseADPlan, shadows_in,
+        tape, dret_in, f::F, args::Vararg{Any,N}) where {F,N}
+    y, grads, shadows, saved = _run_passes!(
+        keep_value, fw, plan, shadows_in, tape, dret_in, f, args...)
+    saved === nothing || _restore_memory!(saved)
+    return (y, grads, shadows)
+end
+# Both passes. `saved` is the final content of the value, to write back when nothing reads the earlier one anymore.
+@inline function _run_passes!(
         ::Val{KeepValue}, fw, plan::AbstractReverseADPlan, shadows_in, tape, dret_in,
         f::F, args::Vararg{Any,N}) where {KeepValue,F,N}
     reset!(tape)
@@ -177,8 +185,7 @@ end
     saved = KeepValue && plan.has_overwrites ? _save_memory(y) : nothing
     rev = plan.rev_mc
     grads = _call_ad(rev, tape, _fit_dret(rev, dret), f, args..., shadows...)
-    saved === nothing || _restore_memory!(saved)
-    return (KeepValue ? y : nothing, grads, shadows)
+    return (KeepValue ? y : nothing, grads, shadows, saved)
 end
 
 @inline function execute_inplace_ad!(
@@ -304,10 +311,14 @@ prep::ADPrep, dys::NTuple{B,Any}, f::F, args::Vararg{Any,N}) where {B,F,N} = exe
             _multi_rev_step!, dys, prep.plan.rev_mc, tape, shadows, ptrs, f, args)
         return (y, results)
     else
-        # The run that keeps the value is the last one: the value may be an argument, which the others read
+        # The value is that of the first run, as `f` may change a state at each run. Its content is written back after
+        # the others: it may be an argument, which they read.
+        buffers, tape = _reverse_workspace(prep, (f, dys, args...))
+        y, grads, shadows, saved = _run_passes!(
+            keep_value, prep.plan.fwds_mc, prep.plan, buffers, tape, dys[1], f, args...)
+        first_result = (grads, make_shadow_copy(shadows))
         rest = _map_seeds(_multi_full_step!, Base.tail(dys), prep, f, args)
-        y, grads, shadows = _execute_prepared!(
-            keep_value, prep.plan.fwds_mc, prep, dys[1], f, args...)
-        return (y, ((grads, make_shadow_copy(shadows)), rest...))
+        saved === nothing || _restore_memory!(saved)
+        return (y, (first_result, rest...))
     end
 end

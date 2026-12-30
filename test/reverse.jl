@@ -1224,6 +1224,8 @@ own_state(x) = (s = OwnState(copy(x), 0.0); s.v .= s.v .^ 2; s.a = s.v[1]; s.a *
 own_nested(x) = (y = [copy(x), copy(x)]; y[1] .= y[1] .^ 2; y[2] .= y[2] .* y[1]; y)
 own_dict(x) = (y = copy(x); y .= y .^ 2; Dict(:a => y, :b => y))
 own_input(x) = (x .= x .^ 2; x)
+own_with(x, c) = (y = copy(x); y .= y .^ 2; (y, c))
+own_counted(x, n) = (n[1] += 1; y = x .* n[1]; y .= y .^ 2; y)
 own_inplace!(y, x) = (y .= x; y .= y .^ 2; nothing)
 @testset "The value of a function that overwrites its result" begin
     R = AutoSIRGrad()
@@ -1268,6 +1270,14 @@ own_inplace!(y, x) = (y .= x; y .= y .^ 2; nothing)
     z = copy(x)
     value, dxs = DI.value_and_pullback(own_input, R, z, (dy, dy2))
     @test value === z && z == y && dxs[1] ≈ g && dxs[2] ≈ g2
+    for c in (Threads.Atomic{Int}(2), ReentrantLock(), current_task(), Dict(1 => 2))
+        value, _ = DI.value_and_pullback(own_with, R, x, ((dy, nothing),), DI.Constant(c))
+        @test value[1] == y && value[2] === c
+    end
+    # The value of the first run, when each one changes a state
+    calls = [0.0]
+    value, _ = DI.value_and_pullback(own_counted, R, x, (dy, dy2), DI.Constant(calls))
+    @test value == y && calls == [2.0]
     # The cotangents alone do not keep the value
     seeds, buffers = (rand(1000),), (zeros(1000),)
     big = rand(1000)
@@ -1275,7 +1285,8 @@ own_inplace!(y, x) = (y .= x; y .= y .^ 2; nothing)
     alone() = DI.pullback!(own_broadcast, buffers, prep, R, big, seeds)
     with_value() = DI.value_and_pullback!(own_broadcast, buffers, prep, R, big, seeds)
     alone(), with_value()
-    @test (@allocated alone()) + 8000 <= (@allocated with_value())
+    @test (@allocated alone()) + 8000<=(@allocated with_value()) skip=Base.JLOptions().code_coverage !=
+                                                                      0
     @test DI.pullback(own_broadcast, prep, R, big, seeds)[1] ≈ 2 .* big .* seeds[1]
     @test all(DI.pullback(own_broadcast, R, x, (dy, dy2)) .≈ (g, g2))
     @test SIRGrad.pullback(own_broadcast, x, dy) ≈ g
