@@ -54,9 +54,13 @@ function SIRGradInterpreter(
          CC.CachedMethodTable(CC.OverlayMethodTable(world, overlay))
     inf_cache = _InferenceCache()
     inf_params = CC.InferenceParams()
+    # Blocking inlining on array primitives (`getindex`, `view`, ...) inflates the
+    # apparent inlining cost of thin callers (e.g. `DynamicPPL.tilde_assume!!`);
+    # a higher threshold lets those wrappers inline as they do in plain Julia.
     opt_params = CC.OptimizationParams(
         inlining = true,
-        assume_fatal_throw = false
+        assume_fatal_throw = false,
+        inline_cost_threshold = 600
     )
     return SIRGradInterpreter(
         world, _latest_rule_world(world), mt, inf_cache, inf_params, opt_params, config, search)

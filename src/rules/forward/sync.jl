@@ -41,9 +41,16 @@ function _is_inactive_sync_call(types::TypeList)::Bool
                (_has_type(F, TypeRef(_SemOps)) && _has_type(A, TypeRef(Base.Semaphore))) ||
                (_has_type(F, TypeRef(_EventOps)) && _has_type(A, TypeRef(Base.Event))) ||
                (_has_type(F, TypeRef(_CondOps)) && _has_type(A, TypeRef(_BaseCondition)))
+    elseif n == 3
+        # `notify(c, val)` has a `forward_rule` that rejects active values at run time after waking waiters.
+        return F == TypeRef(typeof(notify)) && _has_type(types[2], TypeRef(_BaseCondition))
     elseif n == 4 && F == TypeRef(typeof(Core.kwcall))
         return _has_type(types[2], TypeRef(NamedTuple)) &&
                _has_type(types[3], TypeRef(_CondOps)) &&
+               _has_type(types[4], TypeRef(_BaseCondition))
+    elseif n == 5 && F == TypeRef(typeof(Core.kwcall))
+        return _has_type(types[2], TypeRef(NamedTuple)) &&
+               types[3] == TypeRef(typeof(notify)) &&
                _has_type(types[4], TypeRef(_BaseCondition))
     end
     return false

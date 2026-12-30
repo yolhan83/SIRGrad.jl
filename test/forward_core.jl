@@ -560,8 +560,9 @@ using SIRGrad, Test
 import DifferentiationInterface as DI
 
 # A variable that a closure assigns: the read of its tangent has a type, and stays an operation on the box of the value
+@noinline _boxed_foreach(f, x) = foreach(f, x)
 @testset "variables kept in a box" begin
-    total(x) = (s = 0.0; foreach(v -> (s += sin(v)), x); s)
+    total(x) = (s = 0.0; _boxed_foreach(v -> (s += sin(v)), x); s)
     mixed(x) = (s = 0; foreach(v -> (s = v > 0.5 ? v * s + v : 1), x); s * x[1])
     arrays(x) = (a = zeros(2); foreach(v -> (a = a .+ v .* [1.0, 2.0]), x); sum(abs2, a))
     x = [0.3, 0.7, 0.55]

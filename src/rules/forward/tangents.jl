@@ -25,6 +25,10 @@ const _PlainFloat = Union{Base.IEEEFloat,Complex{<:Base.IEEEFloat}}
     T <: Enum && isprimitivetype(T) && return true
     Base.has_free_typevars(T) && return false
     Base.issingletontype(T) && return true
+    # A `Channel` of inactive elements (e.g. `Channel{Int}` in `@threads :greedy`) carries no tangent in
+    # forward mode; keep reverse mode's `is_inactive_type` unchanged so reverse still refuses `:greedy`.
+    T isa DataType && T <: Channel && !isempty(T.parameters) &&
+        return _is_fwd_inactive(T.parameters[1])
     return _inactive(T)
 end
 

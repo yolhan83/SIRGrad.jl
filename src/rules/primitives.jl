@@ -120,7 +120,7 @@ function _accepts(::typeof(LinearAlgebra.axpby!), ts::TypeList)
 end
 _has_array_shadow(T::TypeRef) = _is_array_type(T) && !_mixed_storage(T)
 function _accepts(::typeof(getindex), ts::TypeList)
-    length(ts) >= 2 && _has_array_shadow(ts[1]) &&
+    length(ts) >= 1 && _has_array_shadow(ts[1]) &&
         _writable_shadow(ts[1], get_world_counter())
 end
 _accepts(::typeof(setindex!), ts::TypeList) = length(ts) >= 3 && _has_array_shadow(ts[1])

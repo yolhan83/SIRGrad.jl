@@ -76,4 +76,37 @@ end
         @test DI.hessian(f, SecondOrder(F, R), y) ≈ DI.hessian(f, SecondOrder(F, F), y)
     end
 end
+
+@testset "Zero-argument getindex (sub[], 1-element and 0-D arrays)" begin
+    x = [0.3, -1.2, 2.5, 0.7]
+    # 1-element SubArray read via `sub[]` (as in DynamicPPL `tilde_assume!!`)
+    function f_sub(v)
+        s = 0.0
+        for i in eachindex(v)
+            sub = view(v, i:i)
+            s += sin(sub[]) + sub[]^2
+        end
+        return s
+    end
+    g_sub = cos.(x) .+ 2 .* x
+    for (_, b) in FIRST
+        @test DI.gradient(f_sub, b, x) ≈ g_sub
+    end
+    @test DI.hessian(f_sub, SecondOrder(F, R), x) ≈ Diagonal(-sin.(x) .+ 2)
+    # 1-element Vector read via `v[]`
+    f_one(v) = sin(v[]) + 3.0 * v[]^2
+    for (_, b) in FIRST
+        @test DI.gradient(f_one, b, [1.5]) ≈ [cos(1.5) + 9.0]
+    end
+    # 0-dimensional array read via `a[]`
+    f_0d(v) = (a = fill(v[1] * v[2]); sin(a[]) + a[]^2)
+    for (_, b) in FIRST
+        p = x[1] * x[2]
+        @test DI.gradient(f_0d, b, x) ≈
+              [(cos(p) + 2p) * x[2], (cos(p) + 2p) * x[1], 0.0, 0.0]
+    end
+    # 0-arg `getindex` is handled as an array primitive without a nested sub-tape
+    adp = SIRGrad.prepare_gradient(f_sub, x)
+    @test !any(st -> eltype(st.data) <: SIRGrad.Tape, adp.tape.stacks)
+end
 end # module

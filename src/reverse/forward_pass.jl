@@ -109,6 +109,22 @@ _is_overwrite(s::_FwdStmt) = s.idx in s.ctx.analysis.overwritten_stmts
 
 function _augment_pi!(s::_FwdStmt, stmt::PiNode)
     x = Operand(stmt.val)
+    orig_typ = _orig_type(s, x)
+    if _is_speculative_yield_pi(s.source, s.idx, orig_typ, s.typ)
+        val = resolve_val(s, x)
+        s.am.val_map[SSAValue(s.idx)] = val
+        sh = _has_shadow(s.act) ? get_shadow(s, x) : Operand(nothing)
+        if _raw(sh) !== nothing
+            _set_shadow!(s, sh)
+            _needs_shadow_push(s) && _record_shadow!(s, sh, _builder_val_type(s, sh))
+        end
+        if _needs_tbr_push(s) && !(s.idx in s.ctx.recomputed) &&
+           !_is_known!(s.ctx, Operand(SSAValue(s.idx)))
+            slot, et = _ensure_tbr_slot!(s.ctx, s.b, s.idx, orig_typ)
+            emit_push!(s, slot, et, val)
+        end
+        return nothing
+    end
     _set_value!(s, emit!(s, PiNode(_raw(resolve_val(s, x)), stmt.typ), s.typ))
     sh = _has_shadow(s.act) ? get_shadow(s, x) : Operand(nothing)
     if _raw(sh) !== nothing
@@ -214,15 +230,22 @@ end
 
 # One of the results of an `if` or of a loop
 function _augment_region_output!(s::_FwdStmt, op::Operand, k::Int)
-    _set_value!(s, emit_getfield!(s, resolve_val(s, op), k, s.typ))
+    res_val = resolve_val(s, op)
+    res_types = _result_types(_builder_val_type(s, res_val))
+    out_typ = k <= length(res_types) ? res_types[k] : s.typ
+    _set_value!(s, emit_getfield!(s, res_val, k, out_typ))
     shadows = get(s.am.cf_shadows, _id(op), nothing)
     if shadows !== nothing && haskey(shadows, k)
         sh = shadows[k]
         _set_shadow!(s, sh)
         _record_shadow!(s, sh, _builder_val_type(s, sh))
     end
-    _needs_tbr_push(s) && !(s.typ.type === Int && _index_select!(s.ctx, s.idx, op, k)) &&
-        _record_value!(s)
+    if _needs_tbr_push(s) &&
+       !(out_typ.type === Int && _index_select!(s.ctx, s.idx, op, k)) &&
+       !(s.idx in s.ctx.recomputed) && !_is_known!(s.ctx, Operand(SSAValue(s.idx)))
+        slot, et = _ensure_tbr_slot!(s.ctx, s.b, s.idx, out_typ)
+        emit_push!(s, slot, et, s.am.val_map[SSAValue(s.idx)])
+    end
     return nothing
 end
 
@@ -356,7 +379,7 @@ function _augment_call!(::typeof(Base.getindex), s::_FwdStmt, call::CallParts)::
     args = call.args
     _is_memory_element_access(s.ctx, call.fn, args, s.typ, s.act) &&
         return _augment_memory_element!(s, call)
-    length(args) >= 2 && _is_primitive_getindex(s, args[1]) || return false
+    length(args) >= 1 && _is_primitive_getindex(s, args[1]) || return false
     val = emit!(s, _primal_call(s, call), s.typ, s.flag)
     _set_value!(s, val)
     if _has_shadow(s.act)
