@@ -80,10 +80,12 @@ function _gradient_seeds(::DI.BatchSizeSettings{B}, x) where {B}
     ntuple(_ -> zeros(eltype(x), size(x)), Val(B))
 end
 
-# For a call with another size than that of the preparation, which keeps its own
+# For a call with another size than that of the preparation, which keeps its own.
+# Only allocates fresh zero seed buffers; mark inactive so forward mode sees no spurious dependency on `x`.
 @noinline function _other_seeds(seeds::NTuple{B,A}, x)::NTuple{B,A} where {B,A}
     return ntuple(_ -> zeros(eltype(x), size(x)), Val(B))
 end
+EnzymeCore.EnzymeRules.inactive(::typeof(_other_seeds), args...) = nothing
 
 function _set_seeds!(seeds::NTuple{B}, offset::Int, v) where {B}
     for i in 1:min(B, length(first(seeds)) - offset)
