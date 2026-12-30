@@ -8,18 +8,18 @@
 
 @inline _can_fused_rev_arg(::Type{T}) where {T} = !(T <: Complex || T <: Tuple ||
                                                     T <: AbstractArray{<:Complex} ||
-                                                    T <: AbstractGPUArray ||
+                                                    storage_kind(T) isa DeviceArray ||
                                                     T <: PartialMatrix)
 @inline _can_fused_rev_darg(::Type{Nothing}) = true
 @inline _can_fused_rev_darg(::Type{T}) where {T<:AbstractArray{<:AbstractFloat}} = !(
-    T <: AbstractGPUArray || T <: PartialMatrix)
+    storage_kind(T) isa DeviceArray || T <: PartialMatrix)
 @inline _can_fused_rev_darg(::Type{Base.RefValue{T}}) where {T<:AbstractFloat} = true
 @inline _can_fused_rev_darg(::Type{T}) where {T<:AbstractFloat} = true
 @inline _can_fused_rev_darg(::Type) = false
 
 @generated function _can_use_fused_rev(
         ::Type{D}, ::Type{DY}, ::Type{F}, ::Type{A}) where {D<:Tuple,DY,F,A<:Tuple}
-    (DY <: AbstractArray && !(DY <: AbstractGPUArray) && !(DY <: PartialMatrix) &&
+    (DY <: AbstractArray && !(storage_kind(DY) isa DeviceArray) && !(DY <: PartialMatrix) &&
      eltype(DY) <: AbstractFloat) || return false
     F <: _Fused || return false
     N = fieldcount(A)
@@ -263,7 +263,8 @@ function gpu_materialize_inplace_rev!(
         return dargs
     end
     aliased = _any_alias(dargs, ddest)
-    if aliased && ddest isa Union{Array{<:AbstractFloat},AbstractGPUArray{<:AbstractFloat}}
+    if aliased && ddest isa AbstractArray{<:AbstractFloat} &&
+       (ddest isa Array || is_device_array(ddest))
         replaced = _replace_seed!(ddest, dest, dargs, bc)
         replaced === nothing || return replaced
     end

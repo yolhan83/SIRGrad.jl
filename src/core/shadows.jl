@@ -479,8 +479,11 @@ end
 
 # A contiguous view of a GPU array is not a `SubArray` but another GPU array, which does not hold its indices
 @inline _view_shadow(parent_shadow, v, idx...) = make_shadow_for_view(parent_shadow, v)
-@inline _view_shadow(parent_shadow::AbstractGPUArray, ::AbstractGPUArray, idx...) = view(
-    parent_shadow, idx...)
+@inline function _view_shadow(
+        parent_shadow::AbstractArray, v::AbstractGPUArray, idx...)
+    return is_device_array(parent_shadow) ? view(parent_shadow, idx...) :
+           make_shadow_for_view(parent_shadow, v)
+end
 
 #=============================================================================
  Type-stable zeroing (0 allocation on hot path, GPU-safe)
@@ -514,8 +517,24 @@ end
 end
 function zero_shadow!(dx::Union{
         Diagonal,Symmetric,Hermitian,LinearAlgebra.AbstractTriangular})
-    (
-    zero_shadow!(parent(dx)); dx)
+    zero_shadow!(parent(dx))
+    return dx
+end
+function zero_shadow!(dx::SymTridiagonal)
+    zero_shadow!(dx.dv)
+    zero_shadow!(dx.ev)
+    return dx
+end
+function zero_shadow!(dx::Tridiagonal)
+    zero_shadow!(dx.dl)
+    zero_shadow!(dx.d)
+    zero_shadow!(dx.du)
+    return dx
+end
+function zero_shadow!(dx::Bidiagonal)
+    zero_shadow!(dx.dv)
+    zero_shadow!(dx.ev)
+    return dx
 end
 @inline function zero_shadow!(dx::Base.RefValue{T}) where {T}
     dx[] = zero_shadow!(dx[])

@@ -20,7 +20,7 @@ end
 @inline function _jvp_mapreduce_batch(w::Val{B}, f::F, df, op::O, x, dx, nt::NamedTuple,
         dinit = nothing) where {B,F,O}
     if _is_sum(op) && isempty(nt) && df === nothing && f isa _Derived &&
-       _is_host_array(typeof(x)) && x isa StridedArray{<:Base.IEEEFloat} &&
+       is_host_strided(x) && x isa StridedArray{<:Base.IEEEFloat} &&
        dx isa TangentBatch{B,<:StridedArray{eltype(x)}}
         return _sum_products(_tangent_kernel(Val((true,)), _as_fused(f, Val(1))), x,
             _batch_bc_operand(w, dx))

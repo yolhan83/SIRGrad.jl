@@ -164,15 +164,15 @@ function _rewritten_qr_call(
     # The types may still be variables when this is asked (`should_block_inlining`), and `Union{}`, the type of a value that
     # is never made, is below all the types
     all(T -> T.type isa Type && T.type !== Union{}, types) || return nothing
-    if n == 1 && types[1].type <: _RealSymmetric
+    if n == 1 && has_host_strided_parent(types[1]) && types[1].type <: _RealSymmetric
         f.f === sqrt && return Expr(:call, _matrix_sqrt, _raw(args[1]))
         f.f === eigen && return Expr(:call, _dense_eigen, _raw(args[1]))
         f.f === eigvals && return Expr(:call, _dense_eigvals, _raw(args[1]))
-    elseif n == 2 && f.f === eigvals && types[1].type <: _RealSymmetric &&
-           types[2].type <: UnitRange
+    elseif n == 2 && f.f === eigvals && has_host_strided_parent(types[1]) &&
+           types[1].type <: _RealSymmetric && types[2].type <: UnitRange
         return Expr(:call, _dense_eigvals, _raw(args[1]), _raw(args[2]))
     end
-    if n >= 1 && types[1].type <: _SpectralMatrix
+    if n >= 1 && is_host_strided_type(types[1]) && types[1].type <: _SpectralMatrix
         n == 1 && f.f === exp && return Expr(:call, _matrix_exp, _raw(args[1]))
         n == 1 && f.f === svd && return Expr(:call, _dense_svd, _raw(args[1]))
         n == 1 && f.f === svdvals && return Expr(:call, _dense_svdvals, _raw(args[1]))
@@ -182,15 +182,18 @@ function _rewritten_qr_call(
     end
     if f.f === LinearAlgebra.cholesky
         # Real dense matrices: the rules of SIRGrad (`src/rules/factorization_rules.jl`)
-        return n >= 1 && types[1].type isa DataType && types[1].type <: _RealMat &&
+        return n >= 1 && types[1].type isa DataType && is_host_strided_type(types[1]) &&
+               types[1].type <: _RealMat &&
                (n == 1 || n == 2 && types[2].type === LinearAlgebra.NoPivot) ?
                Expr(:call, _cholesky, _raw(args[1])) : nothing
     elseif f.f === LinearAlgebra.lu
-        return n >= 1 && types[1].type isa DataType && types[1].type <: _RealMat &&
+        return n >= 1 && types[1].type isa DataType && is_host_strided_type(types[1]) &&
+               types[1].type <: _RealMat &&
                (n == 1 || n == 2 && types[2].type === LinearAlgebra.RowMaximum) ?
                Expr(:call, _lu, _raw(args[1])) : nothing
     elseif f.f === qr
-        return n >= 1 && types[1].type isa DataType && types[1].type <: _RealMat &&
+        return n >= 1 && types[1].type isa DataType && is_host_strided_type(types[1]) &&
+               types[1].type <: _RealMat &&
                (n == 1 || n == 2 && types[2].type === LinearAlgebra.NoPivot) ?
                Expr(:call, _qr, _raw(args[1])) : nothing
     elseif f.f === Base.getproperty

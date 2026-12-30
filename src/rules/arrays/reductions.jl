@@ -1,28 +1,18 @@
 #=============================================================================
- GPU-Native Reductions (Zero Scalar Indexing)
+ Array-level Reductions (Zero Scalar Indexing on Device)
 =============================================================================#
-
-"""
-    gpu_sum_rev!(dx, x, dy; dims=Colon())
-
-GPU-native reverse rule for `sum(x; dims=dims)`. Delegates to `prim_sum_rev!`.
-"""
-@inline function gpu_sum_rev!(dx, x, dy; dims = Colon())
-    prim_sum_rev!(dx, x, dy)
-    return dx
-end
 
 """
     gpu_prod_rev!(dx, x, y, dy; dims=Colon())
 
-GPU-native reverse rule for `y = prod(x; dims=dims)` with safe zero handling
-and zero scalar indexing.
+Array-level reverse rule for `y = prod(x; dims=dims)` with safe zero handling
+and zero scalar indexing on `DeviceArray`.
 """
 function gpu_prod_rev!(dx, x::AbstractArray{T}, y, dy; dims = Colon()) where {T}
     dx === nothing && return nothing
     if !any(iszero, x)
         dx .+= dy .* (y ./ x)
-    elseif is_gpu_array(x)
+    elseif is_device_array(x)
         g = zeros(T, size(x))
         _add_other_products!(g, Array(x), dy isa AbstractArray ? Array(dy) : dy, dims)
         dx .+= copyto!(similar(x), g)
@@ -59,7 +49,7 @@ end
 # `prod(x)` on the CPU: the rule of ChainRules loses second derivatives where `x` has zeros
 @noinline _prod(x::StridedArray{<:Base.IEEEFloat}) = prod(x)
 _is_plain_prod(types::TypeList)::Bool = length(types) == 1 &&
-                                        !is_gpu_array_type(types[1]) &&
+                                        is_host_strided_type(types[1]) &&
                                         types[1].type <: StridedArray{<:Base.IEEEFloat} &&
                                         Base.isconcretetype(types[1].type)
 function keep(::ReverseConfig, ::typeof(_prod), y, ::Tuple{StridedArray})
@@ -69,28 +59,6 @@ function reverse_rule(
         ::ReverseConfig, ::typeof(_prod), dy, y, (x,)::Tuple{StridedArray}, (∂x,)::Tuple)
     ∂x !== nothing && gpu_prod_rev!(∂x, x, y, dy)
     return (nothing,)
-end
-
-"""
-    gpu_maximum_rev!(dx, x, m, dy; dims=Colon())
-
-GPU-native reverse rule for `m = maximum(x; dims=dims)`. Ties share `dy` equally.
-Delegates to `prim_extrema_rev!`.
-"""
-@inline function gpu_maximum_rev!(dx, x, m, dy; dims = Colon())
-    prim_extrema_rev!(dx, x, m, dy; dims = dims)
-    return dx
-end
-
-"""
-    gpu_minimum_rev!(dx, x, m, dy; dims=Colon())
-
-GPU-native reverse rule for `m = minimum(x; dims=dims)`. Ties share `dy` equally.
-Delegates to `prim_extrema_rev!`.
-"""
-@inline function gpu_minimum_rev!(dx, x, m, dy; dims = Colon())
-    prim_extrema_rev!(dx, x, m, dy; dims = dims)
-    return dx
 end
 
 """

@@ -98,7 +98,7 @@ end
         return (Y, nothing)
     end
     if dα !== nothing && Base.mightalias(X, Y)
-        if Y isa AbstractGPUArray
+        if is_device_array(Y) || is_device_array(X)
             X0 = copy(X)
             dX === nothing ||
                 LinearAlgebra.axpy!(α, Base.mightalias(dX, dY) ? copy(dX) : dX, dY)
@@ -146,14 +146,14 @@ end
         return (Y, nothing)
     end
     if Base.mightalias(X, Y)
-        if Y isa AbstractGPUArray
+        if is_device_array(Y) || is_device_array(X)
             X0 = dα === nothing ? nothing : copy(X)
             Y0 = dβ === nothing ? nothing : copy(Y)
             dX0 = dX === nothing ? nothing : copy(dX)
             if dX0 !== nothing
                 LinearAlgebra.axpby!(α, dX0, β, dY)
             else
-                iszero(β) ? fill!(dY, zero(eltype(dY))) : rmul!(dY, β)
+                iszero(β) ? fill!(dY, zero(eltype(dY))) : (dY .*= β)
             end
             dα === nothing || LinearAlgebra.axpy!(dα, X0, dY)
             dβ === nothing || LinearAlgebra.axpy!(dβ, Y0, dY)

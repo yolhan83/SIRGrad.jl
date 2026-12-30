@@ -82,9 +82,6 @@ end
 @inline _are_numbers() = true
 @inline _are_numbers(::Type{T}, Ts...) where {T} = (T <: Number || _is_fwd_inactive(T)) &&
                                                    _are_numbers(Ts...)
-_is_host_array(::Type) = false
-_is_host_array(::Type{<:Array}) = true
-_is_host_array(::Type{<:SubArray{<:Any,<:Any,P}}) where {P} = _is_host_array(P)
 @inline _bc_eltype(a) = Base.Broadcast._broadcast_getindex_eltype(a)
 
 Base.@constprop :aggressive @noinline function _plan_kernel(

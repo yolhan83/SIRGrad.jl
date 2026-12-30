@@ -18,6 +18,34 @@ function _starts_from_object(f::FuncRef, argtypes::TypeRef)::Bool
            !any(_type_contains_gpu, ts)
 end
 
+# Host-only LAPACK forward rules match `StridedMatrix` / `LU` / `Cholesky` / `_RealSymmetric`,
+# which also include GPU arrays (`AbstractGPUArray <: DenseArray <: StridedArray`).
+# Never capture GPU calls with host-only rules so EnzymeRules/ChainRules/KA recursion can run.
+const _HOST_ONLY_FORWARD_LINALG = _functions([
+    LinearAlgebra.lu, LinearAlgebra.lu!, LinearAlgebra.inv!,
+    LinearAlgebra.cholesky, LinearAlgebra.eigvals, LinearAlgebra.eigen,
+    LinearAlgebra.svdvals])
+
+function _is_host_only_forward_on_device(f::FuncRef, argtypes::TypeRef)::Bool
+    if f in _HOST_ONLY_FORWARD_LINALG
+        ts = _type_list(argtypes.type)
+        return any(has_device_type, ts)
+    elseif f.f === Core.kwcall
+        ts = _type_list(argtypes.type)
+        length(ts) >= 3 || return false
+        K = TypeRef(Base.unwrap_unionall(ts[2].type))
+        K.type isa DataType && isdefined(K.type, :instance) &&
+            FuncRef(K.type.instance) in _HOST_ONLY_FORWARD_LINALG || return false
+        return any(has_device_type, ts)
+    elseif f.f === (\) || f.f === LinearAlgebra.ldiv!
+        ts = _type_list(argtypes.type)
+        return !isempty(ts) &&
+               ts[1].type <: Union{LinearAlgebra.LU,LinearAlgebra.Cholesky} &&
+               any(has_device_type, ts)
+    end
+    return false
+end
+
 """
     resolve_forward_rule(f, argtypes, config)::Symbol
 
@@ -29,8 +57,10 @@ function resolve_forward_rule(
         f::FuncRef, @nospecialize(argtypes), config::SIRGradConfig,
         world::UInt = get_world_counter())::Symbol
     (f in _INACTIVE_CALLS || is_enzyme_inactive(f, TypeRef(argtypes))) && return :inactive
+    tt = TypeRef(Tuple{argtypes.parameters...})
     own = (f.f !== convert || argtypes <: Tuple{Type{<:Number},Number}) &&
-          has_forward_rule(f, TypeRef(Tuple{argtypes.parameters...}))
+          !_is_host_only_forward_on_device(f, tt) &&
+          has_forward_rule(f, tt)
     # The rules of SIRGrad come first, with keywords too: `sum(x; dims = 1)`
     if !config.reverse_rules && !own
         kw_rule = _kw_enzyme_rule(f, TypeRef(argtypes), config, true)

@@ -14,18 +14,10 @@ end
     return dx
 end
 
-@inline gpu_copy_rev!(dx, dy) = (dx === nothing || dy === nothing ? nothing :
-                                 accumulate_tangent!(dx, dy))
-
 @inline function gpu_copyto_fwd!(dst, src, ::Val{NeedSave}) where {NeedSave}
     saved = NeedSave ? copy(dst) : nothing
     copyto!(dst, src)
     return (dst, saved)
-end
-
-@inline function gpu_copyto_rev!(ddst, dsrc, dst, saved, v::Val, n::Int = length(dst))
-    prim_copyto!_rev!(ddst, dsrc, dst, saved, v, n)
-    return dsrc
 end
 
 @inline _cat_dim_size(A::AbstractArray, d::Int) = size(A, d)

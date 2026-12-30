@@ -529,13 +529,13 @@ function reverse_rule(::ReverseConfig, ::typeof(_gpu_reduce), dy, y,
     end
     return (nothing, nothing, nothing)
 end
-_gpu_reduce_rev!(::typeof(sum), dx, x, y, dy, dims) = gpu_sum_rev!(dx, x, dy; dims)
+_gpu_reduce_rev!(::typeof(sum), dx, x, y, dy, dims) = (prim_sum_rev!(dx, x, dy); dx)
 _gpu_reduce_rev!(::typeof(prod), dx, x, y, dy, dims) = gpu_prod_rev!(dx, x, y, dy; dims)
 function _gpu_reduce_rev!(::typeof(maximum), dx, x, y, dy, dims)
-    gpu_maximum_rev!(
-        dx, x, y, dy; dims)
+    prim_extrema_rev!(dx, x, y, dy; dims)
+    return dx
 end
 function _gpu_reduce_rev!(::typeof(minimum), dx, x, y, dy, dims)
-    gpu_minimum_rev!(
-        dx, x, y, dy; dims)
+    prim_extrema_rev!(dx, x, y, dy; dims)
+    return dx
 end

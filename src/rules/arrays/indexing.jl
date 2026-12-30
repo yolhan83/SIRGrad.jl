@@ -52,7 +52,8 @@ zero scalar indexing on `AbstractGPUArray`.
 """
 function gpu_scatter_add!(
         dx::AbstractArray{T}, idx::AbstractArray{<:Integer}, dy::AbstractArray) where {T}
-    if !(dx isa AbstractGPUArray || idx isa AbstractGPUArray || dy isa AbstractGPUArray)
+    if !(combine_storage(storage_kind(dx), storage_kind(idx), storage_kind(dy)) isa
+         DeviceArray)
         @inbounds for (k, i) in pairs(idx)
             dx[i] += dy[k]
         end
@@ -125,7 +126,8 @@ end
 # Without a kernel: products with a mask of the size of `dx` times that of the indices
 function _gather_by_products!(dx::AbstractMatrix{T}, dy::AbstractMatrix,
         ::Colon, idx::AbstractArray{<:Integer}) where {T}
-    if !(dx isa AbstractGPUArray || idx isa AbstractGPUArray || dy isa AbstractGPUArray)
+    if !(combine_storage(storage_kind(dx), storage_kind(idx), storage_kind(dy)) isa
+         DeviceArray)
         @inbounds for (k, j) in pairs(idx)
             view(dx, :, j) .+= view(dy, :, k)
         end
@@ -150,7 +152,8 @@ end
 
 function _gather_by_products!(dx::AbstractMatrix{T}, dy::AbstractMatrix,
         idx::AbstractArray{<:Integer}, ::Colon) where {T}
-    if !(dx isa AbstractGPUArray || idx isa AbstractGPUArray || dy isa AbstractGPUArray)
+    if !(combine_storage(storage_kind(dx), storage_kind(idx), storage_kind(dy)) isa
+         DeviceArray)
         @inbounds for (k, i) in pairs(idx)
             view(dx, i, :) .+= view(dy, k, :)
         end
