@@ -191,7 +191,8 @@ prep::ForwardADPrep, input) = _reverse_buffer(prep.context_tangents, input)
 # otherwise, then gets its content back, as in reverse mode. The value may hold some of `x`: its final content is
 # written back last, unless the caller only wants the derivative.
 @inline function _call_and_restore(call::F, plan::AbstractForwardADPlan, x, d) where {F}
-    saved = _save_memory(x)
+    # With what `parent(x)` reaches, for a view
+    saved = _save_result(x)
     y, dy = call(_own_direction(d))
     result = _gives_value(plan) ? _save_result(y) : nothing
     _restore_memory!(saved)

@@ -267,13 +267,19 @@ function _check_parts(
     return nothing
 end
 function _is_zero_everywhere(seen::Base.IdSet{Any}, @nospecialize(dx))::Bool
-    dx isa Union{Nothing,AbstractFloat,Complex} && return _is_zero_tangent(dx)
-    dx isa AbstractArray{<:Union{AbstractFloat,Complex}} && return _is_zero_tangent(dx)
-    _has_parts(dx) && !(dx in seen) || return true
-    ismutable(dx) && push!(seen, dx)
-    zero = Ref(true)
-    _each_part(p -> zero[] &= _is_zero_everywhere(seen, p), dx)
-    return zero[]
+    dx isa Union{Nothing,Number} && return _is_fwd_inactive(typeof(dx)) || iszero(dx)
+    dx isa AbstractGPUArray && return _is_zero_tangent(dx)
+    # Not only the memory that `dx` refers to: also the numbers of an object made of bits, as in an array of tuples
+    _is_fwd_inactive(typeof(dx)) && return true
+    if ismutable(dx)
+        dx in seen && return true
+        push!(seen, dx)
+    end
+    # The elements of an array, and the fields of anything else
+    dx isa Union{Array,Memory} && return all(
+        i -> !isassigned(dx, i) || _is_zero_everywhere(seen, dx[i]), eachindex(dx))
+    return all(i -> !isdefined(dx, i) || _is_zero_everywhere(seen, getfield(dx, i)),
+        1:nfields(dx))
 end
 push!(_INACTIVE_CALLS, FuncRef(_check_constants))
 EnzymeRules.inactive(::typeof(_check_constants), args...) = nothing

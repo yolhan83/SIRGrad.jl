@@ -805,6 +805,30 @@ end
         @test y === x && y ≈ ModifiedInput.mix!(copy(X)) && dy[1] ≈ jac * d &&
               dy[2] ≈ 2jac * d
     end
+    @testset "Prepared for $W directions, called with $B" for W in 1:3, B in 1:3
+        square!(x) = (x .*= x; x)
+        directions(n) = ntuple(i -> i .* ones(2), n)
+        x, backend = [2.0, 3.0], AutoSIRGradForward()
+        prep = DI.prepare_pushforward(
+            square!, backend, copy(x), directions(W); strict = Val(false))
+        expected = ntuple(i -> i .* [4.0, 6.0], B)
+        for _ in 1:2
+            @test all(DI.pushforward(square!, prep, backend, x, directions(B)) .≈ expected)
+            dy = ntuple(_ -> zeros(2), B)
+            DI.pushforward!(square!, dy, prep, backend, x, directions(B))
+            @test all(dy .≈ expected) && x == [2, 3]
+        end
+    end
+    @testset "What the parent of a view reaches" begin
+        outside!(x) = (parent(x)[1] += 1; sum(x) * parent(x)[1])
+        x, dx = view([2.0, 3.0, 4.0], 2:3), view([0.0, 1.0, 1.0], 2:3)
+        backend = AutoSIRGradForward()
+        prep = DI.prepare_pushforward(outside!, backend, x, (dx,))
+        for _ in 1:2
+            @test only(DI.pushforward(outside!, prep, backend, x, (dx,))) ≈ 6
+            @test parent(x) == [2, 3, 4] && parent(dx) == [0, 1, 1]
+        end
+    end
     @testset "f!(y, x), views, objects" begin
         backend = AutoSIRGradForward()
         f!(y, x) = (y .= ModifiedInput.mix!(x); nothing)
@@ -881,7 +905,7 @@ Threads.@threads for i in 1:4
 end;
 result(X, a))
 in_solve(a) = (ldiv!(lu(Matrix(Diagonal(fill(1 / a[1], 4)))), Holder(X, a).x); result(X, a))
-# A single statement reads the global: its derivative follows, as that of a new array
+# Each pass would start from what the one before wrote into the global
 module Globals
 const X = [0.1, 0.2, 0.3, 0.4]
 const PAIR = (X, 1)
@@ -902,6 +926,16 @@ result(Globals.X, a))
 @noinline total(h) = h.a[1] * sum(h.x)
 const CALLED = Any[scale!, double!, total]
 @noinline call_it(k, h) = (CALLED[k](h); nothing)
+struct Mixed
+    v::Float64
+    n::Int
+end
+const PAIRS, MIXED = [(1.0, 2.0), (3.0, 4.0)], [Mixed(1.0, 2), Mixed(3.0, 4)]
+@noinline set_pair!(h) = (h.x[1] = (h.a[1]^2, h.a[2]); nothing)
+@noinline set_mixed!(h) = (h.x[1] = Mixed(h.a[1]^2, 3); nothing)
+const SETTERS = Any[set_pair!, set_mixed!]
+dynamic_pairs(a) = (SETTERS[1](Holder(PAIRS, a)); PAIRS[1][1] + a[2])
+dynamic_mixed(a) = (SETTERS[2](Holder(MIXED, a)); MIXED[1].v + a[2])
 dynamic(a) = (CALLED[1](Holder(X, a)); result(X, a))
 dynamic_inside(a) = (call_it(1, Holder(X, a)); result(X, a))
 dynamic_alias(a) = (CALLED[1](Holder(vec(reshape(X, 2, 2)), a)); result(X, a))
@@ -915,31 +949,36 @@ pulled(f, backend, x, a) = sum(DI.gradient(f, backend, x, DI.Constant(a)) .* V)
 on_constant(inner, f, backend) = a -> inner(f, backend, X, a)
 end
 @testset "Derivatives written into constant memory: $backend" for backend in (
-    AutoSIRGradForward(), AutoSIRGrad())
+    AutoSIRGradForward(), AutoSIRGradForward(; chunksize = 1),
+    AutoSIRGrad())
     A, X0 = [0.3, -0.2, 0.5], copy(LostWrites.X)
+    # A function that doubles a constant array gives another result at each pass
+    single = !(backend isa AutoSIRGradForward) || backend.chunksize === nothing
     @testset "$f" for f in (LostWrites.in_dict, LostWrites.in_dict_loop,
         LostWrites.in_varargs, LostWrites.in_threads, LostWrites.in_solve)
         @test_throws ArgumentError DI.gradient(f, backend, A)
         copyto!(LostWrites.X, X0)
     end
-    @testset "$f" for f in (
+    @testset "$f" for f in (LostWrites.by_name,
         LostWrites.by_two_names, LostWrites.by_a_function, LostWrites.in_a_loop)
         @test_throws ArgumentError DI.gradient(f, backend, A)
         copyto!(LostWrites.Globals.X, X0)
     end
     if backend isa AutoSIRGradForward
-        @test DI.gradient(LostWrites.by_name, backend, A) ≈
-              [2A[1] * A[3], 0, A[1]^2] .* sum(abs2, X0)
-        copyto!(LostWrites.Globals.X, X0)
         for f in (LostWrites.dynamic, LostWrites.dynamic_inside, LostWrites.dynamic_alias)
             @test_throws ArgumentError DI.gradient(f, backend, A)
             copyto!(LostWrites.X, X0)
+        end
+        # Numbers inside objects made of bits
+        for f in (LostWrites.dynamic_pairs, LostWrites.dynamic_mixed)
+            @test_throws ArgumentError DI.gradient(f, backend, A)
         end
         # Nothing is lost: these are not refused
         q = sum(abs2, X0)
         for (f, g) in ((LostWrites.dynamic_double, [0, 0, 4q]),
             (LostWrites.dynamic_read, [sum(X0), 0, q]),
             (LostWrites.dynamic_unread, [2A[1], 0, 0]))
+            f === LostWrites.dynamic_double && !single && continue
             @test DI.gradient(f, backend, A) ≈ g
             copyto!(LostWrites.X, X0)
         end
@@ -955,7 +994,7 @@ end
         # With a derivative for `x`, or when nothing of `a` is written there
         @test DI.gradient((a, x) -> inner(LostWrites.scaled, mode, x, a), backend, A,
             DI.Cache(copy(X0))) ≈ [4A[1] * A[3] * s, 0, 2A[1]^2 * s]
-        @test DI.gradient(
+        single && @test DI.gradient(
             LostWrites.on_constant(inner, LostWrites.doubled, mode), backend, A) ≈
               [0, 0, 8s]
         copyto!(LostWrites.X, X0)

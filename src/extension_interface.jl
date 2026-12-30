@@ -58,6 +58,7 @@ const _EXTENSION_INTERFACE = (
     :zero_tangent, :zero_tangent_batch,
     :_is_fwd_inactive,           # whether a type has no derivative
     :_new_from_components,       # an object like another one, with other fields
+    :_gives_value,
     :_tangent_prep,              # preparation that computes the tangent without the value
     :_copy_tangent!,             # writes a derivative in an array of the caller, zeros when there is none
     :_AUTO_FORWARD_LIMIT,        # largest number of directions chosen automatically

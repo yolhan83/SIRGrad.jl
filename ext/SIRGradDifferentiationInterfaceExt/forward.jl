@@ -198,6 +198,13 @@ end
     return SIRGradOneArgPushforwardPrep(p._sig, Val(W), SIRGrad._tangent_prep(p.fwdprep))
 end
 
+# For another number of directions than in the preparation, with or without the value as in it
+function _other_width(
+        prep::SIRGradOneArgPushforwardPrep, f::F, backend, x, ctx, B) where {F}
+    new = SIRGrad.prepare_pushforward(f, x, ctx...; backend = backend, width = B)
+    return SIRGrad._gives_value(prep.fwdprep.plan) ? new : SIRGrad._tangent_prep(new)
+end
+
 @inline function _pushforward_step(
         prep::SIRGradOneArgPushforwardPrep, f::F, x, dx, ctx::Tuple) where {F}
     y, dy = SIRGrad.value_and_pushforward(prep.fwdprep, f, x, dx, ctx...)
@@ -228,8 +235,7 @@ function DI.value_and_pushforward(
         y, dy = _pushforward_step(prep, f, x, tx[1], ctx)
         return (y, (dy, rest...))
     else
-        fwdprep = SIRGrad.prepare_pushforward(
-            f, x, ctx...; backend = backend, width = B)
+        fwdprep = _other_width(prep, f, backend, x, ctx, B)
         if B == 1
             y, dy = SIRGrad.value_and_pushforward(fwdprep, f, x, tx[1], ctx...)
             return (y, (_detach(dy, fwdprep.context_tangents),))
@@ -268,8 +274,7 @@ function DI.value_and_pushforward!(
         y = SIRGrad.value_and_pushforward!(prep.fwdprep, ty[1], f, x, tx[1], ctx...)[1]
         return (y, ty)
     else
-        fwdprep = SIRGrad.prepare_pushforward(
-            f, x, ctx...; backend = backend, width = B)
+        fwdprep = _other_width(prep, f, backend, x, ctx, B)
         if B == 1
             y = SIRGrad.value_and_pushforward!(fwdprep, ty[1], f, x, tx[1], ctx...)[1]
             return (y, ty)

@@ -101,7 +101,7 @@ struct _MemorySummary
     held::Set{_Site}                 # objects reached through another one, or by a variable that may also be another one
     known::Bool                      # false when the callee's code was not analyzed (`_unknown_summary`)
     maybe::Set{_Site}                # objects that code which was not analyzed receives: it may modify them
-    global_reads::Dict{UInt,Int}     # as in `_MemoryFlow`
+    read_globals::Set{UInt}          # as in `_MemoryFlow`
     # What functions only known when the program runs may write, called here or by the functions called
     dynamic::Vector{_MemoryAccess}
 end
@@ -148,9 +148,7 @@ struct _MemoryFlow
     current::Base.RefValue{Int}               # statement visited
     known::Base.RefValue{Bool}                # false if any callee's writes were not analyzed
     maybe::Set{_Site}                         # as in `_MemorySummary`
-    # The statement that reads each global, 0 when there are several, when it may run again, or when a function called reads
-    # the global too
-    global_reads::Dict{UInt,Int}
+    read_globals::Set{UInt}                   # globals that a statement reads, here or in the functions called
     dynamic::Vector{_MemoryAccess}            # as in `_MemorySummary`
 end
 
@@ -221,7 +219,7 @@ function _value(s::_MemoryFlow, o::Operand)::_Value
         # The binding itself is a memory that the program may write
         v = _Value()
         x = _binding_site(s, g.mod, g.name)
-        s.global_reads[x.id] = 0
+        push!(s.read_globals, x.id)
         push!(v.sites, x)
         return v
     end
@@ -605,8 +603,7 @@ end
 # The objects of the caller that a site of the summary of a function designates, `values` being those of its arguments
 function _direct_sites(s::_MemoryFlow, values::Vector{_Value}, x::_Site)::Set{_Site}
     if x.kind != _SITE_ARG
-        # The function called reads it too
-        s.global_reads[x.id] = 0
+        push!(s.read_globals, x.id)
         return Set{_Site}((x,))
     end
     found = values[Int(x.id)].sites
@@ -843,8 +840,7 @@ function _call_flow!(s::_MemoryFlow, out::_Value, id::Int, stmt::Expr, T::TypeRe
         g === nothing && return nothing
         x = _binding_site(s, g.mod, g.name)
         push!(out.sites, x)
-        k = isconst(g.mod, g.name) && isempty(s.loops) ? id : 0
-        get!(s.global_reads, x.id, k) == k || (s.global_reads[x.id] = 0)
+        push!(s.read_globals, x.id)
         _read_binding!(s, out, T)
     elseif f.f === Core.Intrinsics.pointerset && length(args) >= 2
         v = _value(s, args[2])
@@ -1123,7 +1119,7 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
         Set{_Site}(),
         Dict{UInt,Constant}(), _MemoryAccess[],
         Int[], Tuple{Int,Int}[], Dict{_Site,Set{UInt}}(), Ref(true), Ref(false), Ref(0),
-        Ref(0), Ref(true), Set{_Site}(), Dict{UInt,Int}(), _MemoryAccess[])
+        Ref(0), Ref(true), Set{_Site}(), Set{UInt}(), _MemoryAccess[])
     constants = _constant_edges!(Tuple{Operand,_FlowKey}[], index)
     while s.changed[]
         s.changed[] = false
@@ -1179,7 +1175,7 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
     return _MemorySummary(
         rules, s.accesses, s.objects, returned, fields, result, kept, _held_objects(s), s.known[],
         filter!(x -> x.kind != _SITE_LOCAL, s.maybe),
-        s.global_reads, s.dynamic)
+        s.read_globals, s.dynamic)
 end
 # Forward mode does not differentiate the code of such a function, so it makes no copy of what this code stores: a rule
 # looks at the derivatives that it writes into constant memory
@@ -1225,7 +1221,7 @@ function _unknown_summary(
     return _MemorySummary(_RuleTarget[], accesses, Dict{UInt,Constant}(), sites,
         # The result may be one of them, or an object that holds them
         Dict{UInt,Set{_Site}}(_PATH_DEEP => sites), every, Set{_Site}(), Set{_Site}(), false,
-        maybe ? copy(sites) : Set{_Site}(), Dict{UInt,Int}(),
+        maybe ? copy(sites) : Set{_Site}(), Set{UInt}(),
         # Its arguments may not have the types of a method: the function called is then chosen when the program runs
         _MemoryAccess[a for a in _dynamic_accesses(sites, every) if maybe])
 end
@@ -1248,7 +1244,7 @@ function _spread_varargs(
     return _MemorySummary(summary.rules, accesses, summary.objects,
         _spread(summary.returned, last, n), fields, _spread(summary.result, last, n),
         _spread(summary.kept, last, n), _spread(summary.held, last, n), summary.known,
-        _spread(summary.maybe, last, n), summary.global_reads,
+        _spread(summary.maybe, last, n), summary.read_globals,
         _spread(summary.dynamic, last, n))
 end
 function _spread(accesses::Vector{_MemoryAccess}, last::Int, n::Int)::Vector{_MemoryAccess}
@@ -1484,16 +1480,10 @@ function _is_held(x::_Site, flow::_MemorySummary)::Bool
     return any(y -> _may_be_same(x, y, flow.objects, false), flow.held)
 end
 # Whether forward mode misses, when the code runs, that a derivative is written into this constant memory: once it is stored
-# in an object, or read from a global by a statement, which makes a tangent for it as for a new array. This tangent is right
-# when nothing else gives access to the memory: all that the function writes and reads there goes through it.
+# in an object, or read from a global by a statement, which makes a tangent for it as for a new array. This tangent would
+# only be right for one pass: the global keeps what the function wrote there, and the next pass starts from it.
 function _hides_write(x::_Site, flow::_MemorySummary)::Bool
-    x.kind == _SITE_GLOBAL && haskey(flow.global_reads, x.id) || return _is_held(x, flow)
-    flow.global_reads[x.id] == 0 && return true
-    return any(flow.accesses) do a
-        y = a.site
-        y.kind == _SITE_GLOBAL && y.id != x.id &&
-            _share_memory(flow.objects[x.id], flow.objects[y.id])
-    end
+    return _is_held(x, flow) || x.kind == _SITE_GLOBAL && x.id in flow.read_globals
 end
 # The memory without shadow where an active value is written, and that may be read afterwards
 function _lost_write(flow::_MemorySummary, active::BitSet, arg_types::TypeList,
@@ -1529,9 +1519,6 @@ function _unchecked_writes(sci::StructuredIRCode, index::_AnalysisIndex, active:
         _loses_derivative(w, active) &&
             _is_read_back(w, flow, arg_types, config.aliased) || continue
         x = w.site
-        # Its tangent is right, whatever is written there
-        x.kind == _SITE_GLOBAL && haskey(flow.global_reads, x.id) &&
-            !_hides_write(x, flow) && continue
         v = x.kind == _SITE_ARG ? Operand(Argument(Int(x.id))) :
             Operand(_construct(_SharedObject, flow.objects[x.id].value))
         push!(get!(Vector{Operand}, out, w.idx), v)
@@ -1547,12 +1534,11 @@ function _check_forward_writes(sci::StructuredIRCode, active::BitSet, arg_types:
     isempty(active) && return nothing
     index = _analysis_index(sci)
     # A write that is only supposed is not a reason to refuse: the rest of forward mode does not need this analysis.
-    # This first flow does not look at what the functions called read.
     first_flow = _memory_flow(
         sci.entry, index, arg_types, config, world, false, active, false, false)
     any(
         a -> _loses_derivative(a, active) &&
-            (_is_held(a.site, first_flow) || haskey(first_flow.global_reads, a.site.id)),
+            _hides_write(a.site, first_flow),
         first_flow.accesses) ||
         return nothing
     flow = _memory_flow(
