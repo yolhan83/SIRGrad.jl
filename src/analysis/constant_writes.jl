@@ -593,6 +593,10 @@ end
 
 function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
         callees::Vector{Operand}, types::TypeList)
+    if s.config.forward && _is_inactive_sync_call(types)
+        push!(out.sites, _Site(_SITE_LOCAL, id % UInt, 0))
+        return nothing
+    end
     if !s.deep && !_holds_memory(T) && _is_effect_free_call(types, s.config, s.world)
         return _reading_call!(s, out, id, callees)
     end

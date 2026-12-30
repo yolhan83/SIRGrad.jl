@@ -1,6 +1,6 @@
 name = "SIRGrad"
 uuid = "92d21c81-0b52-4009-8238-f3f47393780a"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Yolhan Mannes"]
 
 [deps]

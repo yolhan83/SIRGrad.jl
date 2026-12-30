@@ -184,6 +184,7 @@ function _should_block_inlining_forward(
         interp::SIRGradInterpreter, mi::MethodInstance,
         f_val::FuncRef, arg_params::TypeList)::Bool
     if f_val.f === Core.kwcall && length(arg_params) >= 3
+        _is_sync_forward_call(f_val, arg_params) && return true
         _kw_enzyme_rule(
             f_val, TypeRef(Tuple{_raw_types(arg_params)...}), interp.config, true) !==
         :recurse &&
@@ -208,6 +209,7 @@ function _should_block_inlining_forward(
     (f_val.f === _unsetindex! || f_val.f === Base._unsetindex! ||
      f_val.f === Base.deepcopy) &&
         return true
+    _is_sync_forward_call(f_val, arg_params) && return true
     if f_val in _FWD_BLOCKED_MATH_FUNCS && any(arg_params) do p
         u = _unwrap_type(p).type
         u isa DataType && (u <: AbstractFloat || u <: Complex{<:AbstractFloat})

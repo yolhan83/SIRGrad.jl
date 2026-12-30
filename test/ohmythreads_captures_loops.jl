@@ -92,5 +92,72 @@ end
         return sum(y .* W)
     end
     @test check(macro_loop)
+    # Parallel unpacked reverse: disjoint read/write (`:shared`) and overlapping reads (`:private` stencil)
+    @test check(x -> (y = similar(x);
+    tforeach(i -> (xi = x[i]; y[i] = exp(-xi^2) * sin(xi)), eachindex(x));
+    sum(y .* W)))
+    function stencil_loop(x)
+        y = similar(x)
+        y[1] = x[1]
+        y[end] = x[end]
+        tforeach(2:(length(x) - 1)) do i
+            y[i] = 0.25 * x[i - 1] + 0.5 * x[i] + 0.25 * x[i + 1]
+        end
+        return sum(y .* W)
+    end
+    @test check(stencil_loop)
+    # In-place aliasing (`out === x`) in `tforeach` and `tmap!`
+    @test check(x -> (y = copy(x);
+    tforeach(i -> (y[i] = sin(y[i]) + y[i]^2), eachindex(y));
+    sum(y .*
+        W)))
+    @test check(x -> (y = copy(x); tmap!(t -> sin(t) + t^2, y, y); sum(y .* W)))
+    # Repeated calls reuse pooled per-chunk tapes without leaking state across calls
+    f_repeat(x) = (y = similar(x);
+    tforeach(
+        i -> (y[i] = exp(-x[i]^2) * sin(x[i])), eachindex(x));
+    sum(y .* W))
+    prep = DI.prepare_gradient(f_repeat, REV, X)
+    g1 = DI.gradient(f_repeat, prep, REV, X)
+    g2 = DI.gradient(f_repeat, prep, REV, X .+ 0.3)
+    @test g1 ≈ ForwardDiff.gradient(f_repeat, X)
+    @test g2 ≈ ForwardDiff.gradient(f_repeat, X .+ 0.3)
+    # `clear_plan_cache!()` also clears the extension's tape pool and sharing cache
+    ext = Base.get_extension(SIRGrad, :SIRGradOhMyThreadsExt)
+    @test !isempty(ext._TAPE_POOL) || !isempty(ext._SHARING_CACHE)
+    SIRGrad.clear_plan_cache!()
+    @test isempty(ext._TAPE_POOL)
+    @test isempty(ext._SHARING_CACHE)
+    # Alias present only in the last chunk (not in `parts[1]`)
+    function last_chunk_alias(x)
+        y = copy(x)
+        # First chunks hold fresh arrays; only the last element aliases `y`
+        refs = [i == length(x) ? y : fill(eltype(x)(i), 2) for i in eachindex(x)]
+        tforeach(refs; nchunks = 4) do r
+            r[1] = sin(r[1]) + y[2]
+        end
+        return sum(y .* W)
+    end
+    @test check(last_chunk_alias)
+    # Many chunks (`nchunks >> nthreads`) on a stencil with private shadows
+    function many_chunks_stencil(x)
+        y = similar(x)
+        y[1] = x[1]
+        y[end] = x[end]
+        tforeach(2:(length(x) - 1); nchunks = 32) do i
+            y[i] = 0.25 * x[i - 1] + 0.5 * x[i] + 0.25 * x[i + 1]
+        end
+        return sum(y .* W)
+    end
+    @test check(many_chunks_stencil)
+    # Two prepared gradients running concurrently to stress the tape pool
+    prep_a = DI.prepare_gradient(f_repeat, REV, X)
+    prep_b = DI.prepare_gradient(f_repeat, REV, X .+ 0.5)
+    ref_a = ForwardDiff.gradient(f_repeat, X)
+    ref_b = ForwardDiff.gradient(f_repeat, X .+ 0.5)
+    ta = Threads.@spawn [DI.gradient(f_repeat, prep_a, REV, X) for _ in 1:4]
+    tb = Threads.@spawn [DI.gradient(f_repeat, prep_b, REV, X .+ 0.5) for _ in 1:4]
+    @test all(g -> g ≈ ref_a, fetch(ta))
+    @test all(g -> g ≈ ref_b, fetch(tb))
 end
 end # module
