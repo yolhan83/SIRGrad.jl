@@ -269,6 +269,17 @@ end
 
 @noinline _unreachable() = throw(ErrorException("SIRGrad: unreachable code was reached. Please report it as a bug."))
 
+function _is_foreign_task_call(x::Expr)::Bool
+    x.head === :call && isdefined(Core, :_task) && length(x.args) == 4 || return false
+    a1 = x.args[1]
+    is_task = a1 === getfield(Core, :_task) ||
+              (a1 isa GlobalRef && a1.mod === Core && a1.name === :_task)
+    is_task || return false
+    a4 = x.args[4]
+    return a4 isa Core.CodeInstance ||
+           (a4 isa QuoteNode && a4.value isa Core.CodeInstance)
+end
+
 function _rewrite_codeinfo_for_inference(@nospecialize(x))
     if x isa Argument
         return Core.SlotNumber(x.n)
@@ -277,13 +288,7 @@ function _rewrite_codeinfo_for_inference(@nospecialize(x))
             return Expr(
                 :call, Any[_rewrite_codeinfo_for_inference(a)
                            for a in x.args[2:end]]...)
-        elseif x.head === :call && isdefined(Core, :_task) &&
-               length(x.args) == 4 &&
-               (x.args[1] === getfield(Core, :_task) ||
-                (x.args[1] isa GlobalRef && x.args[1].mod === Core &&
-                 x.args[1].name === :_task)) &&
-               (x.args[4] isa Core.CodeInstance ||
-                (x.args[4] isa QuoteNode && x.args[4].value isa Core.CodeInstance))
+        elseif _is_foreign_task_call(x)
             # A `CodeInstance` attached by `SIRGradInterpreter` is foreign (never codegen'd);
             # drop it so Julia's native compiler attaches a runnable one.
             return Expr(
