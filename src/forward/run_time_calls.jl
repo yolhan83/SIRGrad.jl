@@ -205,3 +205,75 @@ function forward_apply(config::SIRGradConfig, f, df, conts::Tuple, dconts::Tuple
     end
     return forward_call(config, f, df, xs, dxs)
 end
+
+#=============================================================================
+ Constant memory given to a function chosen when the program runs
+
+ A constant array stored in a structure has a tangent there, made of zeros. When this function writes a derivative into it,
+ a read of the array itself would miss it.
+=============================================================================#
+
+@noinline function _check_constants(constants::Tuple, xs::Tuple, dxs::Tuple)
+    memory = Base.IdSet{Any}()
+    foreach(c -> _collect_memory!(memory, _constant_value_of(c)), constants)
+    seen = Base.IdSet{Any}()
+    for (x, dx) in zip(xs, dxs)
+        dx isa TangentBatch ? foreach(d -> _check_parts(memory, seen, x, d), dx.vals) :
+        _check_parts(memory, seen, x, dx)
+    end
+    return nothing
+end
+_constant_value_of(c) = c
+_constant_value_of(c::_SharedObject) = _shared_value(c)
+# Two arrays may share their elements, as `x` and `vec(reshape(x, 2, 2))`
+_memory_of(@nospecialize(x)) = x isa Array ? getfield(x, :ref).mem : x
+_has_parts(@nospecialize(x)) = !(_is_value_type(typeof(x)) || x isa Function && isbits(x))
+function _collect_memory!(memory::Base.IdSet{Any}, @nospecialize(x))
+    _has_parts(x) && !(_memory_of(x) in memory) || return nothing
+    ismutable(x) && push!(memory, _memory_of(x))
+    _each_part(p -> _collect_memory!(memory, p), x)
+    return nothing
+end
+function _each_part(f::F, @nospecialize(x)) where {F}
+    if x isa Union{Array,Memory}
+        _is_value_type(eltype(x)) || foreach(i -> isassigned(x, i) && f(x[i]), eachindex(x))
+    elseif !(x isa AbstractGPUArray)
+        foreach(i -> isdefined(x, i) && f(getfield(x, i)), 1:nfields(x))
+    end
+    return nothing
+end
+# `dx` has the form of `x`
+function _check_parts(
+        memory::Base.IdSet{Any}, seen::Base.IdSet{Any}, @nospecialize(x), @nospecialize(dx))
+    dx === nothing && return nothing
+    if _has_parts(x) && _memory_of(x) in memory
+        _is_zero_everywhere(Base.IdSet{Any}(), dx) || _throw_const_write()
+        return nothing
+    end
+    _has_parts(x) && typeof(x) === typeof(dx) && !(dx in seen) || return nothing
+    ismutable(dx) && push!(seen, dx)
+    if x isa Union{Array,Memory}
+        _is_value_type(eltype(x)) && return nothing
+        for i in eachindex(x)
+            isassigned(x, i) && isassigned(dx, i) &&
+                _check_parts(memory, seen, x[i], dx[i])
+        end
+    elseif !(x isa AbstractGPUArray)
+        for i in 1:nfields(x)
+            isdefined(x, i) && isdefined(dx, i) &&
+                _check_parts(memory, seen, getfield(x, i), getfield(dx, i))
+        end
+    end
+    return nothing
+end
+function _is_zero_everywhere(seen::Base.IdSet{Any}, @nospecialize(dx))::Bool
+    dx isa Union{Nothing,AbstractFloat,Complex} && return _is_zero_tangent(dx)
+    dx isa AbstractArray{<:Union{AbstractFloat,Complex}} && return _is_zero_tangent(dx)
+    _has_parts(dx) && !(dx in seen) || return true
+    ismutable(dx) && push!(seen, dx)
+    zero = Ref(true)
+    _each_part(p -> zero[] &= _is_zero_everywhere(seen, p), dx)
+    return zero[]
+end
+push!(_INACTIVE_CALLS, FuncRef(_check_constants))
+EnzymeRules.inactive(::typeof(_check_constants), args...) = nothing

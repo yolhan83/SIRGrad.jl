@@ -17,13 +17,14 @@ function ForwardADPrep{I}(plan::P, s::S) where {I,P<:AbstractForwardADPlan,S<:Tu
 end
 
 # Select a cached entry point without copying the context buffers.
-struct _TangentOnly{C<:_AbstractForwardClosure} <: AbstractForwardADPlan
+struct _TangentOnly{C<:_AbstractForwardClosure,Modified} <: AbstractForwardADPlan
     closure::C
+    modified::Val{Modified}
 end
 @inline _tangent_prep(p::ForwardADPrep{true}) = p
 @inline _tangent_prep(p::ForwardADPrep{false,<:_TangentOnly}) = p
 @inline _tangent_prep(p::ForwardADPrep{false}) = ForwardADPrep{false}(
-    _TangentOnly(p.plan.tangent_closure), p.context_tangents)
+    _TangentOnly(p.plan.tangent_closure, p.plan.modified), p.context_tangents)
 
 # Contexts are constant, but a mutable one may be used as a scratch buffer and then needs a tangent
 @inline _context_tangent(c) = isbits(c) ? nothing : zero_tangent(c)
@@ -179,12 +180,41 @@ I,P<:AbstractForwardADPlan} = prep.context_tangents
 @inline _forward_context_tangents(
 prep::ForwardADPrep, input) = _reverse_buffer(prep.context_tangents, input)
 
+# Whether the function modifies the argument at this position of its signature. Known from the type of the plan: the others
+# pay nothing.
+@inline _modifies(plan::AbstractForwardADPlan, position::Int) = _is_position(
+    plan.modified, position)
+@inline _is_position(::Val{Modified}, position::Int) where {Modified} = position in Modified
+
+# Calls the closure of a function that modifies `x`. The direction `d` belongs to the caller, who may use it again (the
+# columns of a Jacobian): the closure modifies a copy. `x` itself is given to the function, which may also reach it
+# otherwise, then gets its content back, as in reverse mode. The value may hold some of `x`: its final content is
+# written back last, unless the caller only wants the derivative.
+@inline function _call_and_restore(call::F, plan::AbstractForwardADPlan, x, d) where {F}
+    saved = _save_memory(x)
+    y, dy = call(_own_direction(d))
+    result = _gives_value(plan) ? _save_result(y) : nothing
+    _restore_memory!(saved)
+    _restore_memory!(result)
+    return (y, dy)
+end
+@inline _gives_value(::AbstractForwardADPlan) = true
+@inline _gives_value(::_TangentOnly) = false
+# Of the same type: the closure takes no other. One copy for each direction, as the caller may give the same array twice.
+@inline _own_direction(d::TangentBatch) = TangentBatch(map(_own_direction, d.vals))
+@inline function _own_direction(d::D) where {D}
+    D <: Union{Array,AbstractGPUArray} && _is_value_type(eltype(D)) && return copy(d)
+    return _is_value_type(D) ? d : deepcopy(d)
+end
+
 @inline function execute_forward!(
         prep::ForwardADPrep{false}, f::F, x, dx, contexts::Vararg{Any,N}) where {F,N}
     _check_tangent(x, dx)
     ctx = _forward_contexts(prep, map(_unwrap_arg, contexts))
     s = map(reset_tangent, _forward_context_tangents(prep, (f, x, dx, ctx)))
-    return prep.plan.closure(f, x, ctx..., nothing, to_tangent(x, dx), s...)
+    call(d) = prep.plan.closure(f, x, ctx..., nothing, d, s...)
+    d = to_tangent(x, dx)
+    return _modifies(prep.plan, 2) ? _call_and_restore(call, prep.plan, x, d) : call(d)
 end
 
 # `dy` is the tangent of `y` on input and is overwritten by the result
@@ -194,7 +224,9 @@ end
     _check_tangent(x, dx)
     ctx = _forward_contexts(prep, map(_unwrap_arg, contexts))
     s = map(reset_tangent, _forward_context_tangents(prep, (f!, y, dy, x, dx, ctx)))
-    prep.plan.closure(f!, y, x, ctx..., nothing, dy, to_tangent(x, dx), s...)
+    call(d) = (prep.plan.closure(f!, y, x, ctx..., nothing, dy, d, s...); (y, nothing))
+    d = to_tangent(x, dx)
+    _modifies(prep.plan, 3) ? _call_and_restore(call, prep.plan, x, d) : call(d)
     return nothing
 end
 
@@ -205,7 +237,9 @@ end
     ctx = _forward_contexts(prep, map(_unwrap_arg, contexts))
     s = map(c -> reset_tangent_batch(Val(B), c),
         _forward_context_tangents(prep, (f, x, dx, ctx)))
-    return prep.plan.closure(f, x, ctx..., nothing, to_tangent_batch(Val(B), x, dx), s...)
+    call(d) = prep.plan.closure(f, x, ctx..., nothing, d, s...)
+    d = to_tangent_batch(Val(B), x, dx)
+    return _modifies(prep.plan, 2) ? _call_and_restore(call, prep.plan, x, d) : call(d)
 end
 
 @inline function execute_forward_inplace_batch!(
@@ -216,7 +250,9 @@ end
     ctx = _forward_contexts(prep, map(_unwrap_arg, contexts))
     s = map(c -> reset_tangent_batch(Val(B), c),
         _forward_context_tangents(prep, (f!, y, dy, x, dx, ctx)))
-    prep.plan.closure(f!, y, x, ctx..., nothing, dy, to_tangent_batch(Val(B), x, dx), s...)
+    call(d) = (prep.plan.closure(f!, y, x, ctx..., nothing, dy, d, s...); (y, nothing))
+    d = to_tangent_batch(Val(B), x, dx)
+    _modifies(prep.plan, 3) ? _call_and_restore(call, prep.plan, x, d) : call(d)
     return nothing
 end
 

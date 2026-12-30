@@ -100,9 +100,23 @@ function _forward_call!(
         _forward_builtin!(c)
     elseif c.ct.type === Nothing && _is_nothing(c.df) && !_writes_derivative(c)
         primal!()
+    elseif haskey(b.unchecked, idx)
+        _forward_checked!(c, b.unchecked[idx])
     else
         _forward_function!(c)
     end
+    return nothing
+end
+
+# A call that may write a derivative into these constants: see `_check_constants`
+function _forward_checked!(call::_FwdCall, constants::Vector{Operand})
+    # The tangents that the call receives are those to look at afterwards
+    c = _with_tangents(call, call.df, _materialize_tangents!(call))
+    _forward_function!(c)
+    values = Operand[_val(c.e, x) for x in constants]
+    _emit!(c,
+        Expr(:call, _check_constants, _emit_tuple!(c, values), _emit_tuple!(c, c.vals),
+            _emit_tuple!(c, c.ds)), TypeRef(Nothing))
     return nothing
 end
 
@@ -581,6 +595,7 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
         _forward_split!(c)
     else
         # Argument types are not concrete: resolve the rule at run time
+        b.dynamic = true
         _emit_rule!(c, forward_call, Operand[Operand(b.config), c.f, c.df])
     end
     return nothing

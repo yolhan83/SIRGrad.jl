@@ -222,8 +222,11 @@ function DI.value_and_pushforward(
         y, ty = SIRGrad.value_and_pushforward_batch(prep.fwdprep, f, x, tx, ctx...)
         return (y, _detach_batch(ty, prep.fwdprep.context_tangents))
     elseif W == 1
-        results = map(dx -> _pushforward_step(prep, f, x, dx, ctx), tx)
-        return (first(results)[1], map(last, results))
+        # The value comes last: when it is `x`, which `f` modifies, `x` keeps its final content
+        tangent = _tangent_prep(prep)
+        rest = map(dx -> _pushforward_step(tangent, f, x, dx, ctx)[2], Base.tail(tx))
+        y, dy = _pushforward_step(prep, f, x, tx[1], ctx)
+        return (y, (dy, rest...))
     else
         fwdprep = SIRGrad.prepare_pushforward(
             f, x, ctx...; backend = backend, width = B)
@@ -257,10 +260,13 @@ function DI.value_and_pushforward!(
         return (y, ty)
     elseif W == 1
         SIRGrad._check_forward_buffers(ty, nothing, x, tx)
-        ys = map(
-            (dy, dx) -> SIRGrad.value_and_pushforward!(prep.fwdprep, dy, f, x, dx, ctx...)[1],
-            ty, tx)
-        return (first(ys), ty)
+        # As above
+        tangent = _tangent_prep(prep).fwdprep
+        foreach(
+            (dy, dx) -> SIRGrad.value_and_pushforward!(tangent, dy, f, x, dx, ctx...),
+            Base.tail(ty), Base.tail(tx))
+        y = SIRGrad.value_and_pushforward!(prep.fwdprep, ty[1], f, x, tx[1], ctx...)[1]
+        return (y, ty)
     else
         fwdprep = SIRGrad.prepare_pushforward(
             f, x, ctx...; backend = backend, width = B)

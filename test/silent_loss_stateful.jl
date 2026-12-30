@@ -324,10 +324,11 @@ for i in 1:3
 end;
 s)
 reads_in_task(a, b) = fetch(Threads.@spawn sum(a))
+@noinline in_second!(xs...) = (xs[2][1] = 0; nothing)
 @testset "Arguments that a function modifies" begin
-    modified(f) = SIRGrad._call_params(
+    modified(f; forward = false) = SIRGrad._call_params(
         SIRGrad.TypeRef(Tuple{typeof(f),Vector{Float64},Vector{Float64}}),
-        SIRGrad.SIRGradConfig(), Base.get_world_counter()).mutated
+        SIRGrad.SIRGradConfig(; forward), Base.get_world_counter()).mutated
     @test modified(in_loop!) == [2, 3]
     @test modified(in_list!) == [2, 3]
     @test 2 in modified(in_copy!)
@@ -335,6 +336,8 @@ reads_in_task(a, b) = fetch(Threads.@spawn sum(a))
     @test 2 in modified(in_task!)
     @test isempty(modified(only_reads))
     @test isempty(modified(reads_in_task))
+    # The forward mode keeps the variable arguments in one tuple
+    @test 3 in modified(in_second!) && 3 in modified(in_second!; forward = true)
 end
 
 @noinline copy_first!(r) = (r[1] = r[2]; nothing)
