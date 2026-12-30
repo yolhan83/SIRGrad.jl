@@ -880,8 +880,15 @@ function _looped(::typeof(Base.Broadcast.materialize), c::_CallSite)
               _has_own_loop(FuncRef(copy), TypeList((B.type,)), B)
         own && _refuse_own_loop(B, R, c.config)
     end
+    # Inside a device kernel (`overlay !== nothing`), `materialize` cannot build `_BCShadow`
+    # with heap-allocated `Base.RefValue`s; lower tuple and 0-D broadcasts to scalar loops.
+    device_scalar_bc = c.config.overlay !== nothing &&
+                       (B.type <: Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tuple}} ||
+                        B.type <:
+                        Base.Broadcast.Broadcasted{<:Base.Broadcast.AbstractArrayStyle{0}})
     in_loop = active || _has_struct_elements(B, c.numbers) ||
               _is_array_broadcast(B) && _has_dual_numbers(B) ||
+              device_scalar_bc ||
               B.type <: Base.Broadcast.Broadcasted{Base.Broadcast.Style{Tuple}} &&
               !(_has_only_numbers(B, c.numbers) && !_has_struct_values(B, c.numbers) &&
                 _has_only_numbers(_result_type(c), c.numbers))

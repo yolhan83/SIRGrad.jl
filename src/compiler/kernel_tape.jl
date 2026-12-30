@@ -371,13 +371,90 @@ Base.nameof(k::ForwardKernel) = Symbol(_label(k.f), " (derivative)")
 @inline _without_first(::Val{N}, xs::Tuple) where {N} = ntuple(
     k -> xs[k + N], Val(fieldcount(typeof(xs)) - N))
 
-# Atomic operations work on numbers of the processor: an element made of several is added part by part
+# Atomic operations work on numbers of the processor: an element made of several is added part by part.
+# Flatten struct fields at compile time without splatting so GPUCompiler never sees `_apply_iterate`.
+function _collect_part_exprs!(out::Vector{Any}, expr, @nospecialize(T))
+    if T <: Base.IEEEFloat
+        push!(out, expr)
+    elseif T <: Complex
+        push!(out, :(real($expr)))
+        push!(out, :(imag($expr)))
+    elseif T === Nothing || T <: Integer
+        return out
+    elseif isstructtype(T)
+        for i in 1:fieldcount(T)
+            _collect_part_exprs!(out, :(getfield($expr, $i)), fieldtype(T, i))
+        end
+    end
+    return out
+end
 @inline _parts(x::Base.IEEEFloat) = (x,)
 @inline _parts(x::Complex) = (real(x), imag(x))
 @inline _parts(::Union{Nothing,Integer}) = ()
 @inline @generated function _parts(x::T) where {T}
-    isstructtype(T) || return ()
-    return Expr(:tuple, (:(_parts(getfield(x, $i))...) for i in 1:fieldcount(T))...)
+    isstructtype(T) || return :(())
+    exprs = Any[]
+    _collect_part_exprs!(exprs, :x, T)
+    return Expr(:tuple, exprs...)
+end
+# Whether an element of type `T` is only made of such numbers, all of one type
+function _part_type(@nospecialize(T))
+    T <: Base.IEEEFloat && return T
+    isstructtype(T) && fieldcount(T) > 0 || return nothing
+    Fs = map(_part_type, fieldtypes(T))
+    return all(F -> F === Fs[1], Fs) ? Fs[1] : nothing
+end
+function _is_summable(@nospecialize(T))::Bool
+    T <: Base.IEEEFloat && return true
+    isbitstype(T) && isstructtype(T) && fieldcount(T) > 0 || return false
+    F = _part_type(T)
+    return F !== nothing && sizeof(T) % sizeof(F) == 0
+end
+# Emit `device_atomic_add!` calls using `fieldoffset(T, j)` in bytes so internal padding
+# (e.g. SIMD-aligned fields) and `Nothing` cotangent leaves (inactive fields anywhere in the
+# struct) always land at the exact memory slot.
+function _emit_struct_adds!(stmts::Vector{Any}, data_sym::Symbol, expr,
+        @nospecialize(T), @nospecialize(X), @nospecialize(F),
+        base_sym::Symbol, byte_offset::Int)
+    X === Nothing && return stmts
+    sz = sizeof(F)
+    if T <: Base.IEEEFloat
+        byte_offset % sz == 0 ||
+            error("SIRGrad internal error: unaligned field offset $byte_offset for `$F`")
+        slot = byte_offset ÷ sz + 1
+        push!(stmts,
+            :(device_atomic_add!($data_sym, convert($T, $expr), $base_sym + $slot)))
+    elseif T <: Complex
+        byte_offset % sz == 0 ||
+            error("SIRGrad internal error: unaligned field offset $byte_offset for `$F`")
+        o1 = byte_offset ÷ sz + 1
+        o2 = o1 + 1
+        push!(stmts,
+            :(device_atomic_add!($data_sym, convert($F, real($expr)), $base_sym + $o1)))
+        push!(stmts,
+            :(device_atomic_add!($data_sym, convert($F, imag($expr)), $base_sym + $o2)))
+    elseif isstructtype(T)
+        for j in 1:fieldcount(T)
+            FT = fieldtype(T, j)
+            FX = fieldtype(X, j)
+            off = byte_offset + Int(fieldoffset(T, j))
+            _emit_struct_adds!(
+                stmts, data_sym, :(getfield($expr, $j)), FT, FX, F, base_sym, off)
+        end
+    end
+    return stmts
+end
+@inline @generated function _atomic_add_struct!(
+        raw_data, x::X, ::Type{T}, i::Int) where {X,T}
+    F = _part_type(T)
+    F === nothing && return :nothing
+    stride = sizeof(T) ÷ sizeof(F)
+    stmts = Any[
+        :(data = reinterpret($F, raw_data)),
+        :(base = (i - 1) * $stride)
+    ]
+    _emit_struct_adds!(stmts, :data, :x, T, X, F, :base, 0)
+    return Expr(:block, stmts..., :nothing)
 end
 """
     atomic_add!(a::KernelArray, x, i::Int)
@@ -387,16 +464,22 @@ end
 @inline function atomic_add!(a::KernelArray{T}, x, i::Int) where {T}
     T <: Base.IEEEFloat && x isa Number && !(x isa Complex) &&
         return device_atomic_add!(a.data, convert(T, x), i)
-    parts = _parts(x)
-    data = T <: Base.IEEEFloat ? a.data : reinterpret(typeof(parts[1]), a.data)
-    return _add_parts!(data, parts, (i - 1) * length(parts))
+    if T <: Base.IEEEFloat
+        parts = _parts(x)
+        return _add_parts!(a.data, parts, (i - 1) * length(parts))
+    end
+    return _atomic_add_struct!(a.data, x, T, i)
 end
 @inline atomic_add!(a::_SliceArray, x, i::Int) = atomic_add!(
     KernelArray(a.data.data), x, a.data.offset + i)
-@inline _add_parts!(data, ::Tuple{}, start::Int) = nothing
-@inline function _add_parts!(data, parts::Tuple, start::Int)
-    device_atomic_add!(data, convert(eltype(data), parts[1]), start + 1)
-    return _add_parts!(data, Base.tail(parts), start + 1)
+# Unroll part-by-part atomic adds with `@generated` so large isbits structs never hit
+# Julia's recursive inlining limit inside GPUCompiler.
+@inline @generated function _add_parts!(data, parts::Tuple, start::Int)
+    N = fieldcount(parts)
+    N == 0 && return :nothing
+    stmts = [:(device_atomic_add!(data, convert(eltype(data), parts[$i]), start + $i))
+             for i in 1:N]
+    return Expr(:block, stmts..., :nothing)
 end
 "The atomic sum of a back end, for one number. Its method is in the extension for KernelInterface."
 function device_atomic_add! end
@@ -412,19 +495,6 @@ end
     dxs[1] === nothing || dxs[2] === nothing ||
         ntuple(b -> atomic_add!(dxs[1].vals[b], dxs[2].vals[b], xs[3]), Val(B))
     return nothing, nothing
-end
-# Whether an element of type `T` is only made of such numbers, all of one type
-function _is_summable(@nospecialize(T))::Bool
-    T <: Base.IEEEFloat && return true
-    isbitstype(T) && isstructtype(T) && fieldcount(T) > 0 || return false
-    F = _part_type(T)
-    return F !== nothing && sizeof(T) % sizeof(F) == 0
-end
-function _part_type(@nospecialize(T))
-    T <: Base.IEEEFloat && return T
-    isstructtype(T) && fieldcount(T) > 0 || return nothing
-    Fs = map(_part_type, fieldtypes(T))
-    return all(F -> F === Fs[1], Fs) ? Fs[1] : nothing
 end
 
 @inline prim_getindex_rev!(::KernelArray, ::Nothing, idx...) = nothing
