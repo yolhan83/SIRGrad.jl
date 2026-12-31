@@ -112,14 +112,15 @@ function _make_closure(types::TypeList, flags::Vector{Bool}, config::SIRGradConf
         return Operand(_FailedDerivative(sprint(showerror, err)))
     end
     closure = try
-        _to_static_closure(plan.closure.oc)
+        _to_static_closure(_opaque_closure(plan))
     catch
         _rethrow_interrupt()
         # A function that calls itself, on a CPU
         return Operand(plan.closure)
     end
     _always_inline!(closure)
-    return Operand(_StaticForwardClosure(closure))
+    return Operand(_construct(
+        _FromFields(), _StaticForwardClosure{typeof(closure)}, closure))
 end
 
 _field!(c::_CallSite, x::Operand, k::Int, T::TypeRef)::Operand = _insert_before!(

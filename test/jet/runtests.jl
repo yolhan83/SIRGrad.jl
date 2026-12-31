@@ -3,6 +3,7 @@ using JET
 using SIRGrad
 import ComponentArrays, DifferentiationInterface, OhMyThreads
 include("extensions.jl")
+include("rules.jl")
 
 function _is_concrete_oc_call(r)
     r isa JET.RuntimeDispatchReport || return false
@@ -131,6 +132,162 @@ end
     # calls that a kernel cannot make (`kernel_derivative`).
     @test counts == Dict(
         "src/forward/run_time_calls.jl" => 3, "src/core/static.jl" => 30)
+end
+
+# The two test sets above do not see the code that SIRGrad generates beyond the first order. A type lost there costs little by
+# itself, but the derivative of this code no longer knows any type: each order makes it worse.
+# In the code generated for a derivative, the calls of a method chosen at run time from an argument of unknown type
+function untyped_calls(oc, sig)
+    typed = applicable(Base.code_typed_opaque_closure, oc, sig) ?
+            Base.code_typed_opaque_closure(oc, sig) : Base.code_typed_opaque_closure(oc)
+    src = first(only(typed))
+    found = String[]
+    function type(a)
+        a isa Core.SSAValue ? SIRGrad.widen_type(src.ssavaluetypes[a.id]) :
+        a isa Core.Argument && a.n > 1 ? fieldtype(sig, a.n - 1) : Union{}
+    end
+    for stmt in src.code
+        Meta.isexpr(stmt, :(=)) && (stmt = stmt.args[2])
+        Meta.isexpr(stmt, :call) || continue
+        f = SIRGrad._resolve_gr_val(stmt.args[1])
+        f isa Union{Core.Builtin,Core.IntrinsicFunction} && f !== invoke && continue
+        any(a -> type(a) === Any, stmt.args[2:end]) && push!(found, string(f))
+    end
+    return found
+end
+_nested_loop(x) = (s = zero(eltype(x));
+for i in eachindex(x)
+    s += x[i]^4
+end;
+s)
+_nested_gradient(x) = sum(DifferentiationInterface.gradient(_nested_loop, AutoSIRGrad(), x))
+const _NESTED_X = [1.0, 2.0, 3.0]
+const _PREP1 = DifferentiationInterface.prepare_gradient(
+    _nested_loop, AutoSIRGrad(), _NESTED_X)
+function _prepared_g1(x)
+    sum(DifferentiationInterface.gradient(
+        _nested_loop, _PREP1, AutoSIRGrad(), x))
+end
+const _PREP2 = DifferentiationInterface.prepare_gradient(
+    _prepared_g1, AutoSIRGradForward(chunksize = 2), _NESTED_X)
+function _prepared_g2(x)
+    sum(DifferentiationInterface.gradient(
+        _prepared_g1, _PREP2, AutoSIRGradForward(chunksize = 2), x))
+end
+_with_prep(f, prep, b) = x -> sum(DifferentiationInterface.gradient(f, prep, b, x))
+function untyped_calls_of_plans()
+    ocs = [SIRGrad._opaque_closure(e.plan)
+           for cache in (SIRGrad._FWD_PLAN_CACHE, SIRGrad._OPAQUE_PLAN_CACHE)
+           for e in values(cache) if e.plan isa SIRGrad.ForwardADPlan]
+    @test length(ocs) > 1
+    return reduce(vcat, [untyped_calls(oc, typeof(oc).parameters[1]) for oc in ocs])
+end
+@testset "The code of a derivative of higher order has no call without types" begin
+    DI = DifferentiationInterface
+    F, x = AutoSIRGradForward(chunksize = 2), _NESTED_X
+    # The reverse mode prepared in the function: Julia does not see the type of its plan
+    SIRGrad.clear_plan_cache!()
+    @test DI.gradient(_nested_gradient, F, x) == 12 .* x .^ 2
+    @test untyped_calls_of_plans() == String[]
+    # Third order. A preparation in forward mode has the number of directions in its type, which depends on the length of
+    # `x`: it is made outside.
+    SIRGrad.clear_plan_cache!()
+    @test DI.gradient(_prepared_g2, F, x) == 24 .* x
+    @test untyped_calls_of_plans() == String[]
+    # The same preparations, captured by closures
+    c1 = _with_prep(_nested_loop, _PREP1, AutoSIRGrad())
+    c2 = _with_prep(c1, DI.prepare_gradient(c1, F, x), F)
+    SIRGrad.clear_plan_cache!()
+    @test DI.gradient(c2, F, x) == 24 .* x
+    @test untyped_calls_of_plans() == String[]
+end
+
+# A rule whose result has no concrete type: its plan is looked up when the program runs, and the type of a preparation holds
+# that of the plan. The emission gives this type back (`_unpack_result!`).
+const ABSTRACT_RULES = Set(["forward_rule(prepare_gradient_nokwarg)"])
+const DYNAMIC_RULES = Set([
+    # The same look-up of a plan
+    "forward_rule(prepare_gradient_nokwarg)", "_call_opaque", "forward_rule(_call_opaque)",
+    # The zero of a tape that holds factorizations: a function that goes through any object calls itself on types too deep for
+    # inference. Its result has the type of the object.
+    "zero_tangent_batch", "to_tangent_batch"])
+@testset "The rules, with the types of the calls that SIRGrad emits" begin
+    SIRGrad.clear_plan_cache!()
+    empty!(SIRGrad._CLOSURE_SOURCES)
+    RuleChecks.differentiate_captured()
+    calls, open = RuleChecks.emitted_calls()
+    @test open == String[]
+    RuleChecks.differentiate_inside()
+    calls = first(RuleChecks.emitted_calls())
+    @test length(calls) > 1000
+    abstract, dynamic = Set{String}(), Set{String}()
+    for (f, tt) in calls
+        name = RuleChecks.call_name(f, tt)
+        RuleChecks.is_closed(Base.infer_return_type(f, tt)) || push!(abstract, name)
+        isempty(JET.get_reports(JET.report_opt(f, tt; target_modules = (SIRGrad,)))) ||
+            push!(dynamic, name)
+    end
+    # Included, and not equal: where inference stops depends on the version of Julia
+    @test setdiff(abstract, ABSTRACT_RULES) == Set{String}()
+    @test setdiff(dynamic, DYNAMIC_RULES) == Set{String}()
+end
+
+# Reverse mode around a derivative is not closed: `_run_opaque` looks up the plan of the closure that it runs, and the types of
+# this plan and of its tape are only known when the program runs. What reads them has no types either. This list may only
+# get shorter.
+const REVERSE_OPEN_CALLS = Set([
+    "augmented_rule(_run_opaque)", "reverse_rule(_run_opaque)", "_lanes_rule",
+    "_plan_of_run", "_function_of", "forward_rule(_new_record)",
+    "forward_rule(_called_record)", "forward_call", "_constant_tangents",
+    "_check_constants", "_forward_return", "_forward_return_batch",
+    "tangent_getfield", "tangent_getfield_batch", "to_tangent", "zero_tangent",
+    # The shadows and the saved content of the preparation, which holds the tape
+    "_as_shadow", "push_tape!", "pop_tape!", "forward_rule(push_tape!)",
+    "_save_memory", "_restore_memory!",
+    "augmented_rule(_reverse_buffer)"])
+@testset "The rules, with reverse mode around a derivative" begin
+    for run in RuleChecks.reverse_around()
+        SIRGrad.clear_plan_cache!()
+        empty!(SIRGrad._CLOSURE_SOURCES)
+        run()
+        calls, open = RuleChecks.emitted_calls()
+        found = Set{String}(open)
+        for (f, tt) in calls
+            RuleChecks.is_closed(Base.infer_return_type(f, tt)) &&
+                isempty(JET.get_reports(JET.report_opt(
+                    f, tt; target_modules = (SIRGrad,)))) ||
+                push!(found, RuleChecks.call_name(f, tt))
+        end
+        @test setdiff(found, REVERSE_OPEN_CALLS, DYNAMIC_RULES) == Set{String}()
+    end
+end
+
+# What protects the orders that are not tested: the derivative of the code of an order only calls the rules of this code. A rule
+# that calls another function, or a call whose types depend on the number of arguments (it doubles at each order, and
+# Julia does not infer `f(xs...)` beyond 32), would show as a new name or a call without types.
+@testset "The rules are closed: a new order needs no new rule" begin
+    sixth_powers(x) = (s = zero(eltype(x));
+    for i in eachindex(x)
+        s += x[i]^6
+    end;
+    s)
+    F, x = AutoSIRGradForward(chunksize = 2), [1.0, 2.0, 0.5]
+    known = Set{String}()
+    for (k, f) in enumerate(RuleChecks.nested_derivatives(sixth_powers, x, 5))
+        order = k + 1
+        SIRGrad.clear_plan_cache!()
+        empty!(SIRGrad._CLOSURE_SOURCES)
+        g = DifferentiationInterface.gradient(f, F, x)
+        @test g ≈ prod((7 - order):6) .* x .^ (6 - order)
+        calls, open = RuleChecks.emitted_calls()
+        names = Set(RuleChecks.call_name(c...) for c in calls)
+        @test open == String[]
+        @test untyped_calls_of_plans() == String[]
+        # The rule of a call of a closure, met at order 3, looks its plan up: its own derivative holds this call
+        order == 4 && @test issubset(setdiff(names, known), ["_plan_of_opaque"])
+        order == 5 && @test setdiff(names, known) == Set{String}()
+        union!(known, names)
+    end
 end
 
 # Those for kernels are checked in `test/kernels`

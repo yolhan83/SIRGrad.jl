@@ -111,6 +111,41 @@ end
     lanes = [:(getfield(getfield(dx.vals, $b), $qf, $(rargs...))) for b in 1:B]
     return :(TangentBatch($(Expr(:tuple, lanes...))))
 end
+# Above the generated functions that call it. The expression `f(x)` for each direction of `x`, through all the levels. From the widths only: a function that received the
+# types would be compiled for each.
+function _write_lanes(f::F, x::Union{Symbol,Expr}, widths::Vector{Int}, k::Int) where {F}
+    k > length(widths) && return f(x)
+    lanes = Expr(:tuple)
+    for b in 1:widths[k]
+        push!(lanes.args,
+            _write_lanes(f, :(getfield(getfield($x, :vals), $b)), widths, k + 1))
+    end
+    return :(TangentBatch($lanes))
+end
+# The field `F` of each direction, through `N` levels of `TangentBatch`: the tangent of this read is the same read with one
+# more level (see `_forward_linear_read!`)
+@inline @generated function _lane_field(
+        d, ::Val{N}, ::Val{F}, rest::Vararg{Any,M}) where {N,F,M}
+    widths = Int[]
+    for _ in 1:N
+        push!(widths, d.parameters[1])
+        d = d.parameters[2]
+    end
+    return _write_lanes(:d, widths, 1) do x
+        Expr(:call, :getfield, x, QuoteNode(F), (:(rest[$i]) for i in 1:M)...)
+    end
+end
+# The same for a conversion `F(T, d)` by an intrinsic function, as that of a pointer. The type is an argument of its own: in a
+# tuple, the next order would only know that it is a type.
+@inline @generated function _lane_convert(
+        d, ::Val{N}, ::Val{F}, ::Type{T}) where {N,F,T}
+    widths = Int[]
+    for _ in 1:N
+        push!(widths, d.parameters[1])
+        d = d.parameters[2]
+    end
+    return _write_lanes(x -> Expr(:call, F, T, x), :d, widths, 1)
+end
 @inline function tangent_getfield_batch(
         ::Val{B}, y::Y, dx::TangentBatch{B}, f::Val, rest...) where {B,Y}
     _is_fwd_inactive(Y) && return nothing

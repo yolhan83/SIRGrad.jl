@@ -82,10 +82,14 @@ Call `ChainRulesCore.frule` per lane for `f(xs...)` and pack the `B` tangents in
     # Without derivative in any direction: another call would only repeat its effects (`randn(rng, n)` draws numbers)
     (dy isa NoTangent || _all_constant(df, dxs)) &&
         return (y, _pack_batch(y, d1, ntuple(_ -> to_tangent(y, NoTangent()), Val(B - 1))))
-    rest = ntuple(
-        i -> chainrule_forward(rcfg, f, _lane(df, i + 1), xs, _extract_lane(dxs, i + 1))[2],
-        Val(B - 1))
-    return (y, _pack_batch(y, d1, rest))
+    return (y, _pack_batch(y, d1, _chainrule_other_lanes(Val(B), rcfg, f, df, xs, dxs)))
+end
+# Without a closure: when `f` is a type, as `Matrix`, Julia 1.13 does not know which one inside
+@inline @generated function _chainrule_other_lanes(
+        ::Val{B}, rcfg, f::F, df, xs::Tuple, dxs::Tuple) where {B,F}
+    lanes = [:(chainrule_forward(rcfg, f, _lane(df, $b), xs, _extract_lane(dxs, $b))[2])
+             for b in 2:B]
+    return Expr(:tuple, lanes...)
 end
 
 @inline _all_constant(df, dxs::Tuple) = df === nothing && all(isnothing, dxs)

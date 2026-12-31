@@ -58,13 +58,14 @@ respect to the arguments selected by `mask` and compile the result.
 """
 function compile_forward_plan(
         @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask), config::SIRGradConfig;
-        world::UInt = get_world_counter(), in_progress::_InProgress = _InProgress(), emissions::_EmissionCounts = nothing)
+        world::UInt = get_world_counter(), in_progress::_InProgress = _InProgress(),
+        emissions::_EmissionCounts = nothing, splice::Bool = false)
     n = length(_params(tt))
     length(mask) == n ||
         throw(ArgumentError("expected $n activity flags for $tt, got $(length(mask))"))
     sci, mi, R, config = _capture_forward(TypeRef(tt), config, world)
     return _compile_forward_plan(
-        _Key((tt, mask)), TypeRef(tt), mask, sci, mi, R, config, world, in_progress, emissions)
+        _Key((tt, mask)), TypeRef(tt), mask, sci, mi, R, config, world, in_progress, emissions; splice)
 end
 
 # `Tuple{Type{T}, ...}` never matches a runtime tuple `(T, ...)` because `typeof(T)` is `DataType`/`UnionAll`/etc.
@@ -85,7 +86,7 @@ function _compile_forward_plan(
         mi::Union{Nothing,MethodInstance}, R::TypeRef, config::SIRGradConfig, world::UInt,
         in_progress::_InProgress, emissions::_EmissionCounts = nothing,
         index::_AnalysisIndex = _analysis_index(sci),
-        unchecked::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}())
+        unchecked::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(); splice::Bool = false)
     _check_index(index, sci)
     types = _params_from(tt.type, 1)
     n = length(types)
@@ -97,8 +98,7 @@ function _compile_forward_plan(
         i -> flags[i] ? forward_tangent_type(types[i].type, config.width) : Nothing, 1:n)
     closure_types = vcat(TypeList[Tuple{}], types, tangent_types, TypeList[Bool])
     C = TypeRef(_forward_closure_type(types, mask, R.type, config.width))
-    rec = _construct(_RecursiveClosure{C.type})::_RecursiveClosure
-    _put!(in_progress, key, rec)
+    _put!(in_progress, key, C)
 
     m = mi isa MethodInstance ? mi.def : nothing
     isva = m isa Method && m.isva
@@ -138,7 +138,7 @@ function _compile_forward_plan(
         end
     end
     _forward_block!(b, e, sci.entry, entry, nothing)
-    delete!(in_progress, key)
+    rec = pop!(in_progress, key)
     # Only code with such a call pays for this analysis. The code of a derivative is much longer, and is not looked at.
     if b.dynamic && isempty(unchecked) && !_is_derivative_code(types[1])
         found = _unchecked_writes(sci, index, b.active, sci_types, config, world)
@@ -146,18 +146,22 @@ function _compile_forward_plan(
             plan = FuncRef(_compile_forward_plan(key, tt, mask, sci, mi, R, config, world,
                 in_progress, emissions, index, found))
             # The plans of the functions that call this one again hold this cell
-            rec.used && Core.setfield!(rec, :closure, (plan.f::ForwardADPlan).closure)
+            rec isa _RecursiveClosure &&
+                Core.setfield!(rec, :closure, (plan.f::ForwardADPlan).closure)
             return plan.f::ForwardADPlan
         end
     end
 
     sci_fwd = StructuredIRCode(Any[_raw_types(b.arg_types)...], Any[], entry, b.next_ssa)
     _prune_ad!(sci_fwd)
+    if splice && rec isa TypeRef && _can_splice(entry)
+        return _InlineBody(entry, b.dynamic)
+    end
     # Forcing a wider return type than Julia infers can leave the opaque
     # closure interpreted. Recursive calls and opaque caches need the exact
     # signature promised before emission. Otherwise, inference may narrow the
     # return, including unions, while keeping each primal/tangent pair together.
-    narrow = mi !== nothing && !rec.used && !Base.isconcretetype(R.type)
+    narrow = mi !== nothing && rec isa TypeRef && !Base.isconcretetype(R.type)
     mc = make_misty_closure(
         lower_to_ir(_reorder_sums(sci_fwd, b.tangent_sums), config.verify_ir);
         verify = config.verify_ir,
@@ -165,14 +169,15 @@ function _compile_forward_plan(
             R.type,D.type})
     register_closure_source!(mc.oc, sci_fwd)
     _check_strict(mc, "forward plan", tt)
-    closure = _construct(_ForwardClosure, mc.oc)::_ForwardClosure
-    rec.used && Core.setfield!(rec, :closure, closure)
+    closure = _construct(
+        _FromFields(), _ForwardClosure{typeof(mc.oc)}, mc.oc)::_ForwardClosure
+    rec isa _RecursiveClosure && Core.setfield!(rec, :closure, closure)
     tangent_mc = _derivative_closure(
         sci_fwd, FuncRef(mc), R, true, config, world, b.tangent_sums)
     tangent_closure = FuncRef(_construct(
-        typeof(closure), _closure(tangent_mc.f::MistyClosure)))
-    return _construct(
-        ForwardADPlan, tt, world, mask, config, closure, tangent_closure.f, mc, R,
+        _FromFields(), typeof(closure), _closure(tangent_mc.f::MistyClosure)))
+    return _construct(_FromFields(), ForwardADPlan{typeof(closure),typeof(mask),()},
+        tt, world, mask, config, closure, tangent_closure.f, mc, R,
         Val(()), b.dynamic)::ForwardADPlan
 end
 
@@ -199,7 +204,7 @@ Cached [`compile_forward_plan`](@ref).
 """
 function get_or_compile_forward_plan(
         @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask), config::SIRGradConfig;
-        world::UInt = get_world_counter(), in_progress::_InProgress = _InProgress())
+        world::UInt = get_world_counter(), in_progress::_InProgress = _InProgress(), splice::Bool = false)
     key = _Key((_fwd_cache_key(TypeRef(tt), world), mask, config))
     notes = _RULE_NOTES[]
     notes === nothing || return _noted_plan(notes, key, TypeRef(tt), world) do
@@ -208,14 +213,22 @@ function get_or_compile_forward_plan(
     end::ForwardADPlan
     cached = _cached_plan(_FWD_PLAN_CACHE, key, world)
     cached === nothing || return cached::ForwardADPlan
-    return _compile_and_store_forward_plan(key, tt, mask, config, world, in_progress)
+    if splice
+        cached = _cached_plan(_FWD_PLAN_CACHE, _Key((:splice, key)), world)
+        cached === nothing || return cached::_InlineBody
+    end
+    return _compile_and_store_forward_plan(
+        key, tt, mask, config, world, in_progress, splice)
 end
 function _compile_and_store_forward_plan(
         key::_Key, @nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask),
-        config::SIRGradConfig, world::UInt, in_progress::_InProgress)::ForwardADPlan
+        config::SIRGradConfig, world::UInt, in_progress::_InProgress,
+        splice::Bool = false)::Union{ForwardADPlan,_InlineBody}
     cis = Core.CodeInstance[]
     plan = @_collect_cis cis compile_forward_plan(
-        tt, mask, config; world = world, in_progress = in_progress)
+        tt, mask, config; world = world, in_progress = in_progress, splice)
+    # A standalone call or a bounds-sensitive caller still needs the full plan.
+    plan isa _InlineBody && (key = _Key((:splice, key)))
     _store_plan!(_FWD_PLAN_CACHE, key, plan, world, cis)
     _propagate_cis!(cis)
     return plan

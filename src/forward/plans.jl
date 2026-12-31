@@ -21,7 +21,10 @@ one), which corrupts the arguments. An isbits argument rules this case out.
 struct _ForwardClosure{O<:Core.OpaqueClosure} <: _AbstractForwardClosure
     oc::O
 end
-@inline (c::_ForwardClosure)(args::Vararg{Any,N}) where {N} = c.oc(args..., true)
+# With `getfield`: Julia evaluates the read of a constant closure when it infers the caller, and would compile a `getproperty`
+# for the type of each closure
+@inline @generated (c::_ForwardClosure)(args::Vararg{Any,N}) where {N} = Expr(
+    :call, :(getfield(c, :oc)), (:(getfield(args, $i)) for i in 1:N)..., true)
 
 # Type of the result of a `_ForwardClosure` or `_RecursiveClosure`
 function _closure_result_type(C::TypeRef)::Type
@@ -73,9 +76,8 @@ end
 
 # Filled once the enclosing plan is compiled: lets a recursive function call its own forward plan.
 mutable struct _RecursiveClosure{C<:_ForwardClosure}
-    used::Bool
     closure::C
-    _RecursiveClosure{C}() where {C} = new{C}(false)
+    _RecursiveClosure{C}() where {C} = new{C}()
 end
 @inline (c::_RecursiveClosure{C})(args::Vararg{Any,N}) where {C,N} = (c.closure::C)(args...)
 # A recursive forward plan captures this cell before `compile.jl` fills `closure`.
@@ -87,4 +89,12 @@ Base.deepcopy_internal(c::_RecursiveClosure, ::IdDict) = c
 const _Mask = Tuple{Vararg{Bool}}
 
 # By signature or source of an opaque closure, and activity of the arguments
-const _InProgress = Dict{_Key,_RecursiveClosure}
+# Only a backedge needs a typed cell. Until then keep its signature, avoiding a
+# separate constructor specialization for every nonrecursive plan.
+const _InProgress = Dict{_Key,Union{TypeRef,_RecursiveClosure}}
+
+# Straight-line children copied into their caller need no native entry point.
+struct _InlineBody
+    entry::Block
+    dynamic::Bool
+end

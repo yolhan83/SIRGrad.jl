@@ -96,6 +96,14 @@ function _known_plan(@nospecialize(plan), cis::Vector{Core.CodeInstance},
     return CC.Future(CC.CallMeta(CC.Const(plan), Union{}, CC.EFFECTS_TOTAL, info))
 end
 
+# The type of the plan that `f` looks up when the program runs, `nothing` for the other functions
+function _looked_up_plan(@nospecialize(f))
+    (f === _reverse_plan || f === _plan_of_run) && return CompiledADPlan
+    (f === _forward_plan || f === _entry_forward_plan || f === _plan_of_opaque) &&
+        return ForwardADPlan
+    return nothing
+end
+
 # What SIRGrad infers itself, `nothing` for the other calls
 function _known_call(interp::SIRGradInterpreter, @nospecialize(f), arginfo::CC.ArgInfo,
         sv::CC.AbsIntState)
@@ -122,6 +130,11 @@ function _known_call(interp::SIRGradInterpreter, @nospecialize(f), arginfo::CC.A
             return _known_plan(plan, cis, sv, interp.world)
         end
     end
+    # Julia first infers a function without the values of its arguments. Reading the body of a lookup would then infer
+    # the whole compiler of SIRGrad, for a type that is known (see `compiler_entries.jl`).
+    P = _looked_up_plan(f)
+    P === nothing ||
+        return CC.Future(CC.CallMeta(P, Any, CC.Effects(), CC.NoCallInfo()))
     if f === Core._apply_iterate && interp.config.nonempty_splats &&
        length(arginfo.argtypes) == 4
         joined = _constant_value(arginfo.argtypes[3])

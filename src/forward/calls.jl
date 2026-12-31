@@ -201,6 +201,8 @@ Base.@constprop :none function _writes_derivative(c::_FwdCall)::Bool
         rule !== :recurse && return true
     end
     active = BitSet(k + 1 for k in eachindex(c.ds) if !_is_nothing(c.ds[k]))
+    # The memory analysis reads these types as reverse mode does, for which they hold nothing
+    any(k -> _holds_own_tangent(types[k]), active) && return true
     filter!(k -> _activity(types[k].type) != ACT_CONST, active)
     summary = _memory_summary(tt, c.b.config, c.b.world)
     summary.known || return true
@@ -258,7 +260,12 @@ function _forward_intrinsic!(c::_FwdCall)
         _emit_rule!(c, forward_rule, forward_rule, Operand[], Operand[Operand(rule.f)])
     elseif c.fn in _LINEAR_INTRINSICS
         _primal!(c)
-        if _is_batched(c.b)
+        if _is_batched(c.b) && _is_conversion(c)
+            _set_tangent!(c,
+                _emit!(c,
+                    Expr(:call, _lane_convert, _raw(c.ds[2]), Val(1),
+                        _construct(Val, c.fn.f), _raw(c.vals[1])), c.ct))
+        elseif _is_batched(c.b)
             xs, dxs = _emit_tuple!(c, c.vals), _emit_tuple!(c, c.ds)
             _set_tangent!(c,
                 _emit_helper!(c.b, c.block, tangent_linear_intrinsic_batch,
@@ -272,6 +279,13 @@ function _forward_intrinsic!(c::_FwdCall)
         _emit_unsupported!(c, "the intrinsic `$(c.fn.f)`")
     end
     return nothing
+end
+# `f(T, x)`, with types that are all known
+function _is_conversion(c::_FwdCall)::Bool
+    return length(c.vals) == 2 && Base.isType(c.types[1].type) && _is_nothing(c.ds[1]) &&
+           _emitted_type(c.b, c.ds[2]).type !== c.types[2].type &&
+           _is_batch_of(_emitted_type(c.b, c.ds[2]), c.types[2]) &&
+           Base.isconcretetype(c.ct.type)
 end
 function _forward_pointerset!(c::_FwdCall)
     (; b, e, block, vals, ds) = c
@@ -428,6 +442,12 @@ function _static_getfield!(c::_FwdCall, y::Operand, T::TypeRef, fld::Operand)::S
         return _emit!(c, Expr(:call, Core.getfield, _raw(obj), _int(fld)),
             TypeRef(fieldtype(D.type, _int(fld))))
     end
+    if _is_batched(b) && _is_batch_of(D, T) && D.type !== T.type &&
+       Base.isconcretetype(ct.type) && fieldtype(T.type, _raw(fld)) === c.typ.type
+        return _emit!(c,
+            Expr(:call, _lane_field, _raw(obj), Val(1), _construct(Val, _raw(fld)),
+                _raws(vals[3:end])...), ct)
+    end
     name = _is_batched(b) ? Operand(_construct(Val, _raw(fld))) :
            named ? Operand(QuoteNode(_raw(fld))) : fld
     rest = D.type isa DataType && D.type <: Tuple ? Operand[] : vals[3:end]
@@ -488,10 +508,19 @@ function _emit_rule!(c::_FwdCall, @nospecialize(rule), @nospecialize(rule_batch)
     return nothing
 end
 
+_holds_plan(T::TypeRef)::Bool = T.type isa DataType &&
+                                (T.type <:
+                                 Union{AbstractReverseADPlan,AbstractForwardADPlan} ||
+                                 any(_holds_plan, _type_params(T)))
 # The result of a rule or of a plan: `(y, dy)`
 function _unpack_result!(c::_FwdCall, r::SSAValue)
     (; b, ct) = c
     y = _emit!(c, Expr(:call, Core.getfield, r, 1), c.typ)
+    # The type of a preparation follows from its plan, which Julia does not see when it infers the code again: all that uses the
+    # preparation would then be called dynamically. Only there: another rule may give a value of another type than the function.
+    known = Base.isconcretetype(c.typ.type) && _holds_plan(c.typ) &&
+            !Base.isconcretetype(_tuple_element_type(TypeRef(b.ssa_types[r.id]), 1))
+    known && (y = _emit!(c, Expr(:call, Core.typeassert, y, c.typ.type), c.typ))
     c.e.vals[SSAValue(c.idx)] = Operand(y)
     ct.type === Nothing && return nothing
     D = TypeRef(_tuple_element_type(TypeRef(b.ssa_types[r.id]), 2))
@@ -499,6 +528,8 @@ function _unpack_result!(c::_FwdCall, r::SSAValue)
     d = _emit!(c, Expr(:call, Core.getfield, r, 2), D)
     if !Base.isconcretetype(D.type)
         d = _emit!(c, _to_tangent_expr(b, Operand(y), Operand(d)), ct)
+        known && Base.isconcretetype(ct.type) &&
+            (d = _emit!(c, Expr(:call, Core.typeassert, d, ct.type), ct))
         _mark_materialized!(b, d)
     elseif D.type === ct.type
         _mark_materialized!(b, d)
@@ -559,6 +590,7 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
                     _emit_materialized!(b, c.block, c.e, a, T, d) : d
                     for (a, T, d) in zip(c.args, c.types, c.ds)])
     end
+    _is_linear_read(c) && return _forward_linear_read!(c)
     b.config.overlay === nothing || _check_kernel_write(c)
     argts = TypeRef(_tuple_type(c.types))
     is_concrete = Base.isdispatchtuple(Tuple{FT.type,_raw_types(c.types)...})
@@ -608,6 +640,40 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
         b.dynamic = true
         _emit_rule!(c, forward_call, Operand[Operand(b.config), c.f, c.df])
     end
+    return nothing
+end
+# Reading a part of an object is linear: its tangent is the same read of the tangent, whose own derivative has again this form.
+# A rule would receive the object and its tangents in tuples, and the derivative of this rule those of every direction. A
+# tape holds all the stacks of a reverse pass, and an object all its fields: at each order, the code that copies them for
+# every read grew much faster than what it computes.
+function _is_linear_read(c::_FwdCall)::Bool
+    _among(c.fn.f, (_lane_field, _lane_convert)) &&
+        return _is_batch_of(_emitted_type(c.b, c.ds[1]), c.types[1])
+    c.fn.f === _reverse_buffer && return true
+    return _among(c.fn.f, (get_stack, _return_shadow)) && _is_tape(c.types[1])
+end
+_is_tape(T::TypeRef)::Bool = T.type isa DataType &&
+                             (T.type <: Tape ||
+                              T.type <: TangentBatch &&
+                              _is_tape(TypeRef(_params(T.type)[2])))
+# Whether `D` is the type of the tangent of a `T`, known at compile time
+function _is_batch_of(D::TypeRef, T::TypeRef)::Bool
+    Base.isconcretetype(T.type) || return false
+    return D.type === T.type ||
+           D.type isa DataType && D.type <: TangentBatch && _params(D.type)[2] === T.type
+end
+function _forward_linear_read!(c::_FwdCall)
+    y = Operand(_primal!(c))
+    c.ct.type === Nothing && return nothing
+    x = _is_nothing(c.ds[1]) ? Operand(_emit_zero_tangent!(c.b, c.block, c.vals[1])) :
+        _emit_materialized!(c.b, c.block, c.e, c.args[1], c.types[1], c.ds[1])
+    rest = c.vals[2:end]
+    # The tangent has one more level of `TangentBatch`
+    _among(c.fn.f, (_lane_field, _lane_convert)) && _is_batched(c.b) &&
+        (rest[1] = Operand(_construct(Val, _params(c.types[2].type)[1]::Int + 1)))
+    d = _emit!(c, Expr(:call, c.fn.f, _raw(x), _raws(rest)...), c.ct)
+    _mark_materialized!(c.b, d)
+    _set_tangent!(c, d)
     return nothing
 end
 # A device cannot tell that a derivative is lost: the kernel is refused here, before its launch
@@ -662,6 +728,13 @@ function _without_wrapper!(c::_FwdCall)::_FwdCall
 end
 
 function _forward_by_rule!(c::_FwdCall, argts::TypeRef)
+    # The passes of a closure in reverse mode: with the number of directions in a type, which the next order needs
+    if _among(c.fn.f, (augmented_rule, reverse_rule)) && length(c.types) >= 2 &&
+       c.types[2].type === typeof(_run_opaque)
+        lanes = Operand(_construct(_Lanes{c.b.config.width}, c.b.config))
+        _emit_rule!(c, _lanes_rule, Operand[lanes, c.f])
+        return nothing
+    end
     if _forward_rule_takes_config(c.fn, argts)
         _emit_rule!(c, forward_rule, Operand[Operand(c.b.config), c.f])
         return nothing
@@ -703,7 +776,8 @@ function _forward_plan!(c::_FwdCall, precision::Operand)
     df = _is_nothing(c.df) ? c.df :
          _emit_materialized!(b, c.block, c.e, c.callee, c.F, c.df)
     ds = _materialize_tangents!(c)
-    callee = _child_closure(b, tt.type, _active_mask(df, ds))
+    splice = _is_nothing(precision) && _can_splice(c)
+    callee = _child_closure(b, tt.type, _active_mask(df, ds), splice)
     _call_plan!(c, FuncRef(callee), precision, df, ds)
     return nothing
 end
@@ -719,17 +793,20 @@ end
 # loops, like that of the reverse rule of `sin`, is copied into the caller: a call per number costs more than its work,
 # and hides from the compiler what the caller could share or drop.
 const _MAX_SPLICED = 16
-function _splice_plan!(
-        c::_FwdCall, plan::FuncRef, args::Vector{Operand})::Union{Nothing,SSAValue}
-    b = c.b
+function _can_splice(c::_FwdCall)
     # `@inbounds` around the call must not reach the code of the function
-    inst = IRStructurizer.def(b.index.defs, SSAValue(c.idx))
-    inst isa Instruction && _inbounds_flag(inst) == 0 || return nothing
-    entry = closure_source(getfield(plan.f::_ForwardClosure, :oc)::Core.OpaqueClosure).entry
+    inst = IRStructurizer.def(c.b.index.defs, SSAValue(c.idx))
+    return inst isa Instruction && _inbounds_flag(inst) == 0
+end
+function _can_splice(entry::Block)
     t = terminator(entry)
-    t isa ReturnNode && isdefined(t, :val) && t.val isa SSAValue || return nothing
-    length(entry.body) <= _MAX_SPLICED || return nothing
-    all(i -> _statement(i) isa Expr, instructions(entry)) || return nothing
+    return t isa ReturnNode && isdefined(t, :val) && t.val isa SSAValue &&
+           length(entry.body) <= _MAX_SPLICED &&
+           all(i -> _statement(i) isa Expr, instructions(entry))
+end
+function _splice_plan!(c::_FwdCall, entry::Block, args::Vector{Operand})
+    b = c.b
+    t = terminator(entry)::ReturnNode
     e = FwdEnv()
     # The first argument of the closure is its environment, which is empty
     for (k, v) in enumerate(args)
@@ -745,9 +822,16 @@ end
 
 function _call_plan!(c::_FwdCall, plan::FuncRef, precision::Operand, df::Operand,
         ds::Vector{Operand})
-    if _is_nothing(precision) && plan.f isa _ForwardClosure
-        y = _splice_plan!(c, plan, Operand[c.f, c.vals..., df, ds...])
-        y === nothing || return _unpack_result!(c, y)
+    if plan.f isa _InlineBody
+        entry = (plan.f::_InlineBody).entry
+        return _unpack_result!(
+            c, _splice_plan!(c, entry, Operand[c.f, c.vals..., df, ds...]))
+    elseif _is_nothing(precision) && plan.f isa _ForwardClosure && _can_splice(c)
+        entry = closure_source(getfield(
+            plan.f::_ForwardClosure, :oc)::Core.OpaqueClosure).entry
+        _can_splice(entry) &&
+            return _unpack_result!(
+                c, _splice_plan!(c, entry, Operand[c.f, c.vals..., df, ds...]))
     end
     call = _child_call(
         _is_nothing(precision) ? nothing : _with_precision, _raw(precision),

@@ -92,11 +92,11 @@ are not known at compile time.
 """
 function forward_call(config::SIRGradConfig, f, df, xs::Tuple, dxs::Tuple)
     B = config.width
-    d = B == 1 ? map(to_tangent_or_nothing, xs, dxs) :
-        map((x, dx) -> _to_tangent_or_nothing_batch(Val(B), x, dx), xs, dxs)
+    d = B == 1 ? _map_args(to_tangent_or_nothing, xs, dxs) :
+        _map_args((x, dx) -> _to_tangent_or_nothing_batch(Val(B), x, dx), xs, dxs)
     if f isa Core.OpaqueClosure
         return _call_opaque(
-            config, Val((false, map(!isnothing, d)...)), Val(B), f, xs..., nothing, d...)
+            config, _opaque_activity(d), Val(B), f, xs..., nothing, d...)
     end
     dfm = B == 1 ? to_tangent_or_nothing(f, df) :
           _to_tangent_or_nothing_batch(Val(B), f, df)
@@ -130,6 +130,16 @@ function forward_call(config::SIRGradConfig, f, df, xs::Tuple, dxs::Tuple)
     return plan.closure(f, xs..., dfm, d...)
 end
 
+# Base.map uses a Vector{Any} for long tuples. Keep each argument and its tangent at a known index.
+@generated function _map_args(f, xs::Tuple, ys::Tuple)
+    n = min(fieldcount(xs), fieldcount(ys))
+    return Expr(:tuple, (:(f(getfield(xs, $i), getfield(ys, $i))) for i in 1:n)...)
+end
+@generated function _opaque_activity(d::Tuple)
+    flags = [:(!isnothing(getfield(d, $i))) for i in 1:fieldcount(d)]
+    return :(Val((false, $(flags...))))
+end
+
 @inline to_tangent_or_nothing(x, ::Nothing) = nothing
 @inline to_tangent_or_nothing(x, dx) = to_tangent(x, dx)
 
@@ -140,7 +150,7 @@ function _component_tangents_batch(::Val{B}, t::Tuple, ::Nothing) where {B}
 end
 function _component_tangents_batch(w::Val{B}, t::Tuple, dc::TangentBatch{B}) where {B}
     lanes = map(Tuple, dc.vals)
-    return ntuple(length(t)) do j
+    return ntuple(Val(length(t))) do j
         _is_fwd_inactive(typeof(t[j])) ? nothing :
         TangentBatch(ntuple(b -> lanes[b][j], w))
     end
@@ -165,11 +175,44 @@ function _nested_forward(w::Val{B}, ::typeof(forward_call), args, ds) where {B}
         (nothing, ds[2], d..., nothing, ds[3], dd...))
 end
 
-function _nested_forward(w::Val, ::typeof(_call_opaque), args, ds)
-    config, mask, _, oc = args
-    plan = _opaque_call_plan(oc, mask, config, args[5:end])
-    return _pushforward_plan(w, config, plan, args[4:end], ds[4:end])
+# The rule of `_call_opaque` calls `_call_opaque` again, on the closure that differentiates the first one: whatever the
+# order, this rule is the only one needed, and all its types follow from those of its arguments. Through `forward_call`,
+# the next order would differentiate a call without types.
+# The arguments are written one by one: their number doubles at each order, and Julia does not infer `f(xs...)` beyond 32.
+@generated function _nested_forward(
+        w::Val{B}, ::typeof(_call_opaque), args::Tuple, ds::Tuple) where {B}
+    total = fieldcount(args)
+    xs = Any[:(getfield(args, $i)) for i in 4:total]
+    # With the trailing flag of `_ForwardClosure`
+    push!(xs, true)
+    dxs = Any[:(_materialized(w, getfield(args, $i), getfield(ds, $i))) for i in 4:total]
+    push!(dxs, nothing)
+    names = [Symbol(:d, i) for i in eachindex(dxs)]
+    # The closure that differentiates the first one: its plan is looked up when the program runs, but its type is known, as
+    # in `_call_opaque`
+    Mask, W, O = _params(fieldtype(args, 2))[1], _params(fieldtype(args, 3))[1],
+    fieldtype(args, 4)
+    types = TypeList(Tuple(fieldtype(args, 4 + i) for i in 1:((total - 5) ÷ 2)))
+    argtypes = Tuple{_raw_types(types)...}
+    inner = :(_plan_of_opaque(getfield(args, 4), $Mask, config, TypeRef($argtypes)))
+    R = _params(O)[2]
+    inner = if Base.isconcretetype(R)
+        C = _forward_closure_type(vcat(TypeList[O], types), Mask, R, W)
+        :(getfield($inner.closure::$C, 1))
+    else
+        :(_opaque_closure($inner))
+    end
+    return quote
+        config = getfield(args, 1)
+        inner = $inner
+        outer = _with_discarded_result(_with_width(config, B), false)
+        $((:($name = $dx) for (name, dx) in zip(names, dxs))...)
+        mask = _opaque_activity(($(names...),))
+        return _call_opaque(outer, mask, w, inner, $(xs...), nothing, $(names...))
+    end
 end
+@inline _materialized(::Val{1}, x, dx) = to_tangent_or_nothing(x, dx)
+@inline _materialized(w::Val, x, dx) = _to_tangent_or_nothing_batch(w, x, dx)
 _opaque_mask(::Val{M}) where {M} = M
 
 function _pushforward_plan(::Val{B}, config, plan, xs, ds) where {B}

@@ -11,6 +11,21 @@
 =============================================================================#
 
 const _PlainFloat = Union{Base.IEEEFloat,Complex{<:Base.IEEEFloat}}
+# A type without derivative for reverse mode, whose values have a tangent of the same type in forward mode, with methods of
+# `zero_component` and `reset_tangent`
+_has_own_tangent(T::TypeRef)::Bool = T.type === _OpaqueRecord
+# Whether a value of type `T` holds one, as the tape of a derivative. Not what only names such a tape in its type: a closure, or
+# a plan.
+function _holds_own_tangent(T::TypeRef, seen::Set{TypeRef} = Set{TypeRef}())::Bool
+    T.type isa DataType && Base.isconcretetype(T.type) && !(T in seen) || return false
+    _has_own_tangent(T) && return true
+    T.type <: Union{Core.OpaqueClosure,MistyClosure,_AbstractForwardClosure,
+        AbstractReverseADPlan,AbstractForwardADPlan,Type,Module} && return false
+    push!(seen, T)
+    T.type <: Union{Array,Core.GenericMemory} &&
+        return _holds_own_tangent(TypeRef(_eltype(T.type)), seen)
+    return any(S -> _holds_own_tangent(S, seen), _field_types(T.type))
+end
 # Foldable: otherwise inference gives up on the recursion over the fields of nested types. The answer is the same on a GPU, whose
 # compiler must know it too: `_inactive` cannot run there.
 @_foldable_everywhere function _is_fwd_inactive(@nospecialize(T))::Bool
@@ -29,7 +44,7 @@ const _PlainFloat = Union{Base.IEEEFloat,Complex{<:Base.IEEEFloat}}
     # forward mode; keep reverse mode's `is_inactive_type` unchanged so reverse still refuses `:greedy`.
     T isa DataType && T <: Channel && !isempty(T.parameters) &&
         return _is_fwd_inactive(T.parameters[1])
-    return _inactive(T)
+    return _inactive(T) && !_holds_own_tangent(TypeRef(T))
 end
 
 """
@@ -72,7 +87,7 @@ Zero tangent of `x`, or `x` itself when `T` is not differentiable.
 @inline zero_component(x::AbstractFloat) = zero(x)
 @inline zero_component(x::Complex{<:AbstractFloat}) = zero(x)
 @inline zero_component(x::Union{Integer,Symbol,AbstractString,Type,Nothing,Module}) = x
-@inline zero_component(x::AbstractGPUArray{T}) where {T} = is_inactive_type(T) ? x :
+@inline zero_component(x::AbstractGPUArray{T}) where {T} = _is_fwd_inactive(T) ? x :
                                                            fill!(similar(x), zero(T))
 # Array/memory elements of an inactive numeric type (e.g. `Int` inside `Vector{Real}`) need additive zero,
 # not a copy of the primal (unlike struct metadata fields such as array sizes).
@@ -90,7 +105,7 @@ Zero tangent of `x`, or `x` itself when `T` is not differentiable.
 
 @inline function zero_component(x::Union{
         Array{T},Core.GenericMemory{K,T} where K}) where {T}
-    is_inactive_type(T) && return x
+    _is_fwd_inactive(T) && return x
     dx = similar(x)
     if T <: Number && isbitstype(T)
         return fill!(dx, zero(T))
@@ -101,13 +116,39 @@ Zero tangent of `x`, or `x` itself when `T` is not differentiable.
     return dx
 end
 @inline function zero_component(x::Core.GenericMemoryRef{K,T}) where {K,T}
-    is_inactive_type(T) && return x
+    _is_fwd_inactive(T) && return x
     dmem = zero_component(x.mem)
     return Core.memoryrefnew(Core.memoryrefnew(dmem), Core.memoryrefoffset(x), false)
 end
 @inline function zero_component(x::T) where {T}
     _is_fwd_inactive(T) && return x
     return _zero_struct(x)
+end
+
+# A generator only sees what is defined above it, except in a package that was precompiled: the functions that the next ones
+# call to write their code come first (`test/helpers/generated_worlds.jl` finds those that do not).
+
+# The parts of a value are written one inside the other, up to this number: their number may double at each level of a type.
+# The others are left to the function that calls itself, which Julia compiles once per type.
+const _MAX_WRITTEN_PARTS = 64
+# Whether the zero of a part of type `T` is written. That of a part without derivative is the part itself: the function called
+# finds it, and still does if the type is declared inactive later, which this code would not see.
+function _writes_part!(left::Base.RefValue{Int}, T::TypeRef)::Bool
+    left[] > 0 && !_is_fwd_inactive(T.type) || return false
+    left[] -= 1
+    return true
+end
+# As `_zero_shared_part`, for the values that hold others at each order: a tuple, or the lanes of a batch
+function _zero_component_part(x::Expr, T::TypeRef, left::Base.RefValue{Int})::Expr
+    isconcretetype(T.type) && T.type <: Union{Tuple,TangentBatch} &&
+        fieldcount(T.type) > 0 && _writes_part!(left, T) || return :(zero_component($x))
+    part = gensym(:part)
+    fields = [_zero_component_part(
+                  :(getfield($part, $i)), TypeRef(fieldtype(T.type, i)), left)
+              for i in 1:fieldcount(T.type)]
+    return :(let $part = $x
+        _is_fwd_inactive($(T.type)) ? $part : $(Expr(:new, T.type, fields...))
+    end)
 end
 
 @inline @generated function _zero_struct(x::T) where {T}
@@ -128,7 +169,11 @@ end
         fields = [:(zero_component(getfield(x, $i))) for i in 1:n]
         return _new_initialized_prefix(T, fields)
     end
-    return Expr(:new, T, (:(zero_component(getfield(x, $i))) for i in 1:n)...)
+    left = Ref(_MAX_WRITTEN_PARTS)
+    return Expr(:new,
+        T,
+        (_zero_component_part(:(getfield(x, $i)), TypeRef(fieldtype(T, i)), left)
+        for i in 1:n)...)
 end
 
 """
@@ -142,12 +187,30 @@ end
 end
 
 _zero_shared(x) = _zero_shared(x, IdDict{Any,Any}())
+function _zero_shared_part(x::Expr, T::TypeRef, left::Base.RefValue{Int})::Expr
+    nested = isconcretetype(T.type) && isstructtype(T.type) && !ismutabletype(T.type) &&
+             !(T.type <: Union{Number,Core.GenericMemoryRef,AbstractGPUArray}) &&
+             !_has_own_tangent(T) &&
+             fieldcount(T.type) > 0 &&
+             CC.datatype_min_ninitialized(T.type) == fieldcount(T.type) &&
+             _writes_part!(left, T)
+    nested || return :(_zero_shared($x, seen))
+    part = gensym(:part)
+    fields = [_zero_shared_part(
+                  :(getfield($part, $i)), TypeRef(fieldtype(T.type, i)), left)
+              for i in 1:fieldcount(T.type)]
+    zero = T.type <: Tuple ? Expr(:tuple, fields...) : Expr(:new, T.type, fields...)
+    return :(let $part = $x
+        _is_fwd_inactive($(T.type)) ? $part : $zero
+    end)
+end
+# The immutable parts of `x` are written here one inside the other: Julia does not infer a function that calls itself on
+# several levels of nested types, as the lazy tangents of a broadcast
 @generated function _zero_shared_immutable(x::T, seen::IdDict{Any,Any}) where {T}
-    n = fieldcount(T)
-    if T <: Tuple
-        return Expr(:tuple, (:(_zero_shared(getfield(x, $i), seen)) for i in 1:n)...)
-    end
-    fields = [:(_zero_shared(getfield(x, $i), seen)) for i in 1:n]
+    left = Ref(_MAX_WRITTEN_PARTS)
+    fields = [_zero_shared_part(:(getfield(x, $i)), TypeRef(fieldtype(T, i)), left)
+              for i in 1:fieldcount(T)]
+    T <: Tuple && return Expr(:tuple, fields...)
     return _new_initialized_prefix(T, fields)
 end
 function _zero_shared(x::T, seen::IdDict{Any,Any}) where {T}
@@ -190,11 +253,11 @@ Zero a materialized tangent, reusing its memory. Returns the zeroed tangent.
 """
 @inline reset_tangent(::Nothing) = nothing
 @inline reset_tangent(dx::Union{AbstractFloat,Complex{<:AbstractFloat}}) = zero(dx)
-@inline reset_tangent(dx::AbstractGPUArray{T}) where {T} = is_inactive_type(T) ? dx :
+@inline reset_tangent(dx::AbstractGPUArray{T}) where {T} = _is_fwd_inactive(T) ? dx :
                                                            fill!(dx, zero(T))
 @inline function reset_tangent(dx::Union{
         Array{T},Core.GenericMemory{K,T} where K}) where {T}
-    is_inactive_type(T) && return dx
+    _is_fwd_inactive(T) && return dx
     if T <: Number && isbitstype(T)
         return fill!(dx, zero(T))
     end

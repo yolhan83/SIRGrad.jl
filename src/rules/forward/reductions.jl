@@ -115,6 +115,10 @@ const _Reduction = Union{typeof(sum),typeof(prod),typeof(maximum),typeof(minimum
     xs[1], dxs[1], _reduction_op(r), xs[2], dxs[2], (;))
 @inline forward_rule(::typeof(sum), xs::Tuple{_NumArray}, dxs::Tuple) = (
     sum(xs[1]), sum(dxs[1]))
+# As in reverse mode (`_is_float_sum`)
+@inline forward_rule(::typeof(sum), xs::Tuple{typeof(abs2),_NormSource}, dxs::Tuple) = (
+    sum(abs2, xs[2]), dxs[2] === nothing ? nothing : _squares_tangent(xs[2], dxs[2]))
+@inline _squares_tangent(x, dx) = 2 * LinearAlgebra.dot(x, dx)
 @inline forward_rule(::typeof(mapreduce), xs::Tuple{Any,Any,_NumArray}, dxs::Tuple) = _jvp_mapreduce(
     xs[1], dxs[1], xs[2], xs[3], dxs[3], (;))
 

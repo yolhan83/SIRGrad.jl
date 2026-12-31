@@ -12,7 +12,18 @@
  has no derivative. Without this outer mode there is one lane, and `outer` is `nothing`.
 =============================================================================#
 
-const _Outer = Union{Nothing,SIRGradConfig}
+"""
+    _Lanes{W}(config)
+
+The outer forward mode, with its number of directions `W` in its type: a derivative around these tools then knows how many lanes
+there are. As a value, each tuple of lanes would have an unknown length for it.
+"""
+struct _Lanes{W}
+    config::SIRGradConfig
+end
+_lanes_of(config::SIRGradConfig) = _Lanes{config.width}(config)
+_lanes_of(::Nothing) = nothing
+const _Outer = Union{Nothing,SIRGradConfig,_Lanes}
 
 "`op` on each lane of `xs`."
 _each_lane(op::F, xs::Tuple...) where {F} = ntuple(
@@ -43,7 +54,12 @@ end
 
 Forward pass of `f(xs[1]...)`.
 """
-function record_call(outer::_Outer, plan::CompiledADPlan, f, xs::Tuple, shadows::Tuple)
+function record_call(
+        outer::SIRGradConfig, plan::CompiledADPlan, f, xs::Tuple, shadows::Tuple)
+    return record_call(_lanes_of(outer), plan, f, xs, shadows)
+end
+function record_call(outer::Union{Nothing,_Lanes}, plan::CompiledADPlan, f, xs::Tuple,
+        shadows::Tuple)
     # Read in the type of the pass, which the compiler knows
     T = _first_argument(plan.fwds_mc)
     tapes = map(_ -> _empty_tape(T), xs)
@@ -59,16 +75,13 @@ end
 Reverse pass: `dys` is the cotangent of the result, `nothing` for zero. Gives the cotangents of the arguments passed by value.
 """
 function replay_call(
-        outer::_Outer, plan::CompiledADPlan, f, r::CalledRecord, dys::Tuple)
+        outer::SIRGradConfig, plan::CompiledADPlan, f, r::CalledRecord, dys::Tuple)
+    return replay_call(_lanes_of(outer), plan, f, r, dys)
+end
+function replay_call(outer::Union{Nothing,_Lanes}, plan::CompiledADPlan, f,
+        r::CalledRecord, dys::Tuple)
     rev = plan.rev_mc
-    seeds = _each_lane(r.ys, dys) do y, dy
-        dy === nothing && plan.ret_activity != ACT_MIXED &&
-            return _fit_dret(
-                rev, plan.ret_activity == ACT_DUPLICATED ? make_shadow(r.ys[1]) : nothing)
-        return _fit_dret(rev,
-            plan.ret_activity == ACT_MIXED ? mixed_cotangent(r.ys[1], dy) :
-            _structural(dy))
-    end
+    seeds = map(dy -> _seed_of(plan, rev, r.ys[1], dy), dys)
     grads = _run_lanes(outer,
         rev,
         _each_lane(
@@ -78,27 +91,36 @@ function replay_call(
     return map(g -> g === nothing ? nothing : Base.tail(g), grads)
 end
 
+# The cotangent that the reverse pass takes for the result `y`, `nothing` standing for zero
+function _seed_of(plan::CompiledADPlan, rev, y, dy)
+    _takes_mixed(_seed_type(rev), plan) && return _fit_dret(rev, mixed_cotangent(y, dy))
+    dy === nothing || return _fit_dret(rev, _structural(dy))
+    return _fit_dret(
+        rev, plan.ret_activity == ACT_DUPLICATED ? make_shadow(y) : nothing)
+end
+
 _first_argument(::MistyClosure{<:Core.OpaqueClosure{A}}) where {A} = fieldtype(A, 1)
 _run_lanes(::Nothing, mc::MistyClosure, lanes::Tuple{Tuple}) = (_call_ad(mc, lanes[1]...),)
-function _run_lanes(outer::SIRGradConfig, mc::MistyClosure, lanes::Tuple)
+# By `_call_opaque`, whose rule only calls itself: a derivative around this one needs no other rule, and does not read the
+# compiler
+function _run_lanes(outer::_Lanes{W}, mc::MistyClosure, lanes::Tuple) where {W}
     xs = lanes[1]
     dxs = ntuple(
-        i -> _joined_lanes(outer, xs[i], map(l -> l[i], Base.tail(lanes))), length(xs))
-    plan = _opaque_plan(
-        mc.oc, (false, map(!isnothing, dxs)...), _with_discarded_result(outer, false))
-    y, dy = plan.closure(mc.oc, xs..., nothing, dxs...)
+        i -> _joined_lanes(outer, xs[i], map(l -> l[i], Base.tail(lanes))), Val(length(xs)))
+    y, dy = _call_opaque(_with_discarded_result(outer.config, false),
+        _opaque_activity(dxs), Val(W), mc.oc, xs..., nothing, dxs...)
     return (y, _separate_lanes(outer, y, dy)...)
 end
 "The tangent of `x` that forward mode expects, from the lanes that hold it."
-function _joined_lanes(outer::SIRGradConfig, x, ds::Tuple)
+function _joined_lanes(::_Lanes{W}, x, ds::Tuple) where {W}
     (_is_fwd_inactive(Core.Typeof(x)) || all(isnothing, ds)) && return nothing
     full = map(d -> d === nothing ? zero_tangent(x) : to_tangent(x, d), ds)
-    return outer.width == 1 ? full[1] : TangentBatch(full)
+    return W == 1 ? full[1] : TangentBatch(full)
 end
-function _separate_lanes(outer::SIRGradConfig, y, dy)
-    dy === nothing && return ntuple(_ -> nothing, outer.width)
-    outer.width == 1 && return (to_tangent(y, dy),)
-    return to_tangent_batch(Val(outer.width), y, dy).vals
+function _separate_lanes(::_Lanes{W}, y, dy) where {W}
+    dy === nothing && return ntuple(Returns(nothing), Val(W))
+    W == 1 && return (to_tangent(y, dy),)
+    return to_tangent_batch(Val(W), y, dy).vals
 end
 
 #=
@@ -194,16 +216,20 @@ end
 (d::_CalledAtRunTime)(xs::Tuple, dxs::Tuple) = forward_call(d.config, d.f, d.df, xs, dxs)
 
 "The directions that a rule with `config` receives, each of the type of its argument."
-full_tangents(config::SIRGradConfig, xs::Tuple, dxs::Tuple) = map(
-    (x, d) -> full_tangent(config, x, d), xs, dxs)
-function full_tangent(config::SIRGradConfig, x, d)
+full_tangents(outer::Union{SIRGradConfig,_Lanes}, xs::Tuple, dxs::Tuple) = map(
+    (x, d) -> full_tangent(outer, x, d), xs, dxs)
+full_tangent(config::SIRGradConfig, x, d) = full_tangent(_lanes_of(config), x, d)
+function full_tangent(::_Lanes{W}, x, d) where {W}
     (d === nothing || _is_fwd_inactive(Core.Typeof(x))) && return nothing
-    return config.width == 1 ? to_tangent(x, d) : to_tangent_batch(Val(config.width), x, d)
+    return W == 1 ? to_tangent(x, d) : to_tangent_batch(Val(W), x, d)
 end
 "One direction after the other, as a tuple."
-directions(config::SIRGradConfig, ::Nothing) = ntuple(_ -> nothing, config.width)
-directions(config::SIRGradConfig, d) = config.width == 1 ? (d,) : d.vals
+directions(config::SIRGradConfig, d) = directions(_lanes_of(config), d)
+directions(::_Lanes{W}, ::Nothing) where {W} = ntuple(Returns(nothing), Val(W))
+directions(::_Lanes{W}, d) where {W} = W == 1 ? (d,) : d.vals
 "The other way."
-from_directions(config::SIRGradConfig, ds::Tuple) = all(isnothing, ds) ? nothing :
-                                                    config.width == 1 ? ds[1] :
-                                                    TangentBatch(ds)
+from_directions(config::SIRGradConfig, ds::Tuple) = from_directions(_lanes_of(config), ds)
+function from_directions(::_Lanes{W}, ds::Tuple) where {W}
+    all(isnothing, ds) ? nothing :
+    W == 1 ? ds[1] : TangentBatch(ds)
+end

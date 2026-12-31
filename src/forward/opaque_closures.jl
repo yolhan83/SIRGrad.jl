@@ -37,7 +37,7 @@ end
 # As `_forward_plan`: for the code that runs, without keywords
 @noinline function _plan_of_opaque(@nospecialize(oc::Core.OpaqueClosure),
         @nospecialize(mask::Tuple), config::SIRGradConfig,
-        argtypes::TypeRef = TypeRef(_params(typeof(oc))[1]))
+        argtypes::TypeRef = TypeRef(_params(typeof(oc))[1]))::ForwardADPlan
     return _opaque_plan(oc, mask, config; argtypes)
 end
 
@@ -81,14 +81,14 @@ end
 
 @noinline function _call_opaque_slow(
         cache::_OpaqueFastCache{C}, config::SIRGradConfig, ::Val{Mask}, argtypes::TypeRef,
-        oc::Core.OpaqueClosure, args::Vararg{Any,N}) where {C,Mask,N}
+        oc::Core.OpaqueClosure)::C where {C,Mask}
     w = Base.get_world_counter()
     oc_world = UInt(oc.world)
     caps = typeof(oc.captures)
     plan = _plan_of_opaque(oc, Mask, config, argtypes)
     cl = plan.closure::C
     @atomic cache.slot = _OpaqueSlot{C}(oc.source::Method, caps, oc_world, config, w, cl)
-    return cl(oc, args...)
+    return cl
 end
 
 # The plan is looked up at run time, but the type of its closure follows from the type of `oc` when `R` is concrete.
@@ -102,6 +102,8 @@ end
     if Base.isconcretetype(R)
         C = _forward_closure_type(vcat(TypeList[oc], _params_from(A_call, 1)), Mask, R, W)
         cache = _new_opaque_fast_cache(C)
+        # One by one: beyond 32, Julia does not infer `f(args...)`
+        xs = [:(getfield(args, $i)) for i in 1:N]
         return quote
             Base.@_inline_meta
             s = @atomic $(cache).slot
@@ -110,10 +112,10 @@ end
             caps = typeof(oc.captures)
             if s !== nothing && s.source === oc.source && s.captures === caps &&
                s.oc_world == oc_world && s.config === config && s.world == w
-                return s.closure(oc, args...)
+                return s.closure(oc, $(xs...))
             end
-            return _call_opaque_slow(
-                $cache, config, Val(Mask), TypeRef($A_call), oc, args...)
+            c = _call_opaque_slow($cache, config, Val(Mask), TypeRef($A_call), oc)
+            return c(oc, $(xs...))
         end
     end
     return quote
@@ -127,14 +129,23 @@ end
     return _call_opaque(config, mask, Val(config.width), oc, args...)
 end
 
-function _child_closure(b::FwdBuilder, @nospecialize(tt), @nospecialize(mask::_Mask))
+function _child_closure(
+        b::FwdBuilder, @nospecialize(tt), @nospecialize(mask::_Mask), splice::Bool = false)
     rec = get(b.in_progress, _Key((tt, mask)), nothing)
     if rec !== nothing
-        rec.used = true
+        if rec isa TypeRef
+            rec = _construct(_RecursiveClosure{rec.type})::_RecursiveClosure
+            _put!(b.in_progress, _Key((tt, mask)), rec)
+        end
         return rec
     end
     plan = FuncRef(get_or_compile_forward_plan(
-        tt, mask, b.config; world = b.world, in_progress = b.in_progress))
+        tt, mask, b.config; world = b.world, in_progress = b.in_progress, splice))
+    if plan.f isa _InlineBody
+        body = plan.f::_InlineBody
+        b.dynamic |= body.dynamic
+        return body
+    end
     (plan.f::ForwardADPlan).dynamic && (b.dynamic = true)
     return (plan.f::ForwardADPlan).closure
 end

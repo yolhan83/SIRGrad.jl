@@ -77,6 +77,7 @@ struct StaticForwardADPlan{C<:_StaticForwardClosure,D<:_StaticForwardClosure,Mod
 end
 
 @inline _call_ad(sc::_StaticClosure, args::Vararg{Any,N}) where {N} = sc(args...)
+@inline _seed_type(::_StaticClosure{ID,A}) where {ID,A} = fieldtype(A, 2)
 @inline function _fit_dret(::_StaticClosure{ID,A}, dret) where {ID,A}
     D = fieldtype(A, 2)
     return _fit_dret(D, dret)::D
@@ -337,9 +338,10 @@ function _inline_constant_captures!(src::Core.CodeInfo, @nospecialize(captures))
     return src
 end
 
+# Not specialized, nor `_always_inline!`: each closure has its own type
 function _to_static_closure(
-        @nospecialize(oc::Core.OpaqueClosure{A,R}),
-        device::Union{Nothing,_DeviceTarget} = nothing) where {A,R}
+        @nospecialize(oc::Core.OpaqueClosure),
+        device::Union{Nothing,_DeviceTarget} = nothing)
     m = oc.source::Method
     m.isva && throw(ArgumentError(
         "static_prep cannot convert a varargs `OpaqueClosure`."))
@@ -374,15 +376,15 @@ function _to_static_closure(
         id = hash((getpid(), time_ns(), length(_STATIC_SRCS)))
         device === nothing || _for_device!(src)
         _STATIC_SRCS[id] = src
-        sc = _StaticClosure{id,A,R}()
+        sc = _construct(_FromFields(), _StaticClosure{id,_params(typeof(oc))...})
         memo[oc] = sc
         return sc
     end
 end
 
 # The derivative of a function given to a broadcast is called at a single place, in a loop that is only vectorized without calls
-function _always_inline!(::_StaticClosure{ID}) where {ID}
-    @lock _STATIC_LOCK _STATIC_SRCS[ID].inlining=0x01
+function _always_inline!(@nospecialize(sc::_StaticClosure))
+    @lock _STATIC_LOCK _STATIC_SRCS[_params(typeof(sc))[1]].inlining=0x01
     return nothing
 end
 

@@ -101,7 +101,7 @@ oc(f, x1, ..., xn, df, dx1, ..., dxn, true) -> (y, dy)
 
 - **Single vs. batched (`width == B`)**: `forward_tangent_type(T, width)` is `Nothing`, `T`, or `TangentBatch{B,T}`. Within a block, `StructTangent` and tuples containing `nothing` stay lazy until materialized at control-flow/call boundaries (`to_tangent` / `to_tangent_batch`).
 - **Key modules**: `plans.jl`, `compile.jl`, `emission.jl`, `statements.jl`, `control_flow.jl` (carries expand to `[vals..., active tangents..., defined::Bool flags...]`), `calls.jl` (intrinsics, builtins, rules, small-plan splicing up to 16 straight-line ops, union-splitting up to 4 signatures, dynamic `forward_call` fallback), `call_rewrites.jl`, `opaque_closures.jl` (lock-free 1-slot `_OpaqueFastCache`), `run_time_calls.jl`, `tangent_sums.jl` (`fadd reassoc` in width-1 `ForOp` loops), `threads.jl`, `nested.jl`, `api.jl`.
-- **Higher-order AD (`nested.jl`, `opaque_closures.jl`, `rules/opaque_calls.jl`)**: `SIRGradInterpreter` folds `_reverse_plan`, `_forward_plan`, and `_entry_forward_plan` into `CC.Const(plan)` with `_PlanDependencies` invalidation edges. Forward rules exist for all reverse-pass primitives (`Tape`/`Stack`, `make_shadow`, `_save_memory`, `_restore_memory!`, `_record_tasks!`/`_replay_tasks!`, `_run_opaque`) including `_Interleaved` batch tape layout, enabling `F/R`, `F/F`, `R/F`, and `R/R`.
+- **Higher-order AD (`nested.jl`, `opaque_closures.jl`, `rules/opaque_calls.jl`)**: `SIRGradInterpreter` folds `_reverse_plan`, `_forward_plan`, and `_entry_forward_plan` into `CC.Const(plan)` with `_PlanDependencies` invalidation edges. Forward rules exist for all reverse-pass primitives (`Tape`/`Stack`, `make_shadow`, `_save_memory`, `_restore_memory!`, `_record_tasks!`/`_replay_tasks!`, `_run_opaque`) including `_Interleaved` batch tape layout, enabling `F/R`, `F/F`, `R/F`, and `R/R`. When their arguments are not constants, `_looked_up_plan` only gives the type of the plan: inference never enters the compiler of SIRGrad. The tangent of a read of a part of an object (`get_stack`, `_return_shadow`, `_lane_field`, `_reverse_buffer`) is the same read of the tangent (`_forward_linear_read!`), so that no tuple holds whole tapes at higher orders.
 
 ### Rules (`src/rules/` and `src/find_rules.jl`)
 
@@ -186,7 +186,7 @@ For extra runtime IR diagnostics on generated closures, set `SIRGRAD_STRICT=warn
 
 - Compiler code must stay type-closed and free of unintended dynamic dispatch. Never store raw `Type`, `Function`, or `Any` in compiler structs when `TypeRef`, `FuncRef`, `Operand`, `TypeList`, `TypeMap`, or `_Key` is appropriate.
 - Dispatch over closed sets of functions uses `@generated _with_function` (comparing by `===`) rather than runtime dispatch.
-- Every open-world call (`invokelatest`, `invoke_in_world`, etc.) lives at the bottom of `src/core/static.jl` (or `src/forward/run_time_calls.jl`). `test/jet/runtests.jl` pins their exact counts per file and checks zero dynamic dispatch on all compiler entry points.
+- Every open-world call (`invokelatest`, `invoke_in_world`, etc.) lives at the bottom of `src/core/static.jl` (or `src/forward/run_time_calls.jl`). `test/jet/runtests.jl` pins their exact counts per file and checks zero dynamic dispatch on all compiler entry points. It also reads the rules (`test/jet/rules.jl`), with the concrete types of the calls that SIRGrad emits: a rule whose result has no concrete type gives the next order a code without types. Fix the rule rather than add an exception.
 
 ### Julia 1.13 / 1.14 and `Core.OpaqueClosure` quirks
 

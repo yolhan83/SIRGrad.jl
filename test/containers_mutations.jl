@@ -28,6 +28,47 @@ include("helpers/containers.jl")
     end
 end
 
+@testset "A vector with entries that were never assigned changes its length" begin
+    function grown(x)
+        v = Vector{Vector{Float64}}(undef, 2)
+        v[1] = x .^ 2
+        resize!(v, 5)
+        v[5] = x .^ 3
+        return sum(v[1]) + sum(v[5])
+    end
+    function shrunk(x)
+        v = Vector{Vector{Float64}}(undef, 3)
+        v[2] = x .^ 2
+        deleteat!(v, 1)
+        return sum(v[1])
+    end
+    function inserted(x)
+        v = Vector{Vector{Float64}}(undef, 2)
+        v[2] = x .^ 2
+        insert!(v, 2, x .^ 3)
+        pushfirst!(v, 2x)
+        return sum(v[1]) + sum(v[3]) + sum(v[4])
+    end
+    x = [0.5, 1.5]
+    for b in (AutoSIRGrad(), AutoSIRGradForward())
+        @test DI.gradient(grown, b, x) ≈ 2x .+ 3x .^ 2
+        @test DI.gradient(shrunk, b, x) ≈ 2x
+        @test DI.gradient(inserted, b, x) ≈ 2 .+ 2x .+ 3x .^ 2
+    end
+end
+
+@testset "Positions and lengths of any integer type" begin
+    inserted(x, i) = sum(insert!([x .^ 2, x .^ 3], i, 2x)[2])
+    resized(x, n) = sum(sum, resize!([x .^ 2, x .^ 3], n))
+    x = [1.0, 2.0, 3.0]
+    for b in (AutoSIRGrad(), AutoSIRGradForward()), I in (Int, Int32, UInt, BigInt)
+        @test DI.gradient(inserted, b, x, DI.Constant(I(2))) ≈ fill(2.0, 3)
+        @test DI.gradient(resized, b, x, DI.Constant(I(1))) ≈ 2x
+    end
+    @test_throws BoundsError DI.gradient(
+        inserted, AutoSIRGrad(), x, DI.Constant(typemax(UInt)))
+end
+
 @testset "filter! predicates observe the compacted prefix" begin
     function selected(x)
         v = copy(x)

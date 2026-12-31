@@ -384,33 +384,39 @@ function _append_loop!(v::Vector, x::AbstractArray)
     end
     return v
 end
+# An entry that was never assigned stays so: Base accepts it in a vector that grows or shrinks
+@inline function _move_entry!(w::Vector{T}, k::Int, v::Vector{T}, i::Int) where {T}
+    (isbitstype(T) || isassigned(v, i)) && (w[k] = v[i])
+    return nothing
+end
 _prepend_loop!(v::Vector, x::AbstractArray) = _insert_all!(v, 1, x)
 _pushfirst_loop!(v::Vector, x) = _insert_loop!(v, 1, x)
-function _insert_loop!(v::Vector{T}, i::Integer, x) where {T}
+function _insert_loop!(v::Vector{T}, position::Integer, x) where {T}
     n = length(v)
-    1 <= i <= n + 1 || throw(BoundsError(v, i))
+    1 <= position <= n + 1 || throw(BoundsError(v, position))
+    i = Int(position)
     w = Vector{T}(undef, n + 1)
     for k in 1:(i - 1)
-        w[k] = v[k]
+        _move_entry!(w, k, v, k)
     end
     w[i] = x
     for k in i:n
-        w[k + 1] = v[k]
+        _move_entry!(w, k + 1, v, k)
     end
     _assign!(v, w)
     return v
 end
-function _insert_all!(v::Vector{T}, i::Integer, x::AbstractArray) where {T}
+function _insert_all!(v::Vector{T}, i::Int, x::AbstractArray) where {T}
     n, m = length(v), length(x)
     w = Vector{T}(undef, n + m)
     for k in 1:(i - 1)
-        w[k] = v[k]
+        _move_entry!(w, k, v, k)
     end
     for k in 1:m
         w[i - 1 + k] = x[k]
     end
     for k in i:n
-        w[k + m] = v[k]
+        _move_entry!(w, k + m, v, k)
     end
     _assign!(v, w)
     return v
@@ -419,7 +425,7 @@ end
 function _keep_loop!(v::Vector{T}, kept) where {T}
     w = Vector{T}(undef, length(kept))
     for k in 1:length(kept)
-        w[k] = v[kept[k]]
+        _move_entry!(w, k, v, kept[k])
     end
     _assign!(v, w)
     return v
@@ -450,11 +456,12 @@ function _popfirst_loop!(v::Vector)
     return x
 end
 _empty_loop!(v::Vector) = _keep_loop!(v, 1:0)
-function _resize_loop!(v::Vector{T}, n::Integer) where {T}
-    n >= 0 || throw(ArgumentError("new length must be ≥ 0"))
+function _resize_loop!(v::Vector{T}, len::Integer) where {T}
+    len >= 0 || throw(ArgumentError("new length must be ≥ 0"))
+    n = Int(len)
     w = Vector{T}(undef, n)
     for k in 1:min(n, length(v))
-        w[k] = v[k]
+        _move_entry!(w, k, v, k)
     end
     _assign!(v, w)
     return v

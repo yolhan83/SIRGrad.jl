@@ -71,7 +71,8 @@ end
        T === Core.TypeName || T === Method || T === Core.MethodInstance ||
        T <: AbstractADPlan || T <: _AbstractForwardClosure ||
        T <: MistyClosure || T <: Core.OpaqueClosure ||
-       T <: SIRGradConfig || T <: Val
+       T <: SIRGradConfig || T <: Val || T === TypeRef || T === TypeVar ||
+       T === Core.TypeofVararg
         return true
     end
     EnzymeCore.EnzymeRules.inactive_type(T) && return true

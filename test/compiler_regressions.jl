@@ -811,4 +811,152 @@ end
     end
 end
 
+@noinline _splice_square(x) = x * x
+_splice_twice(x) = _splice_square(x) + _splice_square(x + 1)
+@noinline _recursive_product(x, n) = n == 0 ? x : x * _recursive_product(x, n - 1)
+_splice_recursive(x) = _recursive_product(x, 3)
+
+@testset "Forward children, standalone calls and recursive backedges" begin
+    b = AutoSIRGradForward()
+    tt = Tuple{typeof(_splice_square),Float64}
+    cfg = SIRGrad.SIRGradConfig(b)
+    mask = (false, true)
+    body = SIRGrad.get_or_compile_forward_plan(tt, mask, cfg; splice = true)
+    @test body isa SIRGrad._InlineBody
+    @test DI.derivative(_splice_twice, b, 2.0) == 10.0
+    plan = SIRGrad.get_or_compile_forward_plan(tt, mask, cfg)
+    @test plan isa SIRGrad.ForwardADPlan
+    @test plan.closure(_splice_square, 2.0, nothing, 1.0) == (4.0, 4.0)
+    @test DI.derivative(_splice_recursive, b, 2.0) == 32.0
+end
+
+_nested_square(x) = sum(abs2, x)
+# Without the value of the activities, as Julia first infers a function
+_prepare_open(f, args, acts, cfg) = SIRGrad._prepare_reverse(f, args, acts, cfg)
+
+function _code_instances(mi)
+    cis = Core.CodeInstance[]
+    isdefined(mi, :cache) || return cis
+    push!(cis, mi.cache)
+    while isdefined(cis[end], :next)
+        push!(cis, cis[end].next)
+    end
+    return cis
+end
+
+@testset "A nested preparation does not infer the compiler" begin
+    world = Base.get_world_counter()
+    interp = SIRGrad.SIRGradInterpreter(SIRGrad.SIRGradConfig(AutoSIRGradForward()); world)
+    A = SIRGrad.ActivityKind
+    tt = Tuple{typeof(_prepare_open),typeof(_nested_square),Tuple{Vector{Float64}},
+        Tuple{A,A},SIRGrad.SIRGradConfig}
+    _, R = SIRGrad._infer_ir(interp, SIRGrad.resolve_method_instance(tt, world))
+    @test R.type <: SIRGrad.ADPrep
+    owner = SIRGrad.CC.cache_owner(interp)
+    function inferred(f)
+        mis = [mi for m in methods(f) for mi in Base.specializations(m)]
+        return any(mi -> any(ci -> ci.owner === owner, _code_instances(mi)), mis)
+    end
+    @test inferred(SIRGrad._prepare_reverse)
+    @test !inferred(SIRGrad._compile_and_store_plan)
+    @test !inferred(SIRGrad.differentiate_structured_ir)
+end
+
+struct _WideObject{T}
+    a::T
+    b::Vector{T}
+    n::Int
+end
+_read_stack(t) = SIRGrad.get_stack(t, Val(2))
+_read_field(o) = o.b
+
+# The derivative of a read is the same read of the tangent: at each order, no tuple holds the whole object
+@testset "Reads of a part of an object at a higher order" begin
+    B = SIRGrad.TangentBatch
+    read(d, n) = SIRGrad._lane_field(d, Val(n), Val(:a))
+    @test read(_WideObject(1.0, [2.0], 3), 0) === 1.0
+    o = B((_WideObject(1.0, [2.0], 3), _WideObject(4.0, [5.0], 6)))
+    @test read(o, 1) === B((1.0, 4.0))
+    @test read(B((o, o)), 2) === B((B((1.0, 4.0)), B((1.0, 4.0))))
+    # A conversion is linear too
+    f = Val(Core.Intrinsics.fptrunc)
+    lanes = B((B((1.0, 2.0)), B((3.0, 4.0))))
+    @test (@inferred SIRGrad._lane_convert(lanes, Val(2), f, Float32)) ===
+          B((B((1.0f0, 2.0f0)), B((3.0f0, 4.0f0))))
+    nested = (1.0, (lanes, (2, (3.0, lanes))))
+    zeros2 = B((B((0.0, 0.0)), B((0.0, 0.0))))
+    @test (@inferred SIRGrad.zero_component(nested)) === (0.0, (zeros2, (2, (0.0, zeros2))))
+
+    cfg = SIRGrad._with_width(SIRGrad.SIRGradConfig(AutoSIRGradForward()), 2)
+    tape = SIRGrad.Tape((SIRGrad.Stack{Float64}(), SIRGrad.Stack{Vector{Float64}}()))
+    object = _WideObject(1.0, [2.0], 3)
+    for (f, x, part) in (
+        (_read_stack, tape, t -> t.stacks[2]), (_read_field, object, o -> o.b))
+        X = typeof(x)
+        plan = SIRGrad.get_or_compile_forward_plan(Tuple{typeof(f),X}, (false, true), cfg)
+        dx = B((deepcopy(x), deepcopy(x)))
+        y, dy = plan.closure(f, x, nothing, dx)
+        @test y === part(x)
+        @test all(b -> dy.vals[b] === part(dx.vals[b]), 1:2)
+        c = plan.closure
+        outer = SIRGrad.get_or_compile_forward_plan(
+            Tuple{typeof(c),typeof(f),X,Nothing,B{2,X}}, (false, false, true, false, true), cfg)
+        ddx = B((deepcopy(dx), deepcopy(dx)))
+        r, dr = outer.closure(c, f, x, nothing, dx, nothing, nothing, dx, nothing, ddx)
+        @test r[1] === part(x) && r[2].vals[2] === part(dx.vals[2])
+        for b in 1:2
+            @test dr.vals[b][1] === part(dx.vals[b])
+            @test all(k -> dr.vals[b][2].vals[k] === part(ddx.vals[b].vals[k]), 1:2)
+        end
+        code = string(SIRGrad.closure_source(SIRGrad._opaque_closure(outer)))
+        @test !occursin("forward_rule", code) && !occursin("tangent_getfield_batch", code)
+    end
+end
+
+# Each generated closure has a type of its own: what holds one must not have a constructor compiled for it
+@testset "Structures that hold a generated closure" begin
+    plan = SIRGrad.get_or_compile_forward_plan(
+        Tuple{typeof(_splice_square),Float64}, (false, true),
+        SIRGrad.SIRGradConfig(AutoSIRGradForward()))
+    oc = SIRGrad._opaque_closure(plan)
+    C = SIRGrad._ForwardClosure{typeof(oc)}
+    @test SIRGrad._construct(SIRGrad._FromFields(), C, oc) === plan.closure
+    @test_throws TypeError SIRGrad._construct(SIRGrad._FromFields(), C, 1.0)
+end
+
+_all_cumsum(x) = sum(abs2, cumsum(reshape(x, 2, 3, 2); dims = 2))
+_all_cumprod(x) = sum(abs2, cumprod(reshape(x, 2, 3, 2); dims = 2))
+_squares(x) = sum(abs2, x) * x[1]
+_squares_of_view(x) = sum(abs2, view(x, 2:5)) * x[1]
+
+@testset "Rules whose result, or loops, had no type" begin
+    A = reshape(1.0:24.0, 2, 3, 4)
+    for dims in 1:5
+        s = size(A)
+        expected = dims > 3 ? (24, 1, 1) :
+                   (prod(s[1:(dims - 1)]), s[dims], prod(s[(dims + 1):end]))
+        @test @inferred(SIRGrad._split_sizes(A, dims)) == expected
+    end
+    x = collect(range(0.3, 1.4; length = 12))
+    F, R = AutoSIRGradForward(chunksize = 3), AutoSIRGrad()
+    for f in (_all_cumsum, _all_cumprod, _squares, _squares_of_view)
+        reference = ForwardDiff.gradient(f, x)
+        @test DI.gradient(f, R, x) ≈ reference
+        @test DI.gradient(f, F, x) ≈ reference
+        @test DI.hessian(f, DI.SecondOrder(F, R), x) ≈ ForwardDiff.hessian(f, x)
+    end
+    for T in (Float32, Float64)
+        v, dv = T[1, 2, 3], T[1, 0, 2]
+        @test SIRGrad.forward_rule(sum, (abs2, v), (nothing, dv)) === (T(14), T(14))
+        @test SIRGrad.forward_rule(sum, (abs2, v), (nothing, nothing)) === (T(14), nothing)
+    end
+    # The parts of a value that share memory still share it in its zero
+    v = [1.0, 2.0]
+    nested = ((a = v, n = 1), (((v,), 2.0), Ref(v)), "text", :symbol)
+    z = @inferred SIRGrad._zero_shared(nested)
+    @test z[1].a == [0.0, 0.0] && z[1].n == 1 && z[2][1][2] === 0.0
+    @test z[1].a === z[2][1][1][1] === z[2][2][] && z[1].a !== v
+    @test z[3:4] == ("text", :symbol)
+end
+
 end # module
