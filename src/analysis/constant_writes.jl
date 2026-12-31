@@ -182,6 +182,7 @@ function _join!(s::_MemoryFlow, key::_FlowKey, v::_Value)
     dst = get!(_Value, s.values, key)
     changed = _union!(s, dst.deps, v.deps)
     changed |= _union!(s, dst.sites, v.sites)
+    # A scheduled full sweep already covers every user, including loop backedges.
     if changed && !s.recording[] && !s.rescan[]
         users = get(s.index.users, key.value, nothing)
         users === nothing || union!(s.pending, users)
