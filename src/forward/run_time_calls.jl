@@ -92,11 +92,11 @@ are not known at compile time.
 """
 function forward_call(config::SIRGradConfig, f, df, xs::Tuple, dxs::Tuple)
     B = config.width
-    d = B == 1 ? map(to_tangent_or_nothing, xs, dxs) :
-        map((x, dx) -> _to_tangent_or_nothing_batch(Val(B), x, dx), xs, dxs)
+    d = B == 1 ? _map_args(to_tangent_or_nothing, xs, dxs) :
+        _map_args((x, dx) -> _to_tangent_or_nothing_batch(Val(B), x, dx), xs, dxs)
     if f isa Core.OpaqueClosure
         return _call_opaque(
-            config, Val((false, map(!isnothing, d)...)), Val(B), f, xs..., nothing, d...)
+            config, _opaque_activity(d), Val(B), f, xs..., nothing, d...)
     end
     dfm = B == 1 ? to_tangent_or_nothing(f, df) :
           _to_tangent_or_nothing_batch(Val(B), f, df)
@@ -130,6 +130,16 @@ function forward_call(config::SIRGradConfig, f, df, xs::Tuple, dxs::Tuple)
     return plan.closure(f, xs..., dfm, d...)
 end
 
+# Base.map uses a Vector{Any} for long tuples. Keep each argument and its tangent at a known index.
+@generated function _map_args(f, xs::Tuple, ys::Tuple)
+    n = min(fieldcount(xs), fieldcount(ys))
+    return Expr(:tuple, (:(f(getfield(xs, $i), getfield(ys, $i))) for i in 1:n)...)
+end
+@generated function _opaque_activity(d::Tuple)
+    flags = [:(!isnothing(getfield(d, $i))) for i in 1:fieldcount(d)]
+    return :(Val((false, $(flags...))))
+end
+
 @inline to_tangent_or_nothing(x, ::Nothing) = nothing
 @inline to_tangent_or_nothing(x, dx) = to_tangent(x, dx)
 
@@ -140,7 +150,7 @@ function _component_tangents_batch(::Val{B}, t::Tuple, ::Nothing) where {B}
 end
 function _component_tangents_batch(w::Val{B}, t::Tuple, dc::TangentBatch{B}) where {B}
     lanes = map(Tuple, dc.vals)
-    return ntuple(length(t)) do j
+    return ntuple(Val(length(t))) do j
         _is_fwd_inactive(typeof(t[j])) ? nothing :
         TangentBatch(ntuple(b -> lanes[b][j], w))
     end
@@ -165,10 +175,15 @@ function _nested_forward(w::Val{B}, ::typeof(forward_call), args, ds) where {B}
         (nothing, ds[2], d..., nothing, ds[3], dd...))
 end
 
+# Constant indices avoid boxing the heterogeneous arguments of a nested opaque call.
+@inline _drop_prefix(t::Tuple, ::Val{N}) where {N} = ntuple(
+    i -> t[i + N], Val(length(t) - N))
+
 function _nested_forward(w::Val, ::typeof(_call_opaque), args, ds)
     config, mask, _, oc = args
-    plan = _opaque_call_plan(oc, mask, config, args[5:end])
-    return _pushforward_plan(w, config, plan, args[4:end], ds[4:end])
+    plan = _opaque_call_plan(oc, mask, config, _drop_prefix(args, Val(4)))
+    return _pushforward_plan(
+        w, config, plan, _drop_prefix(args, Val(3)), _drop_prefix(ds, Val(3)))
 end
 _opaque_mask(::Val{M}) where {M} = M
 
