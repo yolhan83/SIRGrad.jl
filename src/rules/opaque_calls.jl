@@ -67,7 +67,11 @@ function _opaque_return_shadows(config::ReverseConfig, plan::CompiledADPlan,
     end
     dy = result_shadow(config, record.ys[1])
     outer === nothing && return (dy,)
-    return (dy, ntuple(_ -> dy === nothing ? nothing : zero_tangent(dy), outer.width)...)
+    return (dy, _zero_lanes(outer, dy)...)
+end
+function _zero_lanes(::_Lanes{W}, dy) where {W}
+    ntuple(
+        _ -> dy === nothing ? nothing : zero_tangent(dy), Val(W))
 end
 @generated function _opaque_return_shadow(::Type{R}, dy) where {R}
     if Base.isconcretetype(R) && classify_type(R) in (ACT_CONST, ACT_ACTIVE)
@@ -113,17 +117,9 @@ end
     return ex
 end
 
-# Non-parameterized wrapper so the tape slot `Stack{_OpaqueRecord}` holds both 1-lane records (first order),
-# multi-lane records (forward-over-reverse), and outer reverse shadow state (reverse-over-reverse).
-# Fields are wrapped in `Constant` so the struct keeps concrete field types (`test/static.jl`).
-struct _OpaqueRecord
-    plan::Constant
-    record::Constant
-    dtape::Constant
-    outer_xs_sh::Constant
-    outer_dxs_sh::Constant
-    d_xs::Base.RefValue{Constant}
-end
+# In a function: forward mode around it gives the record its tangent
+_new_record(plan::CompiledADPlan, record::CalledRecord) = _OpaqueRecord(plan, record)
+_called_record(r::_OpaqueRecord) = r.record.value::CalledRecord
 function _OpaqueRecord(plan::CompiledADPlan, record::CalledRecord)
     _OpaqueRecord(
         Constant(plan), Constant(record), Constant(nothing), Constant(nothing),
@@ -136,6 +132,39 @@ function _OpaqueRecord(plan::CompiledADPlan, record::CalledRecord, dtape, outer_
         Constant(outer_dxs_sh), d_xs)
 end
 EnzymeCore.EnzymeRules.inactive_type(::Type{_OpaqueRecord}) = true
+# Forward mode around a derivative that made a record must follow the numbers on its tapes: their tangent is another record of
+# the same plan. Without content, it stands for zero. Taken for a constant, it gave a derivative of zero.
+function zero_component(r::_OpaqueRecord)
+    none = Constant(nothing)
+    return _OpaqueRecord(r.plan, none, none, none, none, Ref(none))
+end
+_zero_shared(r::_OpaqueRecord, ::IdDict{Any,Any}) = zero_component(r)
+reset_tangent(dr::_OpaqueRecord) = zero_component(dr)
+_is_zero_tangent(dr::_OpaqueRecord) = dr.record.value === nothing
+_record_tangent(plan, record, ::Nothing) = nothing
+_record_tangent(plan, record, d) = _new_record(plan, to_tangent(record, d))
+function forward_rule(::typeof(_new_record), xs::Tuple, dxs::Tuple)
+    return (_new_record(xs...), _record_tangent(xs..., dxs[2]))
+end
+function forward_rule(w::Val{B}, ::typeof(_new_record), xs::Tuple, dxs::Tuple) where {B}
+    r = _new_record(xs...)
+    dxs[2] === nothing && return (r, nothing)
+    ds = to_tangent_batch(w, xs[2], dxs[2]).vals
+    return (r, TangentBatch(map(d -> _new_record(xs[1], d), ds)))
+end
+_called_tangent(record, ::Nothing) = nothing
+function _called_tangent(record, dr::_OpaqueRecord)
+    return _is_zero_tangent(dr) ? zero_tangent(record) : dr.record.value::typeof(record)
+end
+function forward_rule(::typeof(_called_record), xs::Tuple, dxs::Tuple)
+    record = _called_record(xs[1])
+    return (record, _called_tangent(record, dxs[1]))
+end
+function forward_rule(::Val{B}, ::typeof(_called_record), xs::Tuple, dxs::Tuple) where {B}
+    record = _called_record(xs[1])
+    dxs[1] === nothing && return (record, nothing)
+    return (record, TangentBatch(map(dr -> _called_tangent(record, dr), dxs[1].vals)))
+end
 
 # An opaque record has no structural shadow. Its paired rules communicate
 # cotangents through the record itself, including on a child tape.
@@ -158,12 +187,12 @@ function augmented_rule(config::ReverseConfig, ::typeof(_run_opaque),
     record = record_call(
         nothing, plan, _function_of(plan, oc), (xs,), (map(passed_shadow, dxs, acts),))
     dy = _opaque_return_shadow(R, _opaque_return_shadows(config, plan, record, nothing)[1])
-    return (record.ys[1]::R, dy, _OpaqueRecord(plan, record))
+    return (record.ys[1]::R, dy, _new_record(plan, record))
 end
 function reverse_rule(
         config::ReverseConfig, ::typeof(_run_opaque), dy, kept::_OpaqueRecord,
         args::Tuple{Core.OpaqueClosure{A},Vararg{Any,N}}, (_, dxs...)::Tuple) where {A,N}
-    plan, record = kept.plan.value::CompiledADPlan, kept.record.value::CalledRecord
+    plan, record = kept.plan.value::CompiledADPlan, _called_record(kept)
     grads = replay_call(nothing, plan, _function_of(plan, args[1]), record, (dy,))[1]
     return _opaque_arg_grads(config, A, Val(N), Base.tail(args), dxs, grads)
 end
@@ -290,7 +319,7 @@ function augmented_rule(outer::ReverseConfig, ::typeof(reverse_rule),
             Tuple{Core.OpaqueClosure{A},Vararg{Any,N}},Tuple},
         dxs::Tuple) where {A,N}
     inner, _, dret, kept, args, shadows = xs
-    plan, record, dtape = kept.plan.value::CompiledADPlan, kept.record.value::CalledRecord,
+    plan, record, dtape = kept.plan.value::CompiledADPlan, _called_record(kept),
     kept.dtape.value
     oc = args[1]
     vals = record.xs[1]
@@ -356,26 +385,42 @@ function reverse_rule(outer::ReverseConfig, ::typeof(reverse_rule), d_out,
     return (nothing, nothing, d_dret, nothing, nothing, nothing)
 end
 
-# Forward mode around `_run_opaque` (e.g. `fwd/rev` on an opaque closure passed as argument, or `FRR` at order 3)
-function _opaque_lanes(outer::SIRGradConfig, xs::Tuple, dxs)
-    dxs === nothing && return (xs, ntuple(_ -> map(_ -> nothing, xs), outer.width)...)
-    parts = outer.width == 1 || !(dxs isa TangentBatch) ? dxs :
-            ntuple(k -> from_directions(outer, map(lane -> lane[k], dxs.vals)), length(xs))
+# Forward mode around `_run_opaque` (e.g. `fwd/rev` on an opaque closure passed as argument, or `FRR` at order 3). The emission
+# calls `_lanes_rule`, with the number of directions in a type; `forward_rule` is for a call only known when it runs.
+function _opaque_lanes(outer::_Lanes{W}, xs::Tuple, dxs) where {W}
+    dxs === nothing && return (xs, ntuple(_ -> map(Returns(nothing), xs), Val(W))...)
+    parts = W == 1 || !(dxs isa TangentBatch) ? dxs :
+            ntuple(k -> from_directions(outer, map(lane -> lane[k], dxs.vals)),
+        Val(length(xs)))
     ds = map(d -> directions(outer, d), full_tangents(outer, xs, Tuple(parts)))
-    return (xs, ntuple(b -> map(d -> d[b], ds), outer.width)...)
+    return (xs, ntuple(b -> map(d -> d[b], ds), Val(W))...)
 end
-function _opaque_result_tangent(outer::SIRGradConfig, lanes::Tuple)
-    return ntuple(
-        k -> from_directions(outer, map(lane -> lane[k], lanes)), length(lanes[1]))
+function _opaque_result_tangent(outer::_Lanes, lanes::Tuple)
+    return ntuple(k -> from_directions(outer, map(lane -> lane[k], lanes)),
+        Val(length(lanes[1])))
 end
-function forward_rule(outer::SIRGradConfig, ::typeof(augmented_rule),
-        xs::Tuple{ReverseConfig,typeof(_run_opaque),Tuple{Core.OpaqueClosure,Vararg},Tuple},
+const _RunOpaqueAugmented = Tuple{
+    ReverseConfig,typeof(_run_opaque),Tuple{Core.OpaqueClosure,Vararg},Tuple}
+const _RunOpaqueReversed = Tuple{ReverseConfig,typeof(_run_opaque),Any,_OpaqueRecord,
+    Tuple{Core.OpaqueClosure,Vararg},Tuple}
+function forward_rule(
+        outer::SIRGradConfig, f::typeof(augmented_rule), xs::_RunOpaqueAugmented,
         dxs::Tuple)
+    _lanes_rule(_lanes_of(outer), f, xs, dxs)
+end
+function forward_rule(
+        outer::SIRGradConfig, f::typeof(reverse_rule), xs::_RunOpaqueReversed,
+        dxs::Tuple)
+    _lanes_rule(_lanes_of(outer), f, xs, dxs)
+end
+function _lanes_rule(
+        outer::_Lanes, ::typeof(augmented_rule), xs::_RunOpaqueAugmented, dxs::Tuple)
     config, _, args, shadows = xs
     oc = args[1]
     vals, dvals = Base.tail(args), Base.tail(shadows)
     acts = ntuple(
-        k -> argument_activity(by_value(config, k + 1), vals[k], dvals[k]), length(vals))
+        k -> argument_activity(by_value(config, k + 1), vals[k], dvals[k]),
+        Val(length(vals)))
     plan = _plan_of_run(
         _child_config(config.ad, true, must_restore(config)), Val(acts), oc, vals)
     val_lanes = map(Base.tail, _opaque_lanes(outer, args, dxs[3]))
@@ -385,21 +430,20 @@ function forward_rule(outer::SIRGradConfig, ::typeof(augmented_rule),
     record = record_call(outer, plan, _function_of(plan, oc), val_lanes, sh_lanes)
     dys = _opaque_return_shadows(config, plan, record, outer)
     lanes = map((a, b) -> (a, b, nothing), Base.tail(record.ys), Base.tail(dys))
-    return (record.ys[1], dys[1], _OpaqueRecord(plan, record)),
+    return (record.ys[1], dys[1], _new_record(plan, record)),
     _opaque_result_tangent(outer, lanes)
 end
-function forward_rule(outer::SIRGradConfig, ::typeof(reverse_rule),
-        xs::Tuple{ReverseConfig,typeof(_run_opaque),Any,_OpaqueRecord,
-            Tuple{Core.OpaqueClosure{A},Vararg{Any,N}},Tuple},
-        dxs::Tuple) where {A,N}
+function _lanes_rule(outer::_Lanes, ::typeof(reverse_rule), xs::_RunOpaqueReversed,
+        dxs::Tuple)
     config, _, dy, kept, args, shadows = xs
-    plan, record = kept.plan.value::CompiledADPlan, kept.record.value::CalledRecord
+    plan, record = kept.plan.value::CompiledADPlan, _called_record(kept)
     oc = args[1]
     dvals = Base.tail(shadows)
     ddy = full_tangents(outer, (dy,), (dxs[3],))[1]
     grads = replay_call(
         outer, plan, _function_of(plan, oc), record, (dy, directions(outer, ddy)...))
+    A, n = _params(typeof(oc))[1], Val(length(args) - 1)
     all_grads = map(
-        g -> _opaque_arg_grads(config, A, Val(N), Base.tail(args), dvals, g), grads)
+        g -> _opaque_arg_grads(config, A, n, Base.tail(args), dvals, g), grads)
     return all_grads[1], _opaque_result_tangent(outer, Base.tail(all_grads))
 end

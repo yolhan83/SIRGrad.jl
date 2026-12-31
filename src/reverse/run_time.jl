@@ -176,6 +176,9 @@ Base.@assume_effects :foldable function cotangent_type(@nospecialize(T))::Type
            T <: Core.GenericMemory ||
            T <: Core.GenericMemoryRef || ismutabletype(T)
         return Nothing
+    elseif T isa DataType && T <: Tuple && Base.isvatuple(T)
+        # A tuple of unknown length: the type of its cotangent is only known at run time
+        return Any
     elseif T <: Tuple
         return Tuple{_raw_types(_each_cotangent_type(_params_from(T, 1)))...}
     elseif T <: NamedTuple

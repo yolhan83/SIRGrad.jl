@@ -77,6 +77,7 @@ struct StaticForwardADPlan{C<:_StaticForwardClosure,D<:_StaticForwardClosure,Mod
 end
 
 @inline _call_ad(sc::_StaticClosure, args::Vararg{Any,N}) where {N} = sc(args...)
+@inline _seed_type(::_StaticClosure{ID,A}) where {ID,A} = fieldtype(A, 2)
 @inline function _fit_dret(::_StaticClosure{ID,A}, dret) where {ID,A}
     D = fieldtype(A, 2)
     return _fit_dret(D, dret)::D

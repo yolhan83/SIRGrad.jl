@@ -34,4 +34,42 @@ _ord4_g3(x) = sum(DI.gradient(_ord3_g2_fr, F, x))
 @testset "Fourth order: forward over forward over forward over reverse" begin
     @test DI.gradient(_ord4_g3, F, _ORD3_X) ≈ [24.0, 24.0]
 end
+
+_nested(g, p, b) = x -> DI.derivative(g, p, b, x)
+function _exp_derivative(modes)
+    g = exp
+    for c in reverse(modes[2:end])
+        b = c == 'F' ? F : R
+        g = _nested(g, DI.prepare_derivative(g, b, 0.7), b)
+    end
+    return DI.derivative(g, modes[1] == 'F' ? F : R, 0.7)
+end
+# Where forward mode runs around reverse over reverse, the tapes of the inner derivative are in a record: taken for a
+# constant, it gives zero without an error
+@testset "Fourth order around reverse mode: $modes" for modes in (
+    "FFRR", "FRRR", "FRFR", "RFFR", "RRFF")
+    @test _exp_derivative(modes) ≈ exp(0.7)
+end
+
+@testset "A record on a tape keeps its derivative at every order" begin
+    plan = DI.prepare_derivative(exp, R, 0.7).adprep.plan
+    function cube(x)
+        tape = SIRGrad.Stack{SIRGrad._OpaqueRecord}()
+        record = SIRGrad.CalledRecord((), ((x,),), ((nothing,),), (x^3,))
+        SIRGrad.push_tape!(tape, SIRGrad._new_record(plan, record))
+        return (SIRGrad._called_record(SIRGrad.pop_tape!(tape))::typeof(record)).ys[1]
+    end
+    first_order(x) = DI.derivative(cube, F, x)
+    second_order(x) = DI.derivative(first_order, F, x)
+    @test first_order(0.7) ≈ 3 * 0.7^2
+    @test second_order(0.7) ≈ 6 * 0.7
+    @test DI.derivative(second_order, F, 0.7) ≈ 6
+end
+
+@testset "Types without a fixed cotangent" begin
+    # The number of fields is only known when the program runs
+    @test SIRGrad.cotangent_type(Tuple{Vararg{Float64}}) === Any
+    @test SIRGrad.cotangent_type(Tuple{Float64,Tuple}) === Tuple{Float64,Any}
+    @test SIRGrad.is_inactive_type(SIRGrad.TypeRef)
+end
 end # module

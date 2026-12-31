@@ -201,6 +201,8 @@ Base.@constprop :none function _writes_derivative(c::_FwdCall)::Bool
         rule !== :recurse && return true
     end
     active = BitSet(k + 1 for k in eachindex(c.ds) if !_is_nothing(c.ds[k]))
+    # The memory analysis reads these types as reverse mode does, for which they hold nothing
+    any(k -> _holds_own_tangent(types[k]), active) && return true
     filter!(k -> _activity(types[k].type) != ACT_CONST, active)
     summary = _memory_summary(tt, c.b.config, c.b.world)
     summary.known || return true
@@ -726,6 +728,13 @@ function _without_wrapper!(c::_FwdCall)::_FwdCall
 end
 
 function _forward_by_rule!(c::_FwdCall, argts::TypeRef)
+    # The passes of a closure in reverse mode: with the number of directions in a type, which the next order needs
+    if _among(c.fn.f, (augmented_rule, reverse_rule)) && length(c.types) >= 2 &&
+       c.types[2].type === typeof(_run_opaque)
+        lanes = Operand(_construct(_Lanes{c.b.config.width}, c.b.config))
+        _emit_rule!(c, _lanes_rule, Operand[lanes, c.f])
+        return nothing
+    end
     if _forward_rule_takes_config(c.fn, argts)
         _emit_rule!(c, forward_rule, Operand[Operand(c.b.config), c.f])
         return nothing

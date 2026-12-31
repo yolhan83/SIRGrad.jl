@@ -85,6 +85,18 @@ function nested_derivatives(f, x, order::Int)
     return fs
 end
 
+# Programs where reverse mode differentiates a derivative, and forward mode around them
+function reverse_around()
+    F, R = AutoSIRGradForward(chunksize = 2), AutoSIRGrad()
+    rev = captured(loop, DI.prepare_gradient(loop, R, X), R)
+    fwd = captured(loop, DI.prepare_gradient(loop, F, X), F)
+    rev2 = captured(rev, DI.prepare_gradient(rev, R, X), R)
+    scalar(g, b) = (p = DI.prepare_derivative(g, b, 0.7); x -> DI.derivative(g, p, b, x))
+    frr = scalar(scalar(scalar(exp, R), R), F)
+    return (() -> DI.gradient(fwd, R, X), () -> DI.gradient(rev, R, X),
+        () -> DI.gradient(rev2, F, X), () -> DI.derivative(frr, F, 0.7))
+end
+
 # The calls of functions of SIRGrad in the code that it generated: those with concrete types, and the names of the others
 function emitted_calls()
     calls, open = Set{Any}(), String[]

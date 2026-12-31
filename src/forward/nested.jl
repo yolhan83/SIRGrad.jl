@@ -98,7 +98,7 @@ end
 
 # The type of the plan that `f` looks up when the program runs, `nothing` for the other functions
 function _looked_up_plan(@nospecialize(f))
-    f === _reverse_plan && return CompiledADPlan
+    (f === _reverse_plan || f === _plan_of_run) && return CompiledADPlan
     (f === _forward_plan || f === _entry_forward_plan || f === _plan_of_opaque) &&
         return ForwardADPlan
     return nothing

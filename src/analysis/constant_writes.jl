@@ -27,6 +27,8 @@ struct _Site
     id::UInt
     path::UInt
 end
+# The analysis of a derivative fills large sets of them: without this method, each one goes through `objectid`
+Base.hash(x::_Site, h::UInt) = hash(x.path, hash(x.id, h + (x.kind % UInt)))
 _whole(s::_Site) = _Site(s.kind, s.id, 0)
 _field_bits(path::UInt) = path & _PATH_MASK
 _is_deep(s::_Site) = (s.path & _PATH_DEEP) != 0

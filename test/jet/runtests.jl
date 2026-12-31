@@ -232,6 +232,36 @@ const DYNAMIC_RULES = Set([
     @test setdiff(dynamic, DYNAMIC_RULES) == Set{String}()
 end
 
+# Reverse mode around a derivative is not closed: `_run_opaque` looks up the plan of the closure that it runs, and the types of
+# this plan and of its tape are only known when the program runs. What reads them has no types either. This list may only
+# get shorter.
+const REVERSE_OPEN_CALLS = Set([
+    "augmented_rule(_run_opaque)", "reverse_rule(_run_opaque)", "_lanes_rule",
+    "_plan_of_run", "_function_of", "forward_rule(_new_record)",
+    "forward_rule(_called_record)", "forward_call", "_constant_tangents",
+    "_check_constants", "_forward_return", "_forward_return_batch",
+    "tangent_getfield", "tangent_getfield_batch", "to_tangent", "zero_tangent",
+    # The shadows and the saved content of the preparation, which holds the tape
+    "_as_shadow", "push_tape!", "pop_tape!", "forward_rule(push_tape!)",
+    "_save_memory", "_restore_memory!",
+    "augmented_rule(_reverse_buffer)"])
+@testset "The rules, with reverse mode around a derivative" begin
+    for run in RuleChecks.reverse_around()
+        SIRGrad.clear_plan_cache!()
+        empty!(SIRGrad._CLOSURE_SOURCES)
+        run()
+        calls, open = RuleChecks.emitted_calls()
+        found = Set{String}(open)
+        for (f, tt) in calls
+            RuleChecks.is_closed(Base.infer_return_type(f, tt)) &&
+                isempty(JET.get_reports(JET.report_opt(
+                    f, tt; target_modules = (SIRGrad,)))) ||
+                push!(found, RuleChecks.call_name(f, tt))
+        end
+        @test setdiff(found, REVERSE_OPEN_CALLS, DYNAMIC_RULES) == Set{String}()
+    end
+end
+
 # What protects the orders that are not tested: the derivative of the code of an order only calls the rules of this code. A rule
 # that calls another function, or a call whose types depend on the number of arguments (it doubles at each order, and
 # Julia does not infer `f(xs...)` beyond 32), would show as a new name or a call without types.

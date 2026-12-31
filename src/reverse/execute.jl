@@ -13,8 +13,14 @@
     "only. For a non-scalar active result, provide an explicit output cotangent (e.g. via `pullback`/" *
     "`value_and_pullback` or `jacobian`) or define a rule for this function."))
 
+# Whether the reverse pass takes a `MixedCotangent`. Its type tells it: read from the activity of the result, which is a value,
+# the cotangent would have both types for a derivative of higher order, and one branch would call the pass with the wrong one.
+@inline function _takes_mixed(::Type{D}, plan::AbstractReverseADPlan) where {D}
+    D !== Nothing && Base.isconcretetype(D) && return D <: MixedCotangent
+    return plan.ret_activity == ACT_MIXED
+end
 @inline function _resolve_dret(plan::AbstractReverseADPlan, y, dret)
-    plan.ret_activity == ACT_MIXED && return mixed_cotangent(y, dret)
+    _takes_mixed(_seed_type(plan.rev_mc), plan) && return mixed_cotangent(y, dret)
     if dret === nothing
         d = _default_dret(y)
         # B1: an active non-scalar result has no default seed. Fail with an explicit, documented
@@ -33,6 +39,8 @@ end
 
 # Cotangent of the result that the reverse pass `oc` takes: `nothing` when the result is constant, and zero when there
 # is none for a result made of numbers
+@inline _seed_type(mc::MistyClosure) = _seed_type(mc.oc)
+@inline _seed_type(::Core.OpaqueClosure{A}) where {A} = fieldtype(A, 2)
 @inline _fit_dret(mc::MistyClosure, dret) = _fit_dret(mc.oc, dret)
 @inline _fit_dret(oc::Core.OpaqueClosure{A}, dret) where {A} = _fit_dret(
     fieldtype(A, 2), dret)

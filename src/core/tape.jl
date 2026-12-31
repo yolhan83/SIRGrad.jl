@@ -173,3 +173,15 @@ end
 @generated function _empty_tape(::Type{Tape{S}}) where {S}
     return :(Tape($(Expr(:tuple, (:($T(0)) for T in S.parameters)...))))
 end
+
+# Non-parameterized wrapper so the tape slot `Stack{_OpaqueRecord}` holds both 1-lane records (first order),
+# multi-lane records (forward-over-reverse), and outer reverse shadow state (reverse-over-reverse).
+# Fields are wrapped in `Constant` so the struct keeps concrete field types (`test/static.jl`).
+struct _OpaqueRecord
+    plan::Constant
+    record::Constant
+    dtape::Constant
+    outer_xs_sh::Constant
+    outer_dxs_sh::Constant
+    d_xs::Base.RefValue{Constant}
+end
