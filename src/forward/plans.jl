@@ -73,9 +73,8 @@ end
 
 # Filled once the enclosing plan is compiled: lets a recursive function call its own forward plan.
 mutable struct _RecursiveClosure{C<:_ForwardClosure}
-    used::Bool
     closure::C
-    _RecursiveClosure{C}() where {C} = new{C}(false)
+    _RecursiveClosure{C}() where {C} = new{C}()
 end
 @inline (c::_RecursiveClosure{C})(args::Vararg{Any,N}) where {C,N} = (c.closure::C)(args...)
 # A recursive forward plan captures this cell before `compile.jl` fills `closure`.
@@ -87,4 +86,12 @@ Base.deepcopy_internal(c::_RecursiveClosure, ::IdDict) = c
 const _Mask = Tuple{Vararg{Bool}}
 
 # By signature or source of an opaque closure, and activity of the arguments
-const _InProgress = Dict{_Key,_RecursiveClosure}
+# Only a backedge needs a typed cell. Until then keep its signature, avoiding a
+# separate constructor specialization for every nonrecursive plan.
+const _InProgress = Dict{_Key,Union{TypeRef,_RecursiveClosure}}
+
+# Straight-line children copied into their caller need no native entry point.
+struct _InlineBody
+    entry::Block
+    dynamic::Bool
+end

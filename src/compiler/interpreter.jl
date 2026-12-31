@@ -40,6 +40,7 @@ struct SIRGradInterpreter <: CC.AbstractInterpreter
     method_table::Union{CC.CachedMethodTable{CC.InternalMethodTable},
         CC.CachedMethodTable{CC.OverlayMethodTable}}
     inf_cache::_InferenceCache
+    inlining::IdDict{MethodInstance,Bool}
     inf_params::CC.InferenceParams
     opt_params::CC.OptimizationParams
     config::SIRGradConfig
@@ -63,7 +64,8 @@ function SIRGradInterpreter(
         inline_cost_threshold = 600
     )
     return SIRGradInterpreter(
-        world, _latest_rule_world(world), mt, inf_cache, inf_params, opt_params, config, search)
+        world, _latest_rule_world(world), mt, inf_cache, IdDict{MethodInstance,Bool}(),
+        inf_params, opt_params, config, search)
 end
 
 CC.InferenceParams(i::SIRGradInterpreter) = i.inf_params
@@ -344,6 +346,15 @@ Whether the call of `mi` must stay in the code that is differentiated, because i
 a primitive, or a function that SIRGrad replaces.
 """
 function should_block_inlining(interp::SIRGradInterpreter, mi::MethodInstance)::Bool
+    # A method may occur at many call sites. Only cache our rule barrier:
+    # Julia still decides whether to inline each site from its own flags.
+    # Each interpreter has a fixed world, rule set, overlay and AD configuration.
+    return get!(interp.inlining, mi) do
+        _inlining_barrier(interp, mi)
+    end
+end
+
+function _inlining_barrier(interp::SIRGradInterpreter, mi::MethodInstance)::Bool
     T = _unwrap_type(TypeRef(mi.specTypes))
     (T.type isa DataType && T.type <: Tuple) || return false
     params = _params_from(T.type, 1)

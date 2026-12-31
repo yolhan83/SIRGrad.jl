@@ -811,4 +811,23 @@ end
     end
 end
 
+@noinline _splice_square(x) = x * x
+_splice_twice(x) = _splice_square(x) + _splice_square(x + 1)
+@noinline _recursive_product(x, n) = n == 0 ? x : x * _recursive_product(x, n - 1)
+_splice_recursive(x) = _recursive_product(x, 3)
+
+@testset "Forward children, standalone calls and recursive backedges" begin
+    b = AutoSIRGradForward()
+    tt = Tuple{typeof(_splice_square),Float64}
+    cfg = SIRGrad.SIRGradConfig(b)
+    mask = (false, true)
+    body = SIRGrad.get_or_compile_forward_plan(tt, mask, cfg; splice = true)
+    @test body isa SIRGrad._InlineBody
+    @test DI.derivative(_splice_twice, b, 2.0) == 10.0
+    plan = SIRGrad.get_or_compile_forward_plan(tt, mask, cfg)
+    @test plan isa SIRGrad.ForwardADPlan
+    @test plan.closure(_splice_square, 2.0, nothing, 1.0) == (4.0, 4.0)
+    @test DI.derivative(_splice_recursive, b, 2.0) == 32.0
+end
+
 end # module

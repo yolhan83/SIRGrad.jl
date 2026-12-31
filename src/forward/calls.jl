@@ -703,7 +703,8 @@ function _forward_plan!(c::_FwdCall, precision::Operand)
     df = _is_nothing(c.df) ? c.df :
          _emit_materialized!(b, c.block, c.e, c.callee, c.F, c.df)
     ds = _materialize_tangents!(c)
-    callee = _child_closure(b, tt.type, _active_mask(df, ds))
+    splice = _is_nothing(precision) && _can_splice(c)
+    callee = _child_closure(b, tt.type, _active_mask(df, ds), splice)
     _call_plan!(c, FuncRef(callee), precision, df, ds)
     return nothing
 end
@@ -719,17 +720,20 @@ end
 # loops, like that of the reverse rule of `sin`, is copied into the caller: a call per number costs more than its work,
 # and hides from the compiler what the caller could share or drop.
 const _MAX_SPLICED = 16
-function _splice_plan!(
-        c::_FwdCall, plan::FuncRef, args::Vector{Operand})::Union{Nothing,SSAValue}
-    b = c.b
+function _can_splice(c::_FwdCall)
     # `@inbounds` around the call must not reach the code of the function
-    inst = IRStructurizer.def(b.index.defs, SSAValue(c.idx))
-    inst isa Instruction && _inbounds_flag(inst) == 0 || return nothing
-    entry = closure_source(getfield(plan.f::_ForwardClosure, :oc)::Core.OpaqueClosure).entry
+    inst = IRStructurizer.def(c.b.index.defs, SSAValue(c.idx))
+    return inst isa Instruction && _inbounds_flag(inst) == 0
+end
+function _can_splice(entry::Block)
     t = terminator(entry)
-    t isa ReturnNode && isdefined(t, :val) && t.val isa SSAValue || return nothing
-    length(entry.body) <= _MAX_SPLICED || return nothing
-    all(i -> _statement(i) isa Expr, instructions(entry)) || return nothing
+    return t isa ReturnNode && isdefined(t, :val) && t.val isa SSAValue &&
+           length(entry.body) <= _MAX_SPLICED &&
+           all(i -> _statement(i) isa Expr, instructions(entry))
+end
+function _splice_plan!(c::_FwdCall, entry::Block, args::Vector{Operand})
+    b = c.b
+    t = terminator(entry)::ReturnNode
     e = FwdEnv()
     # The first argument of the closure is its environment, which is empty
     for (k, v) in enumerate(args)
@@ -745,9 +749,16 @@ end
 
 function _call_plan!(c::_FwdCall, plan::FuncRef, precision::Operand, df::Operand,
         ds::Vector{Operand})
-    if _is_nothing(precision) && plan.f isa _ForwardClosure
-        y = _splice_plan!(c, plan, Operand[c.f, c.vals..., df, ds...])
-        y === nothing || return _unpack_result!(c, y)
+    if plan.f isa _InlineBody
+        entry = (plan.f::_InlineBody).entry
+        return _unpack_result!(
+            c, _splice_plan!(c, entry, Operand[c.f, c.vals..., df, ds...]))
+    elseif _is_nothing(precision) && plan.f isa _ForwardClosure && _can_splice(c)
+        entry = closure_source(getfield(
+            plan.f::_ForwardClosure, :oc)::Core.OpaqueClosure).entry
+        _can_splice(entry) &&
+            return _unpack_result!(
+                c, _splice_plan!(c, entry, Operand[c.f, c.vals..., df, ds...]))
     end
     call = _child_call(
         _is_nothing(precision) ? nothing : _with_precision, _raw(precision),

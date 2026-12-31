@@ -127,14 +127,23 @@ end
     return _call_opaque(config, mask, Val(config.width), oc, args...)
 end
 
-function _child_closure(b::FwdBuilder, @nospecialize(tt), @nospecialize(mask::_Mask))
+function _child_closure(
+        b::FwdBuilder, @nospecialize(tt), @nospecialize(mask::_Mask), splice::Bool = false)
     rec = get(b.in_progress, _Key((tt, mask)), nothing)
     if rec !== nothing
-        rec.used = true
+        if rec isa TypeRef
+            rec = _construct(_RecursiveClosure{rec.type})::_RecursiveClosure
+            _put!(b.in_progress, _Key((tt, mask)), rec)
+        end
         return rec
     end
     plan = FuncRef(get_or_compile_forward_plan(
-        tt, mask, b.config; world = b.world, in_progress = b.in_progress))
+        tt, mask, b.config; world = b.world, in_progress = b.in_progress, splice))
+    if plan.f isa _InlineBody
+        body = plan.f::_InlineBody
+        b.dynamic |= body.dynamic
+        return body
+    end
     (plan.f::ForwardADPlan).dynamic && (b.dynamic = true)
     return (plan.f::ForwardADPlan).closure
 end
