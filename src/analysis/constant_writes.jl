@@ -1181,7 +1181,8 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
         Set{_Site}(),
         Dict{UInt,Constant}(), _MemoryAccess[],
         Int[], Tuple{Int,Int}[], Dict{_Site,Set{UInt}}(), Ref(true), Set{Int}(), Ref(true),
-        Ref(false), Ref(0), Ref(0), Ref(true), Set{_Site}(), Set{UInt}(), _MemoryAccess[], Dict{
+        Ref(false), Ref(0), Ref(0), Ref(true), Set{_Site}(), Set{UInt}(),
+        _MemoryAccess[], Dict{
             _Site,Set{_Site}}())
     constants = _constant_edges!(Tuple{Operand,_FlowKey}[], index)
     while s.changed[]
