@@ -125,6 +125,32 @@ end
     return _zero_struct(x)
 end
 
+# A generator only sees what is defined above it, except in a package that was precompiled: the functions that the next ones
+# call to write their code come first (tested in `test/world_age.jl`).
+
+# The parts of a value are written one inside the other, up to this number: their number may double at each level of a type.
+# The others are left to the function that calls itself, which Julia compiles once per type.
+const _MAX_WRITTEN_PARTS = 64
+# Whether the zero of a part of type `T` is written. That of a part without derivative is the part itself: the function called
+# finds it, and still does if the type is declared inactive later, which this code would not see.
+function _writes_part!(left::Base.RefValue{Int}, T::TypeRef)::Bool
+    left[] > 0 && !_is_fwd_inactive(T.type) || return false
+    left[] -= 1
+    return true
+end
+# As `_zero_shared_part`, for the values that hold others at each order: a tuple, or the lanes of a batch
+function _zero_component_part(x::Expr, T::TypeRef, left::Base.RefValue{Int})::Expr
+    isconcretetype(T.type) && T.type <: Union{Tuple,TangentBatch} &&
+        fieldcount(T.type) > 0 && _writes_part!(left, T) || return :(zero_component($x))
+    part = gensym(:part)
+    fields = [_zero_component_part(
+                  :(getfield($part, $i)), TypeRef(fieldtype(T.type, i)), left)
+              for i in 1:fieldcount(T.type)]
+    return :(let $part = $x
+        _is_fwd_inactive($(T.type)) ? $part : $(Expr(:new, T.type, fields...))
+    end)
+end
+
 @inline @generated function _zero_struct(x::T) where {T}
     isstructtype(T) || return :(throw(ArgumentError(
         "SIRGrad forward mode: no zero tangent for a value of type $T")))
@@ -149,28 +175,6 @@ end
         (_zero_component_part(:(getfield(x, $i)), TypeRef(fieldtype(T, i)), left)
         for i in 1:n)...)
 end
-# The parts of a value are written one inside the other, up to this number: their number may double at each level of a type.
-# The others are left to the function that calls itself, which Julia compiles once per type.
-const _MAX_WRITTEN_PARTS = 64
-# Whether the zero of a part of type `T` is written. That of a part without derivative is the part itself: the function called
-# finds it, and still does if the type is declared inactive later, which this code would not see.
-function _writes_part!(left::Base.RefValue{Int}, T::TypeRef)::Bool
-    left[] > 0 && !_is_fwd_inactive(T.type) || return false
-    left[] -= 1
-    return true
-end
-# As `_zero_shared_part`, for the values that hold others at each order: a tuple, or the lanes of a batch
-function _zero_component_part(x::Expr, T::TypeRef, left::Base.RefValue{Int})::Expr
-    isconcretetype(T.type) && T.type <: Union{Tuple,TangentBatch} &&
-        fieldcount(T.type) > 0 && _writes_part!(left, T) || return :(zero_component($x))
-    part = gensym(:part)
-    fields = [_zero_component_part(
-                  :(getfield($part, $i)), TypeRef(fieldtype(T.type, i)), left)
-              for i in 1:fieldcount(T.type)]
-    return :(let $part = $x
-        _is_fwd_inactive($(T.type)) ? $part : $(Expr(:new, T.type, fields...))
-    end)
-end
 
 """
     zero_tangent(x)
@@ -183,15 +187,6 @@ end
 end
 
 _zero_shared(x) = _zero_shared(x, IdDict{Any,Any}())
-# The immutable parts of `x` are written here one inside the other: Julia does not infer a function that calls itself on
-# several levels of nested types, as the lazy tangents of a broadcast
-@generated function _zero_shared_immutable(x::T, seen::IdDict{Any,Any}) where {T}
-    left = Ref(_MAX_WRITTEN_PARTS)
-    fields = [_zero_shared_part(:(getfield(x, $i)), TypeRef(fieldtype(T, i)), left)
-              for i in 1:fieldcount(T)]
-    T <: Tuple && return Expr(:tuple, fields...)
-    return _new_initialized_prefix(T, fields)
-end
 function _zero_shared_part(x::Expr, T::TypeRef, left::Base.RefValue{Int})::Expr
     nested = isconcretetype(T.type) && isstructtype(T.type) && !ismutabletype(T.type) &&
              !(T.type <: Union{Number,Core.GenericMemoryRef,AbstractGPUArray}) &&
@@ -208,6 +203,15 @@ function _zero_shared_part(x::Expr, T::TypeRef, left::Base.RefValue{Int})::Expr
     return :(let $part = $x
         _is_fwd_inactive($(T.type)) ? $part : $zero
     end)
+end
+# The immutable parts of `x` are written here one inside the other: Julia does not infer a function that calls itself on
+# several levels of nested types, as the lazy tangents of a broadcast
+@generated function _zero_shared_immutable(x::T, seen::IdDict{Any,Any}) where {T}
+    left = Ref(_MAX_WRITTEN_PARTS)
+    fields = [_zero_shared_part(:(getfield(x, $i)), TypeRef(fieldtype(T, i)), left)
+              for i in 1:fieldcount(T)]
+    T <: Tuple && return Expr(:tuple, fields...)
+    return _new_initialized_prefix(T, fields)
 end
 function _zero_shared(x::T, seen::IdDict{Any,Any}) where {T}
     _is_fwd_inactive(T) && return x

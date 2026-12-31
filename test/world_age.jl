@@ -72,3 +72,12 @@ end
     @test @invokelatest(m.nested(x)) ≈ fill(2.0, length(x))
     @test @invokelatest(m.prepared(prep, x)) ≈ expected
 end
+
+@testset "A generated function only reads what is defined above it" begin
+    script = joinpath(@__DIR__, "helpers", "generated_worlds.jl")
+    out = read(
+        `$(Base.julia_cmd()) --startup-file=no --compiled-modules=no --project=$(Base.active_project()) $script`,
+        String)
+    @test filter(startswith("late"), split(out, '\n')) == []
+    @test parse(Int, match(r"checked: (\d+)", out)[1]) > 100
+end
