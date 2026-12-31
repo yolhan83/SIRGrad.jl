@@ -72,4 +72,29 @@ end
     @test SIRGrad.cotangent_type(Tuple{Float64,Tuple}) === Tuple{Float64,Any}
     @test SIRGrad.is_inactive_type(SIRGrad.TypeRef)
 end
+
+struct _Node{T}
+    left::T
+    right::T
+end
+_nodes(leaf, depth) = foldl((x, _) -> _Node(x, x), 1:depth; init = leaf)
+_pairs(leaf, depth) = foldl((x, _) -> (x, x), 1:depth; init = leaf)
+_code_size(x) = x isa Expr ? 1 + sum(_code_size, x.args; init = 0) : 0
+# The number of parts doubles at each level of these types
+@testset "The code of a zero does not grow with the depth of a type" begin
+    size_of(part, x) = _code_size(part(
+        :(f(x)), SIRGrad.TypeRef(typeof(x)), Ref(SIRGrad._MAX_WRITTEN_PARTS)))
+    for (part, nested) in (
+        (SIRGrad._zero_shared_part, _nodes), (SIRGrad._zero_component_part, _pairs))
+        @test size_of(part, nested(1.0, 12)) == size_of(part, nested(1.0, 8))
+        @test size_of(part, nested(nothing, 12)) == size_of(part, nested(nothing, 1))
+    end
+    v = [1.0, 2.0]
+    z = SIRGrad.zero_tangent((v, _nodes(v, 9), _nodes(nothing, 9)))
+    @test z[1] == [0.0, 0.0] && v == [1.0, 2.0]
+    # What the value shares, its zero shares too, also beyond the parts that are written
+    leaves(x) = x isa _Node ? vcat(leaves(x.left), leaves(x.right)) : Any[x]
+    @test all(x -> x === z[1], leaves(z[2]))
+    @test z[3] === _nodes(nothing, 9)
+end
 end # module

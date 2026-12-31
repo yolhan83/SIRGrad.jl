@@ -57,6 +57,18 @@ end
     end
 end
 
+@testset "Positions and lengths of any integer type" begin
+    inserted(x, i) = sum(insert!([x .^ 2, x .^ 3], i, 2x)[2])
+    resized(x, n) = sum(sum, resize!([x .^ 2, x .^ 3], n))
+    x = [1.0, 2.0, 3.0]
+    for b in (AutoSIRGrad(), AutoSIRGradForward()), I in (Int, Int32, UInt, BigInt)
+        @test DI.gradient(inserted, b, x, DI.Constant(I(2))) ≈ fill(2.0, 3)
+        @test DI.gradient(resized, b, x, DI.Constant(I(1))) ≈ 2x
+    end
+    @test_throws BoundsError DI.gradient(
+        inserted, AutoSIRGrad(), x, DI.Constant(typemax(UInt)))
+end
+
 @testset "filter! predicates observe the compacted prefix" begin
     function selected(x)
         v = copy(x)

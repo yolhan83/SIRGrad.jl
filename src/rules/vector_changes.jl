@@ -391,9 +391,10 @@ end
 end
 _prepend_loop!(v::Vector, x::AbstractArray) = _insert_all!(v, 1, x)
 _pushfirst_loop!(v::Vector, x) = _insert_loop!(v, 1, x)
-function _insert_loop!(v::Vector{T}, i::Integer, x) where {T}
+function _insert_loop!(v::Vector{T}, position::Integer, x) where {T}
     n = length(v)
-    1 <= i <= n + 1 || throw(BoundsError(v, i))
+    1 <= position <= n + 1 || throw(BoundsError(v, position))
+    i = Int(position)
     w = Vector{T}(undef, n + 1)
     for k in 1:(i - 1)
         _move_entry!(w, k, v, k)
@@ -405,7 +406,7 @@ function _insert_loop!(v::Vector{T}, i::Integer, x) where {T}
     _assign!(v, w)
     return v
 end
-function _insert_all!(v::Vector{T}, i::Integer, x::AbstractArray) where {T}
+function _insert_all!(v::Vector{T}, i::Int, x::AbstractArray) where {T}
     n, m = length(v), length(x)
     w = Vector{T}(undef, n + m)
     for k in 1:(i - 1)
@@ -455,8 +456,9 @@ function _popfirst_loop!(v::Vector)
     return x
 end
 _empty_loop!(v::Vector) = _keep_loop!(v, 1:0)
-function _resize_loop!(v::Vector{T}, n::Integer) where {T}
-    n >= 0 || throw(ArgumentError("new length must be ≥ 0"))
+function _resize_loop!(v::Vector{T}, len::Integer) where {T}
+    len >= 0 || throw(ArgumentError("new length must be ≥ 0"))
+    n = Int(len)
     w = Vector{T}(undef, n)
     for k in 1:min(n, length(v))
         _move_entry!(w, k, v, k)
