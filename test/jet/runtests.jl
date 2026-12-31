@@ -3,6 +3,7 @@ using JET
 using SIRGrad
 import ComponentArrays, DifferentiationInterface, OhMyThreads
 include("extensions.jl")
+include("rules.jl")
 
 function _is_concrete_oc_call(r)
     r isa JET.RuntimeDispatchReport || return false
@@ -131,6 +132,100 @@ end
     # calls that a kernel cannot make (`kernel_derivative`).
     @test counts == Dict(
         "src/forward/run_time_calls.jl" => 3, "src/core/static.jl" => 30)
+end
+
+# The two test sets above do not see the code that SIRGrad generates beyond the first order. A type lost there costs little by
+# itself, but the derivative of this code no longer knows any type: each order makes it worse.
+# In the code generated for a derivative, the calls of a method chosen at run time from an argument of unknown type
+function untyped_calls(oc, sig)
+    typed = applicable(Base.code_typed_opaque_closure, oc, sig) ?
+            Base.code_typed_opaque_closure(oc, sig) : Base.code_typed_opaque_closure(oc)
+    src = first(only(typed))
+    found = String[]
+    function type(a)
+        a isa Core.SSAValue ? SIRGrad.widen_type(src.ssavaluetypes[a.id]) :
+        a isa Core.Argument && a.n > 1 ? fieldtype(sig, a.n - 1) : Union{}
+    end
+    for stmt in src.code
+        Meta.isexpr(stmt, :(=)) && (stmt = stmt.args[2])
+        Meta.isexpr(stmt, :call) || continue
+        f = SIRGrad._resolve_gr_val(stmt.args[1])
+        f isa Union{Core.Builtin,Core.IntrinsicFunction} && f !== invoke && continue
+        any(a -> type(a) === Any, stmt.args[2:end]) && push!(found, string(f))
+    end
+    return found
+end
+_nested_loop(x) = (s = zero(eltype(x));
+for i in eachindex(x)
+    s += x[i]^4
+end;
+s)
+_nested_gradient(x) = sum(DifferentiationInterface.gradient(_nested_loop, AutoSIRGrad(), x))
+const _NESTED_X = [1.0, 2.0, 3.0]
+const _PREP1 = DifferentiationInterface.prepare_gradient(
+    _nested_loop, AutoSIRGrad(), _NESTED_X)
+function _prepared_g1(x)
+    sum(DifferentiationInterface.gradient(
+        _nested_loop, _PREP1, AutoSIRGrad(), x))
+end
+const _PREP2 = DifferentiationInterface.prepare_gradient(
+    _prepared_g1, AutoSIRGradForward(chunksize = 2), _NESTED_X)
+function _prepared_g2(x)
+    sum(DifferentiationInterface.gradient(
+        _prepared_g1, _PREP2, AutoSIRGradForward(chunksize = 2), x))
+end
+_with_prep(f, prep, b) = x -> sum(DifferentiationInterface.gradient(f, prep, b, x))
+function untyped_calls_of_plans()
+    ocs = [SIRGrad._opaque_closure(e.plan)
+           for cache in (SIRGrad._FWD_PLAN_CACHE, SIRGrad._OPAQUE_PLAN_CACHE)
+           for e in values(cache) if e.plan isa SIRGrad.ForwardADPlan]
+    @test length(ocs) > 1
+    return reduce(vcat, [untyped_calls(oc, typeof(oc).parameters[1]) for oc in ocs])
+end
+@testset "The code of a derivative of higher order has no call without types" begin
+    DI = DifferentiationInterface
+    F, x = AutoSIRGradForward(chunksize = 2), _NESTED_X
+    # The reverse mode prepared in the function: Julia does not see the type of its plan
+    SIRGrad.clear_plan_cache!()
+    @test DI.gradient(_nested_gradient, F, x) == 12 .* x .^ 2
+    @test untyped_calls_of_plans() == String[]
+    # Third order. A preparation in forward mode has the number of directions in its type, which depends on the length of
+    # `x`: it is made outside.
+    SIRGrad.clear_plan_cache!()
+    @test DI.gradient(_prepared_g2, F, x) == 24 .* x
+    @test untyped_calls_of_plans() == String[]
+    # The same preparations, captured by closures
+    c1 = _with_prep(_nested_loop, _PREP1, AutoSIRGrad())
+    c2 = _with_prep(c1, DI.prepare_gradient(c1, F, x), F)
+    SIRGrad.clear_plan_cache!()
+    @test DI.gradient(c2, F, x) == 24 .* x
+    @test untyped_calls_of_plans() == String[]
+end
+
+# A rule whose result has no concrete type: its plan is looked up when the program runs, and the type of a preparation holds
+# that of the plan. The emission gives this type back (`_unpack_result!`).
+const ABSTRACT_RULES = Set(["forward_rule(prepare_gradient_nokwarg)"])
+const DYNAMIC_RULES = Set([
+    # The same look-up of a plan
+    "forward_rule(prepare_gradient_nokwarg)", "_call_opaque", "forward_rule(_call_opaque)",
+    # Their result has a concrete type, but they call something dynamically: to be improved
+    "_forward_return_batch", "forward_rule(sum)", "reverse_rule(_cumulate)"])
+VERSION < v"1.14-" && push!(DYNAMIC_RULES, "chainrule_forward_batch")
+@testset "The rules, with the types of the calls that SIRGrad emits" begin
+    SIRGrad.clear_plan_cache!()
+    RuleChecks.differentiate_programs()
+    calls = RuleChecks.emitted_calls()
+    @test length(calls) > 1000
+    abstract, dynamic = Set{String}(), Set{String}()
+    for (f, tt) in calls
+        name = RuleChecks.call_name(f, tt)
+        RuleChecks.is_closed(Base.infer_return_type(f, tt)) || push!(abstract, name)
+        isempty(JET.get_reports(JET.report_opt(f, tt; target_modules = (SIRGrad,)))) ||
+            push!(dynamic, name)
+    end
+    # Equal, and not only included: no exception is out of date
+    @test abstract == ABSTRACT_RULES
+    @test dynamic == DYNAMIC_RULES
 end
 
 # Those for kernels are checked in `test/kernels`
