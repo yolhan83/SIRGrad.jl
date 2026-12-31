@@ -144,6 +144,8 @@ struct _MemoryFlow
     arms::Vector{Tuple{Int,Int}}
     paths::Dict{_Site,Set{UInt}}              # nested fields met in each object
     changed::Base.RefValue{Bool}
+    pending::Set{Int}                         # statements whose operands have changed
+    rescan::Base.RefValue{Bool}                # memory changed through a possible alias
     recording::Base.RefValue{Bool}
     order::Base.RefValue{Int}
     current::Base.RefValue{Int}               # statement visited
@@ -172,13 +174,18 @@ function _union!(
         s::_MemoryFlow, dst::Union{BitSet,Set{_Site}}, src::Union{BitSet,Set{_Site}})
     n = length(dst)
     union!(dst, src)
-    length(dst) == n || (s.changed[] = true)
-    return nothing
+    length(dst) == n && return false
+    s.changed[] = true
+    return true
 end
 function _join!(s::_MemoryFlow, key::_FlowKey, v::_Value)
     dst = get!(_Value, s.values, key)
-    _union!(s, dst.deps, v.deps)
-    _union!(s, dst.sites, v.sites)
+    changed = _union!(s, dst.deps, v.deps)
+    changed |= _union!(s, dst.sites, v.sites)
+    if changed && !s.recording[] && !s.rescan[]
+        users = get(s.index.users, key.value, nothing)
+        users === nothing || union!(s.pending, users)
+    end
     return nothing
 end
 
@@ -245,6 +252,7 @@ function _inner!(s::_MemoryFlow, out::Set{_Site}, x::_Site, include_elems::Bool 
 end
 # Adds the objects stored in these, or only in their fields, and so on
 function _closure!(s::_MemoryFlow, sites::Set{_Site}, only_fields::Bool)
+    (isempty(sites) || isempty(s.contents)) && return sites
     work = collect(sites)
     # Many sites are fields of one object: what each of its fields holds is only added once
     added = Set{_Site}()
@@ -278,6 +286,9 @@ end
 # The field `path` of these objects
 function _fields(s::_MemoryFlow, sites::Set{_Site}, path::UInt, include_elems::Bool = false)
     from = Set{_Site}(_field_site!(s, x, path) for x in sites)
+    return _loaded_fields(s, from, include_elems)
+end
+function _loaded_fields(s::_MemoryFlow, from::Set{_Site}, include_elems::Bool)
     out = copy(from)
     for x in from
         _inner!(s, out, x, include_elems)
@@ -294,14 +305,22 @@ function _stored_deps!(s::_MemoryFlow, out::BitSet, sites::Set{_Site})
     end
     return out
 end
-_all_deps(s::_MemoryFlow, v::_Value) = _stored_deps!(s, copy(v.deps), _reach(s, v))
+function _all_deps(s::_MemoryFlow, v::_Value)
+    deps = copy(v.deps)
+    (isempty(v.sites) || isempty(s.stored)) && return deps
+    return _stored_deps!(s, deps, _reach(s, v))
+end
 function _store!(s::_MemoryFlow, x::_Site, deps::BitSet, objects::Set{_Site},
         elem::Bool = false)
     fp = _field_bits(x.path) | (elem ? _PATH_DEEP : UInt(0))
-    isempty(deps) || _union!(s,
-        get!(BitSet, get!(Dict{UInt,BitSet}, s.stored, _whole(x)), fp), deps)
-    isempty(objects) || _union!(s,
-        get!(Set{_Site}, get!(Dict{UInt,Set{_Site}}, s.contents, _whole(x)), fp), objects)
+    if !isempty(deps)
+        fields = get!(Dict{UInt,BitSet}, s.stored, _whole(x))
+        _union!(s, get!(BitSet, fields, fp), deps) && (s.rescan[] = true)
+    end
+    if !isempty(objects)
+        contents = get!(Dict{UInt,Set{_Site}}, s.contents, _whole(x))
+        _union!(s, get!(Set{_Site}, contents, fp), objects) && (s.rescan[] = true)
+    end
     return nothing
 end
 
@@ -428,7 +447,7 @@ function _load!(s::_MemoryFlow, out::_Value, T::TypeRef, args::Vector{Operand},
     union!(out.deps, v.deps)
     _stored_deps!(s, out.deps, from)
     if _holds_memory(T)
-        loaded = _fields(s, v.sites, path, deref)
+        loaded = _loaded_fields(s, from, deref)
         if deref
             for x in loaded
                 push!(out.sites, x.kind == _SITE_ARG ? _mark_deep(x) : x)
@@ -641,8 +660,8 @@ function _summary_sites(s::_MemoryFlow, values::Vector{_Value}, x::_Site)::Set{_
 end
 
 # What a function reads and writes, `values` being those of its arguments
-function _apply_accesses!(s::_MemoryFlow, sub::_MemorySummary, values::Vector{_Value})
-    deps_of = BitSet[_all_deps(s, v) for v in values]
+function _apply_accesses!(s::_MemoryFlow, sub::_MemorySummary, values::Vector{_Value},
+        deps_of::Vector{BitSet} = BitSet[_all_deps(s, v) for v in values])
     direct_sites(x::_Site) = _direct_sites(s, values, x)
     found_sites = Dict{_Site,Set{_Site}}()
     function sites_of(x::_Site)
@@ -717,7 +736,8 @@ function _called_function!(s::_MemoryFlow, out::_Value, id::Int, T::TypeRef,
     function sites_of(x::_Site)
         return get!(() -> _summary_sites(s, values, x), found_sites, x)
     end
-    _apply_accesses!(s, sub, values)
+    # Both the writes and the result use the dependencies before this call.
+    _apply_accesses!(s, sub, values, deps_of)
     for x in sub.maybe
         union!(s.maybe, sites_of(x))
     end
@@ -1061,7 +1081,8 @@ function _rule_writes!(s::_MemoryFlow, f::FuncRef, rule::Symbol, callees::Vector
                 union!(deps, _all_deps(s, _value(s, a)))
             end
             for a in written
-                _write!(s, _targets(s, a), deps, Set{_Site}(), _targets(s, a), true)
+                targets = _targets(s, a)
+                _write!(s, targets, deps, Set{_Site}(), targets, true)
             end
             return nothing
         end
@@ -1070,9 +1091,11 @@ function _rule_writes!(s::_MemoryFlow, f::FuncRef, rule::Symbol, callees::Vector
         if rule === :unknown
             deps, sites = BitSet(), Set{_Site}()
             for a in callees
-                union!(deps, _all_deps(s, _value(s, a)))
-                union!(sites, _reach(s, _value(s, a)))
+                v = _value(s, a)
+                union!(deps, v.deps)
+                union!(sites, _reach(s, v))
             end
+            _stored_deps!(s, deps, sites)
             _dynamic_write!(s, union!(_given(s, sites), sites), deps)
         end
     end
@@ -1080,7 +1103,7 @@ function _rule_writes!(s::_MemoryFlow, f::FuncRef, rule::Symbol, callees::Vector
     return nothing
 end
 
-function _memory_block!(s::_MemoryFlow, block::Block)
+function _memory_block!(s::_MemoryFlow, block::Block, full::Bool)
     for inst in instructions(block)
         id, stmt = inst.ssa_idx, _statement(inst)
         id in s.index.dead && continue
@@ -1089,11 +1112,17 @@ function _memory_block!(s::_MemoryFlow, block::Block)
             is_loop && push!(s.loops, id)
             for (k, b) in enumerate(_child_blocks(stmt))
                 is_loop || push!(s.arms, (id, k))
-                _memory_block!(s, b)
+                _memory_block!(s, b, full)
                 is_loop || pop!(s.arms)
             end
             is_loop && pop!(s.loops)
             continue
+        end
+        # A store can affect readers with no SSA edge to this instruction. Visit
+        # the rest of this sweep and the entire next one when that happens.
+        if !s.recording[]
+            full || s.rescan[] || id in s.pending || continue
+            delete!(s.pending, id)
         end
         s.order[] += 1
         s.current[] = id
@@ -1151,13 +1180,17 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
         Dict{_Site,Dict{UInt,BitSet}}(), Dict{_Site,Dict{UInt,Set{_Site}}}(), Set{_Site}(),
         Set{_Site}(),
         Dict{UInt,Constant}(), _MemoryAccess[],
-        Int[], Tuple{Int,Int}[], Dict{_Site,Set{UInt}}(), Ref(true), Ref(false), Ref(0),
-        Ref(0), Ref(true), Set{_Site}(), Set{UInt}(), _MemoryAccess[], Dict{
+        Int[], Tuple{Int,Int}[], Dict{_Site,Set{UInt}}(), Ref(true), Set{Int}(), Ref(true),
+        Ref(false), Ref(0), Ref(0), Ref(true), Set{_Site}(), Set{UInt}(), _MemoryAccess[], Dict{
             _Site,Set{_Site}}())
     constants = _constant_edges!(Tuple{Operand,_FlowKey}[], index)
     while s.changed[]
         s.changed[] = false
-        _memory_block!(s, entry)
+        full = s.rescan[]
+        s.rescan[] = false
+        _memory_block!(s, entry, full)
+        # Keep all control-flow edges in their original order, including field
+        # projections and loop feedback that may wake an earlier statement.
         for (x, key) in constants
             _edge!(s, _value(s, x), key)
         end
@@ -1175,7 +1208,7 @@ function _memory_flow(entry::Block, index::_AnalysisIndex, arg_types::TypeList,
     end
     s.recording[] = true
     s.order[] = 0
-    _memory_block!(s, entry)
+    _memory_block!(s, entry, true)
     returned, fields, result, kept = Set{_Site}(), Dict{UInt,Set{_Site}}(), BitSet(),
     Set{_Site}()
     for v in _returned_values!(Operand[], entry)
