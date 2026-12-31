@@ -128,7 +128,21 @@ end
         fields = [:(zero_component(getfield(x, $i))) for i in 1:n]
         return _new_initialized_prefix(T, fields)
     end
-    return Expr(:new, T, (:(zero_component(getfield(x, $i))) for i in 1:n)...)
+    return Expr(:new,
+        T,
+        (_zero_component_part(:(getfield(x, $i)), TypeRef(fieldtype(T, i)))
+        for i in 1:n)...)
+end
+# As `_zero_shared_part`, for the values that hold others at each order: a tuple, or the lanes of a batch
+function _zero_component_part(x::Expr, T::TypeRef)::Expr
+    isconcretetype(T.type) && T.type <: Union{Tuple,TangentBatch} &&
+        fieldcount(T.type) > 0 || return :(zero_component($x))
+    part = gensym(:part)
+    fields = [_zero_component_part(:(getfield($part, $i)), TypeRef(fieldtype(T.type, i)))
+              for i in 1:fieldcount(T.type)]
+    return :(let $part = $x
+        _is_fwd_inactive($(T.type)) ? $part : $(Expr(:new, T.type, fields...))
+    end)
 end
 
 """

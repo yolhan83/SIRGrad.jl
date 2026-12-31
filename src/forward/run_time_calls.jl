@@ -175,27 +175,44 @@ function _nested_forward(w::Val{B}, ::typeof(forward_call), args, ds) where {B}
         (nothing, ds[2], d..., nothing, ds[3], dd...))
 end
 
-# Constant indices avoid boxing the heterogeneous arguments of a nested opaque call.
-@inline _drop_prefix(t::Tuple, ::Val{N}) where {N} = ntuple(
-    i -> t[i + N], Val(length(t) - N))
-
-function _nested_forward(w::Val, ::typeof(_call_opaque), args, ds)
-    config, mask, width, oc = args
-    plan = _opaque_call_plan(oc, mask, config, _drop_prefix(args, Val(4)))
-    return _nested_result(w,
-        width,
-        oc,
-        _pushforward_plan(
-            w, config, plan, _drop_prefix(args, Val(3)), _drop_prefix(ds, Val(3))))
+# The rule of `_call_opaque` calls `_call_opaque` again, on the closure that differentiates the first one: whatever the
+# order, this rule is the only one needed, and all its types follow from those of its arguments. Through `forward_call`,
+# the next order would differentiate a call without types.
+# The arguments are written one by one: their number doubles at each order, and Julia does not infer `f(xs...)` beyond 32.
+@generated function _nested_forward(
+        w::Val{B}, ::typeof(_call_opaque), args::Tuple, ds::Tuple) where {B}
+    total = fieldcount(args)
+    xs = Any[:(getfield(args, $i)) for i in 4:total]
+    # With the trailing flag of `_ForwardClosure`
+    push!(xs, true)
+    dxs = Any[:(_materialized(w, getfield(args, $i), getfield(ds, $i))) for i in 4:total]
+    push!(dxs, nothing)
+    names = [Symbol(:d, i) for i in eachindex(dxs)]
+    # The closure that differentiates the first one: its plan is looked up when the program runs, but its type is known, as
+    # in `_call_opaque`
+    Mask, W, O = _params(fieldtype(args, 2))[1], _params(fieldtype(args, 3))[1],
+    fieldtype(args, 4)
+    types = TypeList(Tuple(fieldtype(args, 4 + i) for i in 1:((total - 5) ÷ 2)))
+    argtypes = Tuple{_raw_types(types)...}
+    inner = :(_plan_of_opaque(getfield(args, 4), $Mask, config, TypeRef($argtypes)))
+    R = _params(O)[2]
+    inner = if Base.isconcretetype(R)
+        C = _forward_closure_type(vcat(TypeList[O], types), Mask, R, W)
+        :(getfield($inner.closure::$C, 1))
+    else
+        :(_opaque_closure($inner))
+    end
+    return quote
+        config = getfield(args, 1)
+        inner = $inner
+        outer = _with_discarded_result(_with_width(config, B), false)
+        $((:($name = $dx) for (name, dx) in zip(names, dxs))...)
+        mask = _opaque_activity(($(names...),))
+        return _call_opaque(outer, mask, w, inner, $(xs...), nothing, $(names...))
+    end
 end
-# Both plans are looked up when the program runs, but as in `_call_opaque`, their result has a known type: without it, the
-# next order differentiates code without types.
-@inline @generated function _nested_result(
-        ::Val{B}, ::Val{W}, ::Core.OpaqueClosure{A,R}, result) where {B,W,A,R}
-    Y = Tuple{R,forward_tangent_type(R, W)}
-    Base.isconcretetype(Y) || return :result
-    return :(result::$(Tuple{Y,forward_tangent_type(Y, B)}))
-end
+@inline _materialized(::Val{1}, x, dx) = to_tangent_or_nothing(x, dx)
+@inline _materialized(w::Val, x, dx) = _to_tangent_or_nothing_batch(w, x, dx)
 _opaque_mask(::Val{M}) where {M} = M
 
 function _pushforward_plan(::Val{B}, config, plan, xs, ds) where {B}

@@ -120,22 +120,29 @@ end
         push!(widths, d.parameters[1])
         d = d.parameters[2]
     end
-    return _lane_reads(:d, widths, 1, F, M)
-end
-# From the widths only: a function that received the types would be compiled for each
-function _lane_reads(
-        x::Union{Symbol,Expr}, widths::Vector{Int}, k::Int, F::Union{Int,Symbol}, M::Int)
-    if k > length(widths)
-        read = Expr(:call, :getfield, x, QuoteNode(F))
-        for i in 1:M
-            push!(read.args, :(rest[$i]))
-        end
-        return read
+    return _each_lane(:d, widths, 1) do x
+        Expr(:call, :getfield, x, QuoteNode(F), (:(rest[$i]) for i in 1:M)...)
     end
+end
+# The same for a conversion `F(T, d)` by an intrinsic function, as that of a pointer. The type is an argument of its own: in a
+# tuple, the next order would only know that it is a type.
+@inline @generated function _lane_convert(
+        d, ::Val{N}, ::Val{F}, ::Type{T}) where {N,F,T}
+    widths = Int[]
+    for _ in 1:N
+        push!(widths, d.parameters[1])
+        d = d.parameters[2]
+    end
+    return _each_lane(x -> Expr(:call, F, T, x), :d, widths, 1)
+end
+# The expression `f(x)` for each direction of `x`, through all the levels. From the widths only: a function that received the
+# types would be compiled for each.
+function _each_lane(f::F, x::Union{Symbol,Expr}, widths::Vector{Int}, k::Int) where {F}
+    k > length(widths) && return f(x)
     lanes = Expr(:tuple)
     for b in 1:widths[k]
         push!(lanes.args,
-            _lane_reads(:(getfield(getfield($x, :vals), $b)), widths, k + 1, F, M))
+            _each_lane(f, :(getfield(getfield($x, :vals), $b)), widths, k + 1))
     end
     return :(TangentBatch($lanes))
 end

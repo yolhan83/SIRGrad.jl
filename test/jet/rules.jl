@@ -52,7 +52,8 @@ const X = [0.3, 0.7, 0.55, 0.9]
 inside(f, b) = x -> sum(DI.gradient(f, b, x))
 captured(f, prep, b) = x -> sum(DI.gradient(f, prep, b, x))
 
-function differentiate_programs()
+# With the preparations made in the function: that of a forward gradient has no type known before it runs
+function differentiate_inside()
     F, R = AutoSIRGradForward(chunksize = 2), AutoSIRGrad()
     for f in (
         loop, broadcasts, branches, objects, network, mutation, solve, reductions, arrays)
@@ -61,17 +62,32 @@ function differentiate_programs()
         DI.gradient(inside(f, R), F, X)
         DI.gradient(inside(f, F), F, X)
     end
-    # Third order, where the derivative of a call of a generated closure is itself differentiated
-    for f in (loop, broadcasts, branches, objects)
+    return nothing
+end
+# With the preparations made outside. At third order, the derivative of a call of a generated closure is itself differentiated.
+function differentiate_captured()
+    F, R = AutoSIRGradForward(chunksize = 2), AutoSIRGrad()
+    for f in (loop, broadcasts, branches, objects, network, solve)
         g = captured(f, DI.prepare_gradient(f, R, X), R)
         DI.gradient(captured(g, DI.prepare_gradient(g, F, X), F), F, X)
     end
     return nothing
 end
 
-# The calls of functions of SIRGrad in the code that it generated, with concrete types only
+# `f` and its derivatives of higher order, one inside the other, with preparations made outside
+function nested_derivatives(f, x, order::Int)
+    F, R = AutoSIRGradForward(chunksize = 2), AutoSIRGrad()
+    fs = Any[captured(f, DI.prepare_gradient(f, R, x), R)]
+    while length(fs) < order - 1
+        g = fs[end]
+        push!(fs, captured(g, DI.prepare_gradient(g, F, x), F))
+    end
+    return fs
+end
+
+# The calls of functions of SIRGrad in the code that it generated: those with concrete types, and the names of the others
 function emitted_calls()
-    calls = Set{Any}()
+    calls, open = Set{Any}(), String[]
     for sci in collect(values(S._CLOSURE_SOURCES))
         types = S._analysis_index(sci).types
         args = S._map_types(S.widen_type, sci.argtypes)
@@ -83,11 +99,15 @@ function emitted_calls()
             f isa Function && !(f isa Core.Builtin) && parentmodule(f) === S ||
                 return nothing
             tt = Tuple{(S._orig_type(a, args, types).type for a in call.args)...}
-            Base.isdispatchtuple(tt) && push!(calls, (f, tt))
+            Base.isdispatchtuple(tt) ? push!(calls, (f, tt)) : push!(open, call_name(f, tt))
             return nothing
         end
     end
-    return calls
+    # In a fixed order: where inference stops in a recursion depends on what it has already inferred. The identifiers of the
+    # static closures change at each run. Each key is only written once: some of these types are very long.
+    found = collect(calls)
+    keys = [replace(string(c), r"0x[0-9a-f]+" => "") for c in found]
+    return found[sortperm(keys)], open
 end
 
 function is_closed(@nospecialize T)

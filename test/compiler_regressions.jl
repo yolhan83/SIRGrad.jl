@@ -878,6 +878,14 @@ _read_field(o) = o.b
     o = B((_WideObject(1.0, [2.0], 3), _WideObject(4.0, [5.0], 6)))
     @test read(o, 1) === B((1.0, 4.0))
     @test read(B((o, o)), 2) === B((B((1.0, 4.0)), B((1.0, 4.0))))
+    # A conversion is linear too
+    f = Val(Core.Intrinsics.fptrunc)
+    lanes = B((B((1.0, 2.0)), B((3.0, 4.0))))
+    @test (@inferred SIRGrad._lane_convert(lanes, Val(2), f, Float32)) ===
+          B((B((1.0f0, 2.0f0)), B((3.0f0, 4.0f0))))
+    nested = (1.0, (lanes, (2, (3.0, lanes))))
+    zeros2 = B((B((0.0, 0.0)), B((0.0, 0.0))))
+    @test (@inferred SIRGrad.zero_component(nested)) === (0.0, (zeros2, (2, (0.0, zeros2))))
 
     cfg = SIRGrad._with_width(SIRGrad.SIRGradConfig(AutoSIRGradForward()), 2)
     tape = SIRGrad.Tape((SIRGrad.Stack{Float64}(), SIRGrad.Stack{Vector{Float64}}()))

@@ -23,8 +23,8 @@ struct _ForwardClosure{O<:Core.OpaqueClosure} <: _AbstractForwardClosure
 end
 # With `getfield`: Julia evaluates the read of a constant closure when it infers the caller, and would compile a `getproperty`
 # for the type of each closure
-@inline (c::_ForwardClosure)(args::Vararg{Any,N}) where {N} = getfield(c, :oc)(
-    args..., true)
+@inline @generated (c::_ForwardClosure)(args::Vararg{Any,N}) where {N} = Expr(
+    :call, :(getfield(c, :oc)), (:(getfield(args, $i)) for i in 1:N)..., true)
 
 # Type of the result of a `_ForwardClosure` or `_RecursiveClosure`
 function _closure_result_type(C::TypeRef)::Type

@@ -258,7 +258,12 @@ function _forward_intrinsic!(c::_FwdCall)
         _emit_rule!(c, forward_rule, forward_rule, Operand[], Operand[Operand(rule.f)])
     elseif c.fn in _LINEAR_INTRINSICS
         _primal!(c)
-        if _is_batched(c.b)
+        if _is_batched(c.b) && _is_conversion(c)
+            _set_tangent!(c,
+                _emit!(c,
+                    Expr(:call, _lane_convert, _raw(c.ds[2]), Val(1),
+                        _construct(Val, c.fn.f), _raw(c.vals[1])), c.ct))
+        elseif _is_batched(c.b)
             xs, dxs = _emit_tuple!(c, c.vals), _emit_tuple!(c, c.ds)
             _set_tangent!(c,
                 _emit_helper!(c.b, c.block, tangent_linear_intrinsic_batch,
@@ -272,6 +277,13 @@ function _forward_intrinsic!(c::_FwdCall)
         _emit_unsupported!(c, "the intrinsic `$(c.fn.f)`")
     end
     return nothing
+end
+# `f(T, x)`, with types that are all known
+function _is_conversion(c::_FwdCall)::Bool
+    return length(c.vals) == 2 && Base.isType(c.types[1].type) && _is_nothing(c.ds[1]) &&
+           _emitted_type(c.b, c.ds[2]).type !== c.types[2].type &&
+           _is_batch_of(_emitted_type(c.b, c.ds[2]), c.types[2]) &&
+           Base.isconcretetype(c.ct.type)
 end
 function _forward_pointerset!(c::_FwdCall)
     (; b, e, block, vals, ds) = c
@@ -633,7 +645,7 @@ end
 # tape holds all the stacks of a reverse pass, and an object all its fields: at each order, the code that copies them for
 # every read grew much faster than what it computes.
 function _is_linear_read(c::_FwdCall)::Bool
-    c.fn.f === _lane_field &&
+    _among(c.fn.f, (_lane_field, _lane_convert)) &&
         return _is_batch_of(_emitted_type(c.b, c.ds[1]), c.types[1])
     c.fn.f === _reverse_buffer && return true
     return _among(c.fn.f, (get_stack, _return_shadow)) && _is_tape(c.types[1])
@@ -655,7 +667,7 @@ function _forward_linear_read!(c::_FwdCall)
         _emit_materialized!(c.b, c.block, c.e, c.args[1], c.types[1], c.ds[1])
     rest = c.vals[2:end]
     # The tangent has one more level of `TangentBatch`
-    c.fn.f === _lane_field && _is_batched(c.b) &&
+    _among(c.fn.f, (_lane_field, _lane_convert)) && _is_batched(c.b) &&
         (rest[1] = Operand(_construct(Val, _params(c.types[2].type)[1]::Int + 1)))
     d = _emit!(c, Expr(:call, c.fn.f, _raw(x), _raws(rest)...), c.ct)
     _mark_materialized!(c.b, d)
