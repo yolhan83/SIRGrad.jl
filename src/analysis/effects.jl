@@ -223,6 +223,9 @@ function _call_params(tt::TypeRef, config::SIRGradConfig, world::UInt)::_CallPar
             _collect_stored!(carried, idx, defs, calls)
         end
         found, closed = Set{Int}(), Set{Int}()
+        # The origins are fixed now. Each destination can share its traversal, but a
+        # closed write must not hide a later write from another argument.
+        seen_found, seen_closed = Set{IRKey}(), Set{IRKey}()
         # The fields of a task belong to the scheduler: what its function captures is not modified with them
         is_task(t::Operand) = _orig_type(t, arg_types, ssa_types).type === Task
         effects || for idx in keys(ssa_types)
@@ -233,7 +236,7 @@ function _call_params(tt::TypeRef, config::SIRGradConfig, world::UInt)::_CallPar
                 own = get(closed_calls, idx, Operand[])
                 for t in own
                     _collect_closed!(closed, found, Operand[t], t, defs, arg_types,
-                        ssa_types, returns, every, carried)
+                        ssa_types, returns, every, carried, seen_closed, seen_found)
                 end
                 filter(t -> !any(o -> _raw(o) === _raw(t), own), calls[idx])
             elseif f.f !== nothing && _has_known_targets(f)
@@ -242,7 +245,7 @@ function _call_params(tt::TypeRef, config::SIRGradConfig, world::UInt)::_CallPar
                 # With the target among the values: `x[i] = y[i]` gives to `x` something of another argument
                 _raw(t) === nothing || is_task(t) ||
                     _collect_closed!(closed, found, Operand[t, sources...], t, defs,
-                        arg_types, ssa_types, returns, every, carried)
+                        arg_types, ssa_types, returns, every, carried, seen_closed, seen_found)
                 continue
             else
                 writes = _raw_writes(stmt, f, args)
@@ -251,7 +254,8 @@ function _call_params(tt::TypeRef, config::SIRGradConfig, world::UInt)::_CallPar
                     for t in writes
                         is_task(t) && continue
                         _collect_closed!(closed, found, _operands(stmt.args[6:end]), t,
-                            defs, arg_types, ssa_types, returns, every, carried)
+                            defs, arg_types, ssa_types, returns, every, carried,
+                            seen_closed, seen_found)
                     end
                     continue
                 end
@@ -261,17 +265,15 @@ function _call_params(tt::TypeRef, config::SIRGradConfig, world::UInt)::_CallPar
                 is_task(t) && continue
                 _collect_origins!(
                     found, t, defs, arg_types, ssa_types, returns, every, carried,
-                    Set{IRKey}())
+                    seen_found)
             end
         end
         returned = Set{Int}()
         if _reaches_memory(ret_type)
             objects = Set{IRKey}()
             for v in _returned_values!(Operand[], sci.entry)
-                seen = Set{IRKey}()
                 _collect_origins!(returned, v, defs, arg_types, ssa_types, returns,
-                    every, carried, seen)
-                union!(objects, seen)
+                    every, carried, objects)
             end
             _collect_containers!(returned, objects, defs, arg_types, ssa_types, calls,
                 returns, every, carried)
@@ -303,6 +305,7 @@ end
 function _collect_containers!(found::Set{Int}, objects::Set{IRKey}, defs,
         arg_types::TypeList, ssa_types, calls, returns, every, carried)
     any(_is_ssa_key, objects) || return nothing
+    seen_targets = Set{IRKey}()
     for idx in keys(ssa_types)
         call = _extract_call(_statement(IRStructurizer.def(
             defs, SSAValue(idx))::Instruction))
@@ -320,7 +323,7 @@ function _collect_containers!(found::Set{Int}, objects::Set{IRKey}, defs,
         any(k -> _is_ssa_key(k) && k in objects, stored) || continue
         for t in targets
             _collect_origins!(found, t, defs, arg_types, ssa_types, returns, every,
-                carried, Set{IRKey}())
+                carried, seen_targets)
         end
     end
     return nothing
@@ -415,7 +418,8 @@ end
 # one array, and from nothing else that may hold a derivative, `found` otherwise
 function _collect_closed!(
         closed::Set{Int}, found::Set{Int}, values::Vector{Operand}, target::Operand, defs,
-        arg_types::TypeList, ssa_types, returns, every, carried)
+        arg_types::TypeList, ssa_types, returns, every, carried,
+        seen_closed::Set{IRKey}, seen_found::Set{IRKey})
     from = Set{Int}()
     seen = Set{IRKey}()
     alone = all(
@@ -423,7 +427,7 @@ function _collect_closed!(
                 values) &&
             length(from) <= 1 && all(k -> _is_one_array(arg_types[k]), from)
     _collect_origins!(alone ? closed : found, target, defs, arg_types, ssa_types,
-        returns, every, carried, Set{IRKey}())
+        returns, every, carried, alone ? seen_closed : seen_found)
     return nothing
 end
 
