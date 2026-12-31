@@ -640,26 +640,6 @@ function _summary_sites(s::_MemoryFlow, values::Vector{_Value}, x::_Site)::Set{_
     return _closure!(s, copy(base), true)
 end
 
-# Whether the elements of memory can be written through this field: not through the size of an array, that following the
-# fields of one object among several may give
-function _may_hold_memory(s::_MemoryFlow, x::_Site)::Bool
-    path = _field_bits(x.path)
-    # A deep path starts from an element of the object, whose type is not known here
-    (path == 0 || _is_deep(x)) && return true
-    T = x.kind == _SITE_ARG ? s.arg_types[Int(x.id)] :
-        x.kind == _SITE_LOCAL ? TypeRef(get(s.index.types, Int(x.id), Any)) :
-        TypeRef(Core.Typeof(_constant_global(s.objects[x.id]).value))
-    while path != 0
-        T = TypeRef(widen_type(T.type))
-        T.type isa DataType && Base.isconcretetype(T.type) || return true
-        k = Int(path & 0xffff)
-        k <= fieldcount(T.type) || return false
-        T = TypeRef(fieldtype(T.type, k))
-        path >>= 16
-    end
-    return _holds_memory(T)
-end
-
 # What a function reads and writes, `values` being those of its arguments
 function _apply_accesses!(s::_MemoryFlow, sub::_MemorySummary, values::Vector{_Value})
     deps_of = BitSet[_all_deps(s, v) for v in values]
@@ -680,8 +660,7 @@ function _apply_accesses!(s::_MemoryFlow, sub::_MemorySummary, values::Vector{_V
             end
             # `x.field = v` replaces what the field holds, and does not write there
             replaced = !a.elem && a.site.kind == _SITE_ARG && _field_bits(a.site.path) != 0
-            targets = replaced ? _replaced_fields(s, values, a.site) :
-                      filter(x -> _may_hold_memory(s, x), sites_of(a.site))
+            targets = replaced ? _replaced_fields(s, values, a.site) : sites_of(a.site)
             _write!(s, targets, deps, objects,
                 !a.proven ? Set{_Site}() : replaced ? targets : direct_sites(a.site), a.elem)
         elseif a.order == 0
@@ -1619,6 +1598,15 @@ end
                         "Pass the dispatch argument with a concrete type or branch before the call."))
 end
 
+# Whether this is the code of a forward derivative with a `Threads.@threads` loop
+function _runs_forward_loop(block::Block)::Bool
+    return any(instructions(block)) do inst
+        stmt = _statement(inst)
+        stmt isa ControlFlowOp && return any(_runs_forward_loop, _child_blocks(stmt))
+        return stmt isa Expr && stmt.head in (:call, :invoke) &&
+               _extract_call(stmt).fn.f === _run_threads
+    end
+end
 # Returns the writes and the reads found, or `nothing` when no argument is active
 function _check_constant_writes(sci::StructuredIRCode, activities, arg_types::TypeList,
         config::SIRGradConfig, world::UInt, index::_AnalysisIndex)::Union{
@@ -1646,6 +1634,8 @@ function _check_constant_writes(sci::StructuredIRCode, activities, arg_types::Ty
                     _check_write_dispatch(index, a.idx, arg_types, world)
             end
         end
+        # The loop is refused whatever it writes: this is the error that tells what to do
+        _runs_forward_loop(sci.entry) && _throw_forward_loop()
         _throw_constant_write(lost.site, flow.objects, arg_types, "reverse")
     end
     return flow

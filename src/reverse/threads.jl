@@ -235,10 +235,11 @@ function _task_cotangents(s::_PassStmt, callees::Vector{Operand})::TypeList
 end
 
 # The calls that `rewrite_calls!` leaves as they are
+@noinline _throw_forward_loop() = throw(ArgumentError(
+    "SIRGrad does not support reverse mode over forward mode for a `Threads.@threads` loop. Use \
+    `SecondOrder(AutoSIRGradForward(), AutoSIRGrad())`."))
 @noinline function _throw_unknown_loop(types::TypeRef)
-    _params(types.type)[1] <: _ThreadsBody && throw(ArgumentError(
-        "SIRGrad does not support reverse mode over forward mode for a `Threads.@threads` loop. Use \
-        `SecondOrder(AutoSIRGradForward(), AutoSIRGrad())`."))
+    _params(types.type)[1] <: _ThreadsBody && _throw_forward_loop()
     throw(ArgumentError("SIRGrad reverse mode cannot differentiate a `Threads.@threads` loop whose body is only \
         known when the program runs: `threading_run` is called with $(types.type)."))
 end

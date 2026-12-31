@@ -977,6 +977,15 @@ dynamic_alias(a) = (CALLED[1](Holder(vec(reshape(X, 2, 2)), a)); result(X, a))
 dynamic_double(a) = (call_it(2, Holder(X, a)); result(X, a))
 dynamic_read(a) = CALLED[3](Holder(X, a)) + result(X, a)
 dynamic_unread(a) = (CALLED[1](Holder(X, a)); a[1]^2)
+mutable struct Counted
+    v::Float64
+    n::Int
+end
+const NUMBER, COUNTED = Ref(1.0), (1, [Counted(1.0, 2)])
+@noinline set_reference!(a) = (NUMBER[] = a[1]^2; nothing)
+@noinline set_field!(o, a) = (o[2][1].v = a[1]^2; nothing)
+in_reference(a) = (set_reference!(a); NUMBER[] + a[2])
+in_field(a) = (set_field!(COUNTED, a); COUNTED[2][1].v + a[2])
 scaled(x, a) = (x .= a[1] .* x; result(x, a))
 doubled(x, a) = (x .*= 2; result(x, a))
 pushed(f, backend, x, a) = sum(only(DI.pushforward(f, backend, x, (V,), DI.Constant(a))))
@@ -1022,6 +1031,10 @@ end
             @test DI.gradient(f, backend, A) ≈ g
             copyto!(LostWrites.X, X0)
         end
+    end
+    # A number in a field or a reference is replaced: no array is behind it
+    for f in (LostWrites.in_reference, LostWrites.in_field)
+        @test_throws ArgumentError DI.gradient(f, backend, A)
     end
     # A derivative runs its function, which writes the same
     @testset "$inner" for (inner, mode) in (
