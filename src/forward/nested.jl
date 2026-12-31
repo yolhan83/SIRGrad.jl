@@ -60,7 +60,7 @@ end
 # As in _reverse_plan, honour the world of the calling closure.
 @noinline _forward_plan(@nospecialize(tt), @nospecialize(mask::Tuple), config::SIRGradConfig) = get_or_compile_forward_plan(
     tt, mask, config; world = Base.tls_world_age())
-@noinline _entry_forward_plan(@nospecialize(tt), @nospecialize(mask::Tuple), config::SIRGradConfig) = _checked_forward_plan(
+@noinline _entry_forward_plan(@nospecialize(tt), @nospecialize(mask::Tuple), config::SIRGradConfig) = _entry_plan(
     tt, mask, config; world = Base.tls_world_age())
 
 # Julia 1.14 also passes the world of the inference
@@ -114,7 +114,7 @@ function _known_call(interp::SIRGradInterpreter, @nospecialize(f), arginfo::CC.A
         _constant_value(arginfo.argtypes[3]), _constant_value(arginfo.argtypes[4])
         if tt !== nothing && mask !== nothing && config !== nothing
             compile = f === _forward_plan ? get_or_compile_forward_plan :
-                      _checked_forward_plan
+                      _entry_plan
             cis = Core.CodeInstance[]
             plan = @_collect_cis cis compile(
                 something(tt)::Type{<:Tuple}, something(mask)::_Mask,

@@ -133,6 +133,8 @@ function _child_closure(b::FwdBuilder, @nospecialize(tt), @nospecialize(mask::_M
         rec.used = true
         return rec
     end
-    return get_or_compile_forward_plan(
-        tt, mask, b.config; world = b.world, in_progress = b.in_progress).closure
+    plan = FuncRef(get_or_compile_forward_plan(
+        tt, mask, b.config; world = b.world, in_progress = b.in_progress))
+    (plan.f::ForwardADPlan).dynamic && (b.dynamic = true)
+    return (plan.f::ForwardADPlan).closure
 end

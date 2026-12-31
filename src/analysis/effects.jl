@@ -276,6 +276,8 @@ function _call_params(tt::TypeRef, config::SIRGradConfig, world::UInt)::_CallPar
             _collect_containers!(returned, objects, defs, arg_types, ssa_types, calls,
                 returns, every, carried)
         end
+        foreach(s -> _spread_varargs!(s, length(arg_types), length(types)),
+            (found, closed, returned))
         setdiff!(closed, found)
         (mutated = sort!(filter(in(every), collect(union(found, closed)))),
             returned = sort!(filter(in(every), collect(returned))),
@@ -288,6 +290,12 @@ function _call_params(tt::TypeRef, config::SIRGradConfig, world::UInt)::_CallPar
     end
     lock(() -> (_CALL_PARAMS_CACHE[key] = params), _PLAN_CACHE_LOCK)
     return params
+end
+
+# In forward mode, the last argument of the code may be the tuple of all the variable arguments of the call
+function _spread_varargs!(positions::Set{Int}, last::Int, n::Int)
+    last < n && last in positions && union!(positions, last:n)
+    return nothing
 end
 
 # The arguments in which the function stores one of the `objects` that it returns, as in `(b = zeros(2); push!(l, b); b)`: for

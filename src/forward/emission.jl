@@ -26,6 +26,8 @@ mutable struct FwdBuilder
     loses_stored::Union{Nothing,Bool} # see `_loses_stored_memory`; `nothing` until a statement asks for it
     sums::Set{Int}                    # original statements that add a term to a loop variable
     tangent_sums::Vector{Int}         # emitted additions of their tangents
+    unchecked::Dict{Int,Vector{Operand}} # see `_unchecked_writes`
+    dynamic::Bool                     # whether it calls a function chosen when the program runs, itself or by another one
 end
 
 # Whether a value is defined: known now, or given by a `Bool` of the emitted code

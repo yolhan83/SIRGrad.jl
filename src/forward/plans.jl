@@ -48,9 +48,10 @@ end
     ForwardADPlan
 
 Compiled forward-mode plan for one call signature and one set of active arguments
-(`mask[1]` refers to the function itself).
+(`mask[1]` refers to the function itself). `Modified` holds the positions, among the differentiated arguments, of those
+that the function may modify. Only the plan of the function that the user differentiates knows them.
 """
-struct ForwardADPlan{C<:_ForwardClosure,Mask<:Tuple} <: AbstractForwardADPlan
+struct ForwardADPlan{C<:_ForwardClosure,Mask<:Tuple,Modified} <: AbstractForwardADPlan
     tt::TypeRef
     world_age::UInt
     mask::Mask
@@ -59,6 +60,8 @@ struct ForwardADPlan{C<:_ForwardClosure,Mask<:Tuple} <: AbstractForwardADPlan
     tangent_closure::C
     mc::MistyClosure          # `closure` with its IR, for inspection
     ret_type::TypeRef
+    modified::Val{Modified}
+    dynamic::Bool             # as in `FwdBuilder`
 end
 
 const _FWD_PLAN_CACHE = Dict{_Key,_CachedPlan}()

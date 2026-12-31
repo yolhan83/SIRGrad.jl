@@ -217,10 +217,15 @@ DI.gradient(with_ref, AutoSIRGrad(), [1.0, 2.0])
 - **Rounding of derivatives.** In a loop such as `s += f(x[i])`, forward mode may add the tangents in any order, which
   lets the compiler process several terms at a time. The last digits of the derivative can differ from a sum in the
   order of the program. The value of the function keeps its order, and `NaN` and infinite values still propagate.
-- **A function that modifies its argument** is evaluated once per pass. Forward mode makes several for a gradient, each on
-  the already modified argument. Copy the argument inside the function.
+- **A function that modifies its argument**: SIRGrad gives the argument its content back after each pass, but
+  DifferentiationInterface calls the function itself before the derivative in `value_and_jacobian`, and in `jacobian` without
+  preparation. The derivative is then the one at the modified argument. Prepare with a copy of the argument and call
+  `jacobian`, or copy the argument inside the function.
 - **The same buffer given twice**, as two constant arguments or in two fields of a captured object: an active value written
   through one and read through the other has no derivative.
+- **A global returned by a function chosen when the program runs**, as `v = table[1]()` where this function returns the global
+  array `X`: in forward mode, an active value written into `v` and read back through `X` loses its derivative. Pass the array
+  as a `DI.Cache` argument.
 - **Points without derivative** give the one of a side, or zero, as most tools do: `abs(0.0)`, `max(x, x)`.
 - **Vectors of `eigen` and `svd`** have no derivative when eigenvalues or singular values are equal. Results can be
   nonfinite or depend on the basis chosen by the factorization.

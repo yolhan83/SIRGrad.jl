@@ -10,6 +10,8 @@ SIRGrad._is_ignored_rule(::KA.Kernel, @nospecialize(argtypes)) = true
 # A kernel has a derivative through what its function captures. The size of its groups, in its type, may not be known.
 function SIRGrad.is_inactive_type(::Type{T}) where {T<:KA.Kernel}
     T === Union{} && return true
+    # The same kernel with two sizes of groups, chosen by a branch
+    T isa Union && return SIRGrad.is_inactive_type(T.a) && SIRGrad.is_inactive_type(T.b)
     F = Base.unwrap_unionall(T).parameters[4]
     return F isa Type && SIRGrad.is_inactive_type(F)
 end

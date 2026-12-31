@@ -946,6 +946,22 @@ end
     end
 end
 
+@kernel function square_input!(x)
+    i = @index(Global)
+    @inbounds x[i] = x[i]^2
+end
+@testset "A kernel that overwrites the differentiated argument" begin
+    f(x) = (run!(square_input!, x); sum(x))
+    for A in ARRAYS
+        x, dx = A(copy(X)), A(ones(N))
+        prep = DI.prepare_pushforward(f, FWD, copy(x), (copy(dx),))
+        for _ in 1:2
+            @test only(DI.pushforward(f, prep, FWD, x, (dx,))) ≈ 2sum(X)
+        end
+        @test Array(x) == X && Array(dx) == ones(N)
+    end
+end
+
 include("../jet/extensions.jl")
 @testset "Quality of the extensions" begin
     rules = [SIRGrad.forward_rule, SIRGrad.reverse_rule, SIRGrad.augmented_rule,

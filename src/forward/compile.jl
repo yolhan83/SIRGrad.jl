@@ -84,7 +84,8 @@ function _compile_forward_plan(
         key::_Key, tt::TypeRef, @nospecialize(mask::_Mask), sci::StructuredIRCode,
         mi::Union{Nothing,MethodInstance}, R::TypeRef, config::SIRGradConfig, world::UInt,
         in_progress::_InProgress, emissions::_EmissionCounts = nothing,
-        index::_AnalysisIndex = _analysis_index(sci))
+        index::_AnalysisIndex = _analysis_index(sci),
+        unchecked::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}())
     _check_index(index, sci)
     types = _params_from(tt.type, 1)
     n = length(types)
@@ -111,7 +112,7 @@ function _compile_forward_plan(
         sci_types, _read_only_allocations(index), lost,
         _maybe_undef_values(index), Set{IRKey}(), R, config, world, in_progress,
         BitSet(i for i in eachindex(active_args) if active_args[i]), nothing,
-        config.width == 1 ? _loop_sums(index) : Set{Int}(), Int[])
+        config.width == 1 ? _loop_sums(index) : Set{Int}(), Int[], unchecked, false)
     entry = Block()
     e = FwdEnv()
     for i in 1:n_fixed
@@ -138,6 +139,17 @@ function _compile_forward_plan(
     end
     _forward_block!(b, e, sci.entry, entry, nothing)
     delete!(in_progress, key)
+    # Only code with such a call pays for this analysis. The code of a derivative is much longer, and is not looked at.
+    if b.dynamic && isempty(unchecked) && !_is_derivative_code(types[1])
+        found = _unchecked_writes(sci, index, b.active, sci_types, config, world)
+        if !isempty(found)
+            plan = FuncRef(_compile_forward_plan(key, tt, mask, sci, mi, R, config, world,
+                in_progress, emissions, index, found))
+            # The plans of the functions that call this one again hold this cell
+            rec.used && Core.setfield!(rec, :closure, (plan.f::ForwardADPlan).closure)
+            return plan.f::ForwardADPlan
+        end
+    end
 
     sci_fwd = StructuredIRCode(Any[_raw_types(b.arg_types)...], Any[], entry, b.next_ssa)
     _prune_ad!(sci_fwd)
@@ -160,7 +172,8 @@ function _compile_forward_plan(
     tangent_closure = FuncRef(_construct(
         typeof(closure), _closure(tangent_mc.f::MistyClosure)))
     return _construct(
-        ForwardADPlan, tt, world, mask, config, closure, tangent_closure.f, mc, R)::ForwardADPlan
+        ForwardADPlan, tt, world, mask, config, closure, tangent_closure.f, mc, R,
+        Val(()), b.dynamic)::ForwardADPlan
 end
 
 function _fwd_cache_key(tt::TypeRef, world::UInt)
@@ -232,3 +245,29 @@ function _checked_forward_plan(
     return plan
 end
 const _CHECKED_FORWARD_PLANS = Set{_Key}()
+
+# The checked plan, with the arguments that the function modifies: a call must give them back as they were, since a
+# gradient or a Jacobian evaluates the function several times with the same ones
+function _entry_plan(@nospecialize(tt::Type{<:Tuple}), @nospecialize(mask::_Mask),
+        config::SIRGradConfig; world::UInt = get_world_counter())
+    plan = _checked_forward_plan(tt, mask, config; world)
+    modified = _modified_inputs(TypeRef(tt), mask, config, world)
+    isempty(modified) && return plan
+    return _construct(ForwardADPlan, plan.tt, plan.world_age, plan.mask, plan.config,
+        plan.closure, plan.tangent_closure, plan.mc, plan.ret_type,
+        Val((modified...,)), plan.dynamic)::ForwardADPlan
+end
+# In doubt, an argument is taken for modified: this only costs a copy
+function _modified_inputs(tt::TypeRef, @nospecialize(mask::_Mask), config::SIRGradConfig,
+        world::UInt)::Vector{Int}
+    types, flags = _params_from(tt.type, 1), _flags(mask)
+    any(i -> flags[i] && _is_memory_arg(types[i]), eachindex(flags)) || return Int[]
+    _is_effect_free_call(types, config, world) && return Int[]
+    summary = _memory_summary(tt, config, world, false, false)
+    modified = BitSet(Int(x.id) for x in summary.maybe if x.kind == _SITE_ARG)
+    for a in summary.accesses
+        # A proven read is a write of LAPACK or BLAS
+        (a.write || a.proven) && a.site.kind == _SITE_ARG && push!(modified, Int(a.site.id))
+    end
+    return Int[i for i in modified if i <= length(flags) && flags[i]]
+end

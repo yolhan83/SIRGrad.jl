@@ -64,15 +64,16 @@ struct StaticADPlan{F<:_StaticClosure,G<:_StaticClosure,R<:_StaticClosure,TL} <:
 end
 
 """
-    StaticForwardADPlan{C, D}
+    StaticForwardADPlan{C, D, Modified}
 
 Trim-compatible forward-mode AD plan produced by [`static_prep`](@ref). Holds an ordinary
 `@generated`-backed closure instead of a `Core.OpaqueClosure`.
 """
-struct StaticForwardADPlan{C<:_StaticForwardClosure,D<:_StaticForwardClosure} <:
+struct StaticForwardADPlan{C<:_StaticForwardClosure,D<:_StaticForwardClosure,Modified} <:
        AbstractForwardADPlan
     closure::C
     tangent_closure::D
+    modified::Val{Modified}
 end
 
 @inline _call_ad(sc::_StaticClosure, args::Vararg{Any,N}) where {N} = sc(args...)
@@ -428,7 +429,8 @@ function static_prep(prep::ForwardADPrep{I,<:ForwardADPlan}) where {I}
     end
     fc = _StaticForwardClosure(_to_static_closure(prep.plan.closure.oc))
     plan = StaticForwardADPlan(
-        fc, _StaticForwardClosure(_to_static_closure(prep.plan.tangent_closure.oc)))
+        fc, _StaticForwardClosure(_to_static_closure(prep.plan.tangent_closure.oc)),
+        prep.plan.modified)
     return ForwardADPrep{I}(plan, prep.context_tangents)
 end
 static_prep(prep::ForwardADPrep{I,<:StaticForwardADPlan}) where {I} = prep

@@ -78,6 +78,9 @@ function _forward_call!(
     c = _FwdCall(b, e, idx, stmt, typ, block)
     # The statement is copied as it is, to keep the method of an `invoke`
     primal!() = (e.vals[SSAValue(idx)] = Operand(_emit!(c, _remap_expr(e, stmt), typ)))
+    # Also without any tangent: what this function gives back may then be written
+    c.fn.f isa Union{Core.Builtin,Core.IntrinsicFunction} ||
+        Base.isdispatchtuple(Tuple{c.F.type,_raw_types(c.types)...}) || (b.dynamic = true)
     if idx in b.index.dead
         primal!()
     elseif _is_region_output(c)
@@ -94,6 +97,8 @@ function _forward_call!(
         c.ct.type !== Nothing && !isbitstype(typ.type) &&
             _among(c.fn.f, (zero_tangent, zero_component, zero_tangent_batch)) &&
             _zero_result!(b, e, block, idx, y)
+    elseif haskey(b.unchecked, idx)
+        _forward_checked!(c, b.unchecked[idx])
     elseif c.fn.f isa Core.IntrinsicFunction
         _forward_intrinsic!(c)
     elseif c.fn.f isa Core.Builtin
@@ -103,6 +108,24 @@ function _forward_call!(
     else
         _forward_function!(c)
     end
+    return nothing
+end
+
+# A call that may write a derivative into these constants: see `_check_constants`
+function _forward_checked!(call::_FwdCall, constants::Vector{Operand})
+    b, e = call.b, call.e
+    # The tangents that the call receives are those to look at afterwards
+    df = _is_nothing(call.df) ? call.df :
+         _emit_materialized!(b, call.block, e, call.callee, call.F, call.df)
+    c = _with_tangents(call, df, _materialize_tangents!(call))
+    values = Operand[_val(e, x) for x in constants]
+    # Before the call, which may take the constants out of its arguments
+    tangents = _emit!(c,
+        Expr(:call, _constant_tangents, _emit_tuple!(c, values),
+            _emit_tuple!(c, Operand[c.f; c.vals]), _emit_tuple!(c, Operand[c.df; c.ds])),
+        TypeRef(Vector{Any}))
+    c.fn.f isa Core.Builtin ? _forward_builtin!(c) : _forward_function!(c)
+    _emit!(c, Expr(:call, _check_constants, tangents), TypeRef(Nothing))
     return nothing
 end
 
@@ -161,6 +184,7 @@ Base.@constprop :none function _may_return_shared(c::_FwdCall)::Bool
     tt = TypeRef(_tuple_type(types))
     Base.isdispatchtuple(tt.type) || return false
     summary = _memory_summary(tt, c.b.config, c.b.world)
+    isempty(summary.given) || (c.b.dynamic = true)
     return !isempty(summary.returned) || any(!isempty, values(summary.fields))
 end
 # Whether a derivative can leave the call through memory: that of an argument which has a tangent, or constant memory,
@@ -581,6 +605,7 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
         _forward_split!(c)
     else
         # Argument types are not concrete: resolve the rule at run time
+        b.dynamic = true
         _emit_rule!(c, forward_call, Operand[Operand(b.config), c.f, c.df])
     end
     return nothing
