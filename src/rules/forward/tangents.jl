@@ -142,13 +142,27 @@ end
 end
 
 _zero_shared(x) = _zero_shared(x, IdDict{Any,Any}())
+# The immutable parts of `x` are written here one inside the other: Julia does not infer a function that calls itself on
+# several levels of nested types, as the lazy tangents of a broadcast
 @generated function _zero_shared_immutable(x::T, seen::IdDict{Any,Any}) where {T}
-    n = fieldcount(T)
-    if T <: Tuple
-        return Expr(:tuple, (:(_zero_shared(getfield(x, $i), seen)) for i in 1:n)...)
-    end
-    fields = [:(_zero_shared(getfield(x, $i), seen)) for i in 1:n]
+    fields = [_zero_shared_part(:(getfield(x, $i)), TypeRef(fieldtype(T, i)))
+              for i in 1:fieldcount(T)]
+    T <: Tuple && return Expr(:tuple, fields...)
     return _new_initialized_prefix(T, fields)
+end
+function _zero_shared_part(x::Expr, T::TypeRef)::Expr
+    nested = isconcretetype(T.type) && isstructtype(T.type) && !ismutabletype(T.type) &&
+             !(T.type <: Union{Number,Core.GenericMemoryRef,AbstractGPUArray}) &&
+             fieldcount(T.type) > 0 &&
+             CC.datatype_min_ninitialized(T.type) == fieldcount(T.type)
+    nested || return :(_zero_shared($x, seen))
+    part = gensym(:part)
+    fields = [_zero_shared_part(:(getfield($part, $i)), TypeRef(fieldtype(T.type, i)))
+              for i in 1:fieldcount(T.type)]
+    zero = T.type <: Tuple ? Expr(:tuple, fields...) : Expr(:new, T.type, fields...)
+    return :(let $part = $x
+        _is_fwd_inactive($(T.type)) ? $part : $zero
+    end)
 end
 function _zero_shared(x::T, seen::IdDict{Any,Any}) where {T}
     _is_fwd_inactive(T) && return x

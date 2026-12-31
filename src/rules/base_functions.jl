@@ -27,8 +27,13 @@ end
 
 # The sizes before, along and after the dimension
 function _split_sizes(A::AbstractArray, dims::Integer)
-    dims > ndims(A) && return (length(A), 1, 1)
-    return (prod(size(A)[1:(dims - 1)]), size(A, dims), prod(size(A)[(dims + 1):end]))
+    # Not from parts of `size(A)`: the length of such a tuple depends on `dims`, and the loops would not know their bounds
+    before, after = 1, 1
+    for k in 1:ndims(A)
+        k < dims && (before *= size(A, k))
+        k > dims && (after *= size(A, k))
+    end
+    return (before, size(A, dims), after)
 end
 function _add_cumulated!(::typeof(cumsum), dA, dB, A, B, dims)
     before, n, after = _split_sizes(dB, dims)

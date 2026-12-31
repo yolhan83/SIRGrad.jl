@@ -207,10 +207,7 @@ end
 const ABSTRACT_RULES = Set(["forward_rule(prepare_gradient_nokwarg)"])
 const DYNAMIC_RULES = Set([
     # The same look-up of a plan
-    "forward_rule(prepare_gradient_nokwarg)", "_call_opaque", "forward_rule(_call_opaque)",
-    # Their result has a concrete type, but they call something dynamically: to be improved
-    "_forward_return_batch", "forward_rule(sum)", "reverse_rule(_cumulate)"])
-VERSION < v"1.14-" && push!(DYNAMIC_RULES, "chainrule_forward_batch")
+    "forward_rule(prepare_gradient_nokwarg)", "_call_opaque", "forward_rule(_call_opaque)"])
 @testset "The rules, with the types of the calls that SIRGrad emits" begin
     SIRGrad.clear_plan_cache!()
     RuleChecks.differentiate_programs()

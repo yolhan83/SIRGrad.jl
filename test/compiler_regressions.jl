@@ -916,4 +916,39 @@ end
     @test_throws TypeError SIRGrad._construct(SIRGrad._FromFields(), C, 1.0)
 end
 
+_all_cumsum(x) = sum(abs2, cumsum(reshape(x, 2, 3, 2); dims = 2))
+_all_cumprod(x) = sum(abs2, cumprod(reshape(x, 2, 3, 2); dims = 2))
+_squares(x) = sum(abs2, x) * x[1]
+_squares_of_view(x) = sum(abs2, view(x, 2:5)) * x[1]
+
+@testset "Rules whose result, or loops, had no type" begin
+    A = reshape(1.0:24.0, 2, 3, 4)
+    for dims in 1:5
+        s = size(A)
+        expected = dims > 3 ? (24, 1, 1) :
+                   (prod(s[1:(dims - 1)]), s[dims], prod(s[(dims + 1):end]))
+        @test @inferred(SIRGrad._split_sizes(A, dims)) == expected
+    end
+    x = collect(range(0.3, 1.4; length = 12))
+    F, R = AutoSIRGradForward(chunksize = 3), AutoSIRGrad()
+    for f in (_all_cumsum, _all_cumprod, _squares, _squares_of_view)
+        reference = ForwardDiff.gradient(f, x)
+        @test DI.gradient(f, R, x) ≈ reference
+        @test DI.gradient(f, F, x) ≈ reference
+        @test DI.hessian(f, DI.SecondOrder(F, R), x) ≈ ForwardDiff.hessian(f, x)
+    end
+    for T in (Float32, Float64)
+        v, dv = T[1, 2, 3], T[1, 0, 2]
+        @test SIRGrad.forward_rule(sum, (abs2, v), (nothing, dv)) === (T(14), T(14))
+        @test SIRGrad.forward_rule(sum, (abs2, v), (nothing, nothing)) === (T(14), nothing)
+    end
+    # The parts of a value that share memory still share it in its zero
+    v = [1.0, 2.0]
+    nested = ((a = v, n = 1), (((v,), 2.0), Ref(v)), "text", :symbol)
+    z = @inferred SIRGrad._zero_shared(nested)
+    @test z[1].a == [0.0, 0.0] && z[1].n == 1 && z[2][1][2] === 0.0
+    @test z[1].a === z[2][1][1][1] === z[2][2][] && z[1].a !== v
+    @test z[3:4] == ("text", :symbol)
+end
+
 end # module

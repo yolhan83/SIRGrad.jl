@@ -60,6 +60,15 @@ end
     dx === nothing && return (y, nothing)
     return (y, TangentBatch(ntuple(b -> sum(@inbounds(dx.vals[b])), Val(B))))
 end
+# Reverse mode keeps `sum(abs2, x)` as it is: without this rule, its derivative looks a plan up at each call
+@inline function forward_rule(::Val{B}, ::typeof(sum),
+        xs::Tuple{typeof(abs2),_NormSource}, dxs::Tuple) where {B}
+    x, dx = xs[2], dxs[2]
+    y = sum(abs2, x)
+    dx === nothing && return (y, nothing)
+    return (
+        y, TangentBatch(ntuple(b -> _squares_tangent(x, @inbounds(dx.vals[b])), Val(B))))
+end
 @inline forward_rule(
 ::Val{B}, ::typeof(sum), xs::Tuple{Any,_NumArray}, dxs::Tuple) where {B} = _jvp_mapreduce_batch(
     Val(B), xs[1], dxs[1], Base.add_sum, xs[2], dxs[2], (;))
