@@ -125,6 +125,9 @@ end
 end
 
 @inline get_stack(t::Tape, ::Val{I}) where {I} = getfield(t.stacks, I)
+# The tangent of a read is the same read of the tangents, at any order (see `_forward_linear_read!`)
+@inline get_stack(t::TangentBatch, slot::Val) = TangentBatch(map(
+    d -> get_stack(d, slot), t.vals))
 
 @inline checkpoint_ptrs(t::Tape) = _checkpoint_ptrs(t.stacks)
 @inline _checkpoint_ptrs(::Tuple{}) = ()

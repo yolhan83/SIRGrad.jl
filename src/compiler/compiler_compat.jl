@@ -438,7 +438,7 @@ function make_misty_closure(
        !(invoke(_oc_return_consistent, Tuple{Core.OpaqueClosure,Type}, oc, sig)::Bool)
         oc = _generate_closure(world, sig, rt_lb, rt, src, nargtypes - 1, false, env...)
     end
-    return _construct(MistyClosure, oc, Ref(ir))::MistyClosure
+    return _construct(_FromFields(), MistyClosure{typeof(oc)}, oc, Ref(ir))::MistyClosure
 end
 
 # Whether the eager compilation of `oc` agrees with the return type its own type

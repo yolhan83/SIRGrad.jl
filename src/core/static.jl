@@ -459,3 +459,9 @@ function _check_strict(mc::MistyClosure, kind::String, tt::TypeRef)::Nothing
     return nothing
 end
 _construct(@nospecialize(T), @nospecialize(args...)) = Base.invokelatest(T, args...)
+# From the values of all the fields of a type without inner constructor, or whose constructor checks nothing. Each generated
+# closure has a type of its own: Julia would compile a constructor for each structure that holds one, which takes longer
+# than the derivative of a short function.
+struct _FromFields end
+@eval _construct(::_FromFields, @nospecialize(T), @nospecialize(args...)) = $(Expr(
+    :splatnew, :T, :args))

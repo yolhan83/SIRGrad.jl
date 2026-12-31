@@ -328,7 +328,8 @@ function _derivative_closure(sci::StructuredIRCode, mc::FuncRef, R::TypeRef,
     register_closure_source!(child.f::Core.OpaqueClosure, alt)
     _DERIVATIVE_CALLS[getfield(oc.f::Core.OpaqueClosure, :source)::Method] = forward ?
                                                                              FuncRef(_construct(
-        _ForwardClosure, child.f)) : child
+        _FromFields(), _ForwardClosure{typeof(child.f)}, child.f)) :
+                                                                             child
     return variant
 end
 

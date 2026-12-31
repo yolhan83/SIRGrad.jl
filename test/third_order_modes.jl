@@ -28,4 +28,10 @@ _ord3_g2_rr(x) = sum(DI.gradient(_ord3_g1_r, _ORD3_P2_RR, R, x))
         end
     end
 end
+
+# A fourth order differentiates twice the code that reads the tape
+_ord4_g3(x) = sum(DI.gradient(_ord3_g2_fr, F, x))
+@testset "Fourth order: forward over forward over forward over reverse" begin
+    @test DI.gradient(_ord4_g3, F, _ORD3_X) ≈ [24.0, 24.0]
+end
 end # module

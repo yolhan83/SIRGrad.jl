@@ -169,14 +169,15 @@ function _compile_forward_plan(
             R.type,D.type})
     register_closure_source!(mc.oc, sci_fwd)
     _check_strict(mc, "forward plan", tt)
-    closure = _construct(_ForwardClosure, mc.oc)::_ForwardClosure
+    closure = _construct(
+        _FromFields(), _ForwardClosure{typeof(mc.oc)}, mc.oc)::_ForwardClosure
     rec isa _RecursiveClosure && Core.setfield!(rec, :closure, closure)
     tangent_mc = _derivative_closure(
         sci_fwd, FuncRef(mc), R, true, config, world, b.tangent_sums)
     tangent_closure = FuncRef(_construct(
-        typeof(closure), _closure(tangent_mc.f::MistyClosure)))
-    return _construct(
-        ForwardADPlan, tt, world, mask, config, closure, tangent_closure.f, mc, R,
+        _FromFields(), typeof(closure), _closure(tangent_mc.f::MistyClosure)))
+    return _construct(_FromFields(), ForwardADPlan{typeof(closure),typeof(mask),()},
+        tt, world, mask, config, closure, tangent_closure.f, mc, R,
         Val(()), b.dynamic)::ForwardADPlan
 end
 

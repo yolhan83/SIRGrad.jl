@@ -830,4 +830,90 @@ _splice_recursive(x) = _recursive_product(x, 3)
     @test DI.derivative(_splice_recursive, b, 2.0) == 32.0
 end
 
+_nested_square(x) = sum(abs2, x)
+# Without the value of the activities, as Julia first infers a function
+_prepare_open(f, args, acts, cfg) = SIRGrad._prepare_reverse(f, args, acts, cfg)
+
+function _code_instances(mi)
+    cis = Core.CodeInstance[]
+    isdefined(mi, :cache) || return cis
+    push!(cis, mi.cache)
+    while isdefined(cis[end], :next)
+        push!(cis, cis[end].next)
+    end
+    return cis
+end
+
+@testset "A nested preparation does not infer the compiler" begin
+    world = Base.get_world_counter()
+    interp = SIRGrad.SIRGradInterpreter(SIRGrad.SIRGradConfig(AutoSIRGradForward()); world)
+    A = SIRGrad.ActivityKind
+    tt = Tuple{typeof(_prepare_open),typeof(_nested_square),Tuple{Vector{Float64}},
+        Tuple{A,A},SIRGrad.SIRGradConfig}
+    _, R = SIRGrad._infer_ir(interp, SIRGrad.resolve_method_instance(tt, world))
+    @test R.type <: SIRGrad.ADPrep
+    owner = SIRGrad.CC.cache_owner(interp)
+    function inferred(f)
+        mis = [mi for m in methods(f) for mi in Base.specializations(m)]
+        return any(mi -> any(ci -> ci.owner === owner, _code_instances(mi)), mis)
+    end
+    @test inferred(SIRGrad._prepare_reverse)
+    @test !inferred(SIRGrad._compile_and_store_plan)
+    @test !inferred(SIRGrad.differentiate_structured_ir)
+end
+
+struct _WideObject{T}
+    a::T
+    b::Vector{T}
+    n::Int
+end
+_read_stack(t) = SIRGrad.get_stack(t, Val(2))
+_read_field(o) = o.b
+
+# The derivative of a read is the same read of the tangent: at each order, no tuple holds the whole object
+@testset "Reads of a part of an object at a higher order" begin
+    B = SIRGrad.TangentBatch
+    read(d, n) = SIRGrad._lane_field(d, Val(n), Val(:a))
+    @test read(_WideObject(1.0, [2.0], 3), 0) === 1.0
+    o = B((_WideObject(1.0, [2.0], 3), _WideObject(4.0, [5.0], 6)))
+    @test read(o, 1) === B((1.0, 4.0))
+    @test read(B((o, o)), 2) === B((B((1.0, 4.0)), B((1.0, 4.0))))
+
+    cfg = SIRGrad._with_width(SIRGrad.SIRGradConfig(AutoSIRGradForward()), 2)
+    tape = SIRGrad.Tape((SIRGrad.Stack{Float64}(), SIRGrad.Stack{Vector{Float64}}()))
+    object = _WideObject(1.0, [2.0], 3)
+    for (f, x, part) in (
+        (_read_stack, tape, t -> t.stacks[2]), (_read_field, object, o -> o.b))
+        X = typeof(x)
+        plan = SIRGrad.get_or_compile_forward_plan(Tuple{typeof(f),X}, (false, true), cfg)
+        dx = B((deepcopy(x), deepcopy(x)))
+        y, dy = plan.closure(f, x, nothing, dx)
+        @test y === part(x)
+        @test all(b -> dy.vals[b] === part(dx.vals[b]), 1:2)
+        c = plan.closure
+        outer = SIRGrad.get_or_compile_forward_plan(
+            Tuple{typeof(c),typeof(f),X,Nothing,B{2,X}}, (false, false, true, false, true), cfg)
+        ddx = B((deepcopy(dx), deepcopy(dx)))
+        r, dr = outer.closure(c, f, x, nothing, dx, nothing, nothing, dx, nothing, ddx)
+        @test r[1] === part(x) && r[2].vals[2] === part(dx.vals[2])
+        for b in 1:2
+            @test dr.vals[b][1] === part(dx.vals[b])
+            @test all(k -> dr.vals[b][2].vals[k] === part(ddx.vals[b].vals[k]), 1:2)
+        end
+        code = string(SIRGrad.closure_source(SIRGrad._opaque_closure(outer)))
+        @test !occursin("forward_rule", code) && !occursin("tangent_getfield_batch", code)
+    end
+end
+
+# Each generated closure has a type of its own: what holds one must not have a constructor compiled for it
+@testset "Structures that hold a generated closure" begin
+    plan = SIRGrad.get_or_compile_forward_plan(
+        Tuple{typeof(_splice_square),Float64}, (false, true),
+        SIRGrad.SIRGradConfig(AutoSIRGradForward()))
+    oc = SIRGrad._opaque_closure(plan)
+    C = SIRGrad._ForwardClosure{typeof(oc)}
+    @test SIRGrad._construct(SIRGrad._FromFields(), C, oc) === plan.closure
+    @test_throws TypeError SIRGrad._construct(SIRGrad._FromFields(), C, 1.0)
+end
+
 end # module

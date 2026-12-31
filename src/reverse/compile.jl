@@ -190,22 +190,12 @@ function compile_ad_plan_by_type(tt::TypeRef, @nospecialize(full_acts::Tuple),
     gradient_mc = _derivative_closure(
         sci_fwd, FuncRef(fwds_mc), ret_type, false, config, world)
     act_tup = full_acts
-    return _construct(
-        CompiledADPlan,
-        mi,
-        world,
-        act_tup,
-        outer_config,
-        sci,
-        fwds_mc,
-        gradient_mc.f,
-        rev_mc,
-        tape_layout,
-        TypeRef(sci_fwd.argtypes[2]), # first argument after the closure itself
-        analysis.ret_activity,
-        ret_type,
-        has_overwrites
-    )
+    # The first argument of the code, after the closure itself, is the tape
+    return _construct(_FromFields(),
+        CompiledADPlan{
+            typeof(fwds_mc),typeof(rev_mc),typeof(tape_layout),typeof(act_tup)},
+        mi, world, act_tup, outer_config, sci, fwds_mc, gradient_mc.f, rev_mc, tape_layout,
+        TypeRef(sci_fwd.argtypes[2]), analysis.ret_activity, ret_type, has_overwrites)::CompiledADPlan
 end
 
 """

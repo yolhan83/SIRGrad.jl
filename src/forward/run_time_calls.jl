@@ -180,10 +180,21 @@ end
     i -> t[i + N], Val(length(t) - N))
 
 function _nested_forward(w::Val, ::typeof(_call_opaque), args, ds)
-    config, mask, _, oc = args
+    config, mask, width, oc = args
     plan = _opaque_call_plan(oc, mask, config, _drop_prefix(args, Val(4)))
-    return _pushforward_plan(
-        w, config, plan, _drop_prefix(args, Val(3)), _drop_prefix(ds, Val(3)))
+    return _nested_result(w,
+        width,
+        oc,
+        _pushforward_plan(
+            w, config, plan, _drop_prefix(args, Val(3)), _drop_prefix(ds, Val(3))))
+end
+# Both plans are looked up when the program runs, but as in `_call_opaque`, their result has a known type: without it, the
+# next order differentiates code without types.
+@inline @generated function _nested_result(
+        ::Val{B}, ::Val{W}, ::Core.OpaqueClosure{A,R}, result) where {B,W,A,R}
+    Y = Tuple{R,forward_tangent_type(R, W)}
+    Base.isconcretetype(Y) || return :result
+    return :(result::$(Tuple{Y,forward_tangent_type(Y, B)}))
 end
 _opaque_mask(::Val{M}) where {M} = M
 

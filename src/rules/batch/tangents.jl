@@ -111,6 +111,34 @@ end
     lanes = [:(getfield(getfield(dx.vals, $b), $qf, $(rargs...))) for b in 1:B]
     return :(TangentBatch($(Expr(:tuple, lanes...))))
 end
+# The field `F` of each direction, through `N` levels of `TangentBatch`: the tangent of this read is the same read with one
+# more level (see `_forward_linear_read!`)
+@inline @generated function _lane_field(
+        d, ::Val{N}, ::Val{F}, rest::Vararg{Any,M}) where {N,F,M}
+    widths = Int[]
+    for _ in 1:N
+        push!(widths, d.parameters[1])
+        d = d.parameters[2]
+    end
+    return _lane_reads(:d, widths, 1, F, M)
+end
+# From the widths only: a function that received the types would be compiled for each
+function _lane_reads(
+        x::Union{Symbol,Expr}, widths::Vector{Int}, k::Int, F::Union{Int,Symbol}, M::Int)
+    if k > length(widths)
+        read = Expr(:call, :getfield, x, QuoteNode(F))
+        for i in 1:M
+            push!(read.args, :(rest[$i]))
+        end
+        return read
+    end
+    lanes = Expr(:tuple)
+    for b in 1:widths[k]
+        push!(lanes.args,
+            _lane_reads(:(getfield(getfield($x, :vals), $b)), widths, k + 1, F, M))
+    end
+    return :(TangentBatch($lanes))
+end
 @inline function tangent_getfield_batch(
         ::Val{B}, y::Y, dx::TangentBatch{B}, f::Val, rest...) where {B,Y}
     _is_fwd_inactive(Y) && return nothing
