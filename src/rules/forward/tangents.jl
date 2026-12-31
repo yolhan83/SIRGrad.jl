@@ -126,7 +126,7 @@ end
 end
 
 # A generator only sees what is defined above it, except in a package that was precompiled: the functions that the next ones
-# call to write their code come first (tested in `test/world_age.jl`).
+# call to write their code come first (`test/helpers/generated_worlds.jl` finds those that do not).
 
 # The parts of a value are written one inside the other, up to this number: their number may double at each level of a type.
 # The others are left to the function that calls itself, which Julia compiles once per type.
