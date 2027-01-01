@@ -1,5 +1,5 @@
-# DifferentiationInterface extension, official DIT first-order scenarios, and hot-path @inferred / 0-alloc checks.
-@testset "Module 8: DifferentiationInterface Extension & Official DIT" begin
+# DifferentiationInterface extension, and hot-path @inferred / 0-alloc checks.
+@testset "Module 8: DifferentiationInterface Extension" begin
     backend = AutoSIRGrad()
     @test ADTypes.mode(backend) == ADTypes.ReverseMode()
     @test DI.check_available(backend)
@@ -58,19 +58,7 @@
     @test tx2[1] ≈ [-sin(1.0) + 3.0, 0.0, 0.0]
     @test tx2[2] ≈ [0.0, -sin(2.0) + 3.0, 0.0]
 
-    # Second order is tested in `second_order.jl`
-    DIT.test_differentiation(
-        backend, DIT.default_scenarios(); excluded = DIT.SECOND_ORDER, logging = false)
-    # `getindex.(Ref(x), 1:n)` over a GPU array has no derivative in reverse mode: it throws
-    reads_by_index(s) = s.f in (DIT.mat_to_vec!, DIT.mat_to_mat!)
-    gpu = DIT.gpu_scenarios()
-    # Julia 1.14: `stack`, with which DifferentiationInterface builds a Jacobian, reads a `JLArray` by index
-    gpu_excluded = VERSION >= v"1.14-" ? [DIT.SECOND_ORDER; :jacobian] :
-                   DIT.SECOND_ORDER
-    DIT.test_differentiation(backend, filter(!reads_by_index, gpu);
-        excluded = gpu_excluded, logging = false)
-    by_index(x) = sum(sin.(getindex.(Ref(x), 1:length(x))))
-    @test_throws "calar indexing" DI.gradient(by_index, backend, jl([1.0, 2.0]))
+    # The official scenarios of DifferentiationInterfaceTest are in `test/dit`
 end
 
 @testset "Strict Type Stability (@inferred) & Zero Hot-Path Allocations (@allocated == 0)" begin

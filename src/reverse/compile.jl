@@ -160,7 +160,7 @@ function compile_ad_plan_by_type(tt::TypeRef, @nospecialize(full_acts::Tuple),
         _active_numbers(
             TypeRef(config.numbers.type), tt, full_acts);
         effects...,
-        config.aliased, config.restore_inputs, index)
+        config.aliased, config.restore_inputs, index, config)
 
     N = length(sci.argtypes)
     shadow_types = _map_types(
@@ -180,8 +180,10 @@ function compile_ad_plan_by_type(tt::TypeRef, @nospecialize(full_acts::Tuple),
 
     ir_fwd = lower_to_ir(sci_fwd, config.verify_ir)
     ir_rev = lower_to_ir(sci_rev, config.verify_ir)
-    fwds_mc = make_misty_closure(ir_fwd; verify = config.verify_ir, world = world)
-    rev_mc = make_misty_closure(ir_rev; verify = config.verify_ir, world = world)
+    fwds_mc = make_misty_closure(
+        ir_fwd; verify = config.verify_ir, world = world, do_compile = _runs_on_host(config))
+    rev_mc = make_misty_closure(
+        ir_rev; verify = config.verify_ir, world = world, do_compile = _runs_on_host(config))
     _check_strict(fwds_mc, "reverse plan (forward pass)", tt)
     _check_strict(rev_mc, "reverse plan (reverse pass)", tt)
     register_closure_source!(fwds_mc.oc, sci_fwd)

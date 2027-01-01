@@ -379,7 +379,7 @@ function _augment_call!(::typeof(Base.getindex), s::_FwdStmt, call::CallParts)::
     args = call.args
     _is_memory_element_access(s.ctx, call.fn, args, s.typ, s.act) &&
         return _augment_memory_element!(s, call)
-    length(args) >= 1 && _is_primitive_getindex(s, args[1]) || return false
+    length(args) >= 1 && _is_primitive_getindex(s, args) || return false
     val = emit!(s, _primal_call(s, call), s.typ, s.flag)
     _set_value!(s, val)
     if _has_shadow(s.act)
@@ -403,8 +403,11 @@ end
 function _is_memory_array(s::_PassStmt, a::Operand)::Bool
     return _is_memory_array_type(TypeRef(widen_type(_orig_type(s, a).type)))
 end
-function _is_primitive_getindex(s::_PassStmt, a::Operand)::Bool
-    return _is_memory_array(s, a) && _writable_shadow(_orig_type(s, a), s.ctx.world)
+function _is_primitive_getindex(s::_PassStmt, args::Vector{Operand})::Bool
+    a = args[1]
+    types = _map_types(b -> widen_type(_orig_type(s, b).type), args)
+    return (!has_device_type(types[1]) || _reads_one_element(types)) &&
+           _is_memory_array(s, a) && _writable_shadow(_orig_type(s, a), s.ctx.world)
 end
 function _is_primitive_setindex(s::_PassStmt, a::Operand)::Bool
     return _has_array_shadow(TypeRef(widen_type(_orig_type(s, a).type)))
@@ -644,7 +647,7 @@ function _augment_general!(s::_FwdStmt, call::CallParts)
                fn.f !== _push! && fn.f !== _pop! && !_is_dict_write(fn) &&
                !(fn.f === _run_opaque && length(args) >= 2 &&
                  any(a -> _orig_activity(s, a) != ACT_CONST, @view args[2:end])) &&
-               (only_constants || !has_gpu_rule(fn, types))
+               (only_constants || !_is_broadcast_rule(fn))
     fn.f === Threads.threading_run && _throw_unknown_loop(types)
     if fn.f === _run_loop && (mutates || s.act != ACT_CONST)
         _augment_threads!(s, call)
@@ -738,11 +741,19 @@ function _augment_enzyme!(s::_FwdStmt, call::CallParts)
     return nothing
 end
 
+# The result of a rule, of type `Y`, when Julia infers `R`. A closure that Julia infers to return another type than the one that it
+# declares is interpreted: it is slow, and cannot run a foreign call.
+function _emit_result!(s::_FwdStmt, res, Y::TypeRef, R::TypeRef)
+    y = emit_getfield!(s, Operand(res), 1, Y)
+    isconcretetype(Y.type) && !(R.type <: Y.type) || return y
+    return emit!(s, Expr(:call, Core.typeassert, y, Y.type), Y)
+end
 function _augment_chainrule!(s::_FwdStmt, call::CallParts, types::TypeRef)
     ctx, fn = s.ctx, call.fn
     # An `rrule` whose result has another type than that of the call, as that of NNlib for `broadcasted(relu, x)`
     # which gives an array and not a `Broadcasted`: it cannot replace the call
-    _check_rrule_type(ctx, fn, types, s.typ)
+    callee = _rule_callee(fn, types, s.typ, false)
+    callee === fn && _check_rrule_type(ctx, fn, types, s.typ)
     _warn_chainrule(ctx.config, fn, types)
     # The code before the call may need, in reverse, what the function overwrites
     if haskey(ctx.analysis.restored_targets, s.idx)
@@ -755,16 +766,17 @@ function _augment_chainrule!(s::_FwdStmt, call::CallParts, types::TypeRef)
         saved = emit!(s, Expr(:call, _save_memory, _raws(_resolve_all(s, targets))...), T)
         _record_overwritten!(s, ctx.ow_slots, saved, T)
     end
-    tt = TypeRef(Tuple{SIRGradRuleConfig,Core.Typeof(fn.f),_params(types.type)...})
+    tt = TypeRef(Tuple{SIRGradRuleConfig,Core.Typeof(callee.f),_params(types.type)...})
     inferred = TypeRef(infer_return_type(FuncRef(chainrule_fwd), tt.type, ctx.world))
     R, P = TypeRef(_tuple_element_type(inferred, 1)),
     TypeRef(_tuple_element_type(inferred, 2))
     Y = s.typ.type === Any && R.type !== Any ? R : s.typ
     res = emit!(s,
         Expr(:call, chainrule_fwd, SIRGradRuleConfig(ctx.config),
-            _raw(resolve_val(s, call.callee)), _raws(_resolve_all(s, call.args))...),
+            callee === fn ? _raw(resolve_val(s, call.callee)) : callee.f,
+            _raws(_resolve_all(s, call.args))...),
         TypeRef(Tuple{Y.type,P.type}))
-    val = emit_getfield!(s, Operand(res), 1, Y)
+    val = _emit_result!(s, res, Y, R)
     _set_value!(s, val)
     pullback = emit_getfield!(s, Operand(res), 2, P)
     slot = add_slot!(s.b.tape_layout, P, :rule_tape)
@@ -828,7 +840,7 @@ function _augment_by_rule!(s::_FwdStmt, call::CallParts, config::Operand)
             _raw(resolve_val(s, call.callee)), _raw(xs),
             _raw(dxs)),
         TypeRef(Tuple{Y.type,D.type,K.type}))
-    _set_value!(s, emit_getfield!(s, Operand(res), 1, Y))
+    _set_value!(s, _emit_result!(s, res, Y, R))
     _record_rule_tape!(s, res, 3, K, :single_use_tape)
     # The result may be an argument, which the program modifies: its shadow is needed even if nothing reads the result
     if D.type !== Nothing && s.act != ACT_CONST && s.act != ACT_ACTIVE
@@ -850,6 +862,10 @@ function _new_result_shadow!(s::_FwdStmt, val::SSAValue)
     return nothing
 end
 
+function _calls_device_method(ctx::DiffContext, call::CallParts)::Bool
+    mi = call.mi isa Core.CodeInstance ? CC.get_ci_mi(call.mi) : call.mi
+    return mi isa MethodInstance && _is_of_device(mi.def, ctx.config.overlay)
+end
 # By the plan of the function called, whose tape is recorded in this one
 function _augment_child!(s::_FwdStmt, call::CallParts, types::TypeRef)
     ctx, fn = s.ctx, call.fn
@@ -860,7 +876,8 @@ function _augment_child!(s::_FwdStmt, call::CallParts, types::TypeRef)
     end
     callee_types = _call_types(s, callees)
     # The plan is that of the method found by dispatch
-    if call.is_invoke && _invokes_other_method(call.mi, callee_types, ctx.world)
+    if call.is_invoke && !_calls_device_method(ctx, call) &&
+       _invokes_other_method(call.mi, callee_types, ctx.world)
         throw(ArgumentError("SIRGrad reverse mode cannot differentiate `invoke` of `$(call.mi)`: another method of \
             `$(fn.f)` is more specific. Define a `ChainRulesCore.rrule` for the function that contains it."))
     end

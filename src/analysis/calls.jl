@@ -64,6 +64,7 @@ const _INACTIVE_CALLS = let s = _functions([
         Base.size, Base.length, Base.axes, Base.eachindex, Base.ndims, Base.eltype,
         Base.typeof, Base.sizeof, Base.stride, Base.strides, Base.firstindex, Base.lastindex,
         Base.keys, Base.IndexStyle,
+        Base.mightalias, Base.dataids,
         Core.nfields, Core.fieldtype, Core.isa, Core.:(===), Core.typeof,
         Base.:(<), Base.:(<=), Base.:(>), Base.:(>=), Base.:(==), Base.:(!=),
         Base.isless, Base.isequal, Base.isnan, Base.isinf, Base.isfinite,

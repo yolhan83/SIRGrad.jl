@@ -48,10 +48,10 @@ const _EXTENSION_INTERFACE = (
     :new_memory, :new_tangents, :KernelWithMemory,
     :call_with_memory, :with_launch, :local_array, :private_array, :device_item, :device_group,
     :kernel_barrier, :depends_on_groups, :is_of_the_item,
-    :kernel_passes, :device_passes, :kernel_call, Symbol("@kernel_rules"), :record_kernel,
+    :kernel_passes, :device_passes, :device_tables, :kernel_methods,
+    :kernel_call, Symbol("@kernel_rules"), :record_kernel,
     :atomic_add!, :device_atomic_add!, :device_overflow!, :_linear_index, :device_array,
     :_may_alias,
-    :scatter!, :has_scatter, :is_gpu_array, # `dx[idx...] .+= dy` on a GPU, see `rules/arrays/indexing.jl`
     :_is_ignored_rule,           # a function whose rules of other packages are not used
     :modifies, :reads_back, :is_opaque,
     # Forward mode

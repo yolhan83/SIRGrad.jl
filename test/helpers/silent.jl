@@ -1,7 +1,7 @@
 
 # A derivative is right or an error is thrown: it is never lost silently
 
-using SIRGrad, JLArrays, LinearAlgebra, Random, SparseArrays, StaticArrays, Test
+using SIRGrad, LinearAlgebra, Random, SparseArrays, StaticArrays, Test
 using SIRGrad: ChainRulesCore
 using SIRGrad.EnzymeCore: EnzymeRules
 import DifferentiationInterface as DI

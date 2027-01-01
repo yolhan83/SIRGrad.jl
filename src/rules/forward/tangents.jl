@@ -368,7 +368,8 @@ dxs::Tuple) = dxs
     # A value array (`SMatrix`) cannot be written: it is built from the tangent
     _is_value_array(typeof(x)) && return convert(typeof(x), dx)
     z = zero_component(x)
-    z .= dx
+    z .= is_device_array(z) && storage_kind(dx) isa Union{HostStrided,HostArray} ?
+         copyto!(similar(z), convert(Array{eltype(z)}, collect(dx))) : dx
     return z
 end
 # `frule(+, A, λ * I)` returns the tangent of `λ * I` when `A` is constant

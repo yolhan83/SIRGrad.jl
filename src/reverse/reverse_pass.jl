@@ -319,17 +319,12 @@ function _reverse_call!(::typeof(Base.getindex), s::_RevStmt, call::CallParts)::
     # What is read from the element accumulates in its own shadow
     s.act == ACT_DUPLICATED &&
         _is_memory_element_access(s.ctx, call.fn, args, s.typ, s.act) && return true
-    !isempty(args) && _is_primitive_getindex(s, args[1]) || return false
+    !isempty(args) && _is_primitive_getindex(s, args) || return false
     dA, d = get_shadow(s, args[1]), _result_cotangent(s)
     _raw(dA) !== nothing && _raw(d) !== nothing || return true
     idxs = _resolve_all(s, args[2:end])
-    if is_gpu_array_type(_orig_type(s, args[1]))
-        emit!(s, Expr(:call, gpu_getindex_gather_rev!, _raw(dA), _raw(d), _raws(idxs)...),
-            TypeRef(Any))
-    else
-        idxs = _linear_reshape_index!(s, args[1], args[2:end], idxs)
-        _run!(s, Expr(:call, prim_getindex_rev!, _raw(dA), _raw(d), _raws(idxs)...))
-    end
+    idxs = _linear_reshape_index!(s, args[1], args[2:end], idxs)
+    _run!(s, Expr(:call, prim_getindex_rev!, _raw(dA), _raw(d), _raws(idxs)...))
     return true
 end
 # Recover the strides of a dense reshape from its dimensions. The primal
@@ -403,6 +398,8 @@ function _reverse_call!(::typeof(Base.setindex!), s::_RevStmt, call::CallParts):
     _is_primitive_setindex(s, args[1]) || return false
     A, v = args[1], args[2]
     dA = get_shadow(s, A)
+    # Neither a derivative nor a value to put back
+    _raw(dA) === nothing && !_has_overwritten(s) && return true
     idxs = _resolve_all(s, args[3:end])
     saved = _pop_overwritten!(s)
     T = _overwritten_type(s.ctx, args)
@@ -734,10 +731,17 @@ function _reverse_rule!(s::_RevStmt, call::CallParts, tape, d::Operand)
         TypeRef(Tuple)))
     for (k, a) in enumerate(args)
         G = TypeRef(_tuple_element_type(inferred, k))
-        if _is_active(s, a)
-            # The gradients of a broadcast are accumulated in its `_BCShadow`
-            (G.type === Nothing || _orig_type(s, a).type <: Base.Broadcast.Broadcasted) &&
+        if _orig_type(s, a).type <: Base.Broadcast.Broadcasted
+            # Our rules accumulate the gradients of a broadcast in its `_BCShadow`. Another rule gives back those of its numbers.
+            _orig_activity(s, a) in (ACT_ACTIVE, ACT_MIXED) && G.type !== Nothing ||
                 continue
+            C = _cotangent_type(s, a)
+            accum_adj!(s, a,
+                Operand(emit!(s,
+                    Expr(:call, GlobalRef(SIRGrad, :_union_cotangent), C.type,
+                        emit_getfield!(s, grads, k, G)), C)))
+        elseif _is_active(s, a)
+            G.type === Nothing && continue
             C = _cotangent_type(s, a)
             g = emit_getfield!(s, grads, k, G)
             # The rule gives a value of the type of the argument

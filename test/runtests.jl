@@ -8,29 +8,7 @@ import EnzymeCore
 import ChainRulesCore
 import ChainRules
 import DifferentiationInterface as DI
-import DifferentiationInterfaceTest as DIT
 using FiniteDifferences
-using GPUArrays
-using JLArrays
-
-# Enforce strict zero scalar indexing on GPU arrays throughout the entire test suite (AUDIT §6.2)
-GPUArrays.allowscalar(false)
-
-# DifferentiationInterfaceTest 0.11.0 calls `gradient_and_hvp`, which DifferentiationInterface 0.7.22 deprecates, at
-# each test of `hvp`: only these warnings are dropped (DifferentiationInterfaceTest no longer calls it on its `main`)
-import Base.CoreLogging as CL
-struct DropOldHVP{L<:CL.AbstractLogger} <: CL.AbstractLogger
-    logger::L
-end
-CL.min_enabled_level(l::DropOldHVP) = CL.min_enabled_level(l.logger)
-CL.shouldlog(l::DropOldHVP, args...) = CL.shouldlog(l.logger, args...)
-CL.catch_exceptions(l::DropOldHVP) = CL.catch_exceptions(l.logger)
-function CL.handle_message(l::DropOldHVP, level, message, args...; kwargs...)
-    m = string(message)
-    occursin("deprecated", m) && occursin("gradient_and_hvp", m) && return nothing
-    return CL.handle_message(l.logger, level, message, args...; kwargs...)
-end
-CL.global_logger(DropOldHVP(CL.global_logger()))
 
 #=============================================================================
  Helper types & custom rule functions (defined at top-level for compilation)

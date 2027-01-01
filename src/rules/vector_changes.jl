@@ -520,22 +520,6 @@ end
 
 const _DimsKw = NamedTuple{(:dims,)}
 const _NamedReduction = Union{typeof(sum),typeof(prod),typeof(maximum),typeof(minimum)}
-_gpu_reduce(kw::_DimsKw, f::_NamedReduction, x::AbstractArray) = f(x; kw...)
-function _is_gpu_reduction(f::FuncRef, types::TypeList)::Bool
-    return f.f === Core.kwcall && length(types) == 3 && types[1].type <: _DimsKw &&
-           types[2].type <: _NamedReduction && Base.isconcretetype(types[3].type) &&
-           is_gpu_array_type(types[3])
-end
-function keep(::ReverseConfig, ::typeof(_gpu_reduce), y, ::Tuple{Any,Any,Any})
-    return y
-end
-function reverse_rule(::ReverseConfig, ::typeof(_gpu_reduce), dy, y,
-        (kw, f, x)::Tuple{Any,Any,Any}, (_, _, ∂x)::Tuple)
-    if ∂x !== nothing
-        _gpu_reduce_rev!(f, ∂x, x, y, dy, kw.dims)
-    end
-    return (nothing, nothing, nothing)
-end
 _gpu_reduce_rev!(::typeof(sum), dx, x, y, dy, dims) = (prim_sum_rev!(dx, x, dy); dx)
 _gpu_reduce_rev!(::typeof(prod), dx, x, y, dy, dims) = gpu_prod_rev!(dx, x, y, dy; dims)
 function _gpu_reduce_rev!(::typeof(maximum), dx, x, y, dy, dims)

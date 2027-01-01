@@ -420,7 +420,7 @@ end
     @test alloc(f, g, p, x)<=64 skip=Base.JLOptions().code_coverage != 0
 end
 
-@testset "Loops, orders and GPU" begin
+@testset "Loops and orders" begin
     # An array that goes from the condition of a `while` to its body
     @test same_as_forwarddiff(x -> sum((x * x')^5))
     @test same_as_forwarddiff(x -> (A = x * x';
@@ -434,11 +434,6 @@ end
     @test same_as_forwarddiff(x -> (v = sort(x .^ 2; by = abs, rev = true); v[1] * v[2]^2))
     @test same_as_forwarddiff(x -> (v = x .^ 2; sort!(v; rev = true); v[1] * v[2]^2))
     @test DI.gradient(x -> sum(map(y -> y > 0.5 ? y : 1, x)), R, [0.3, 0.7]) == [0.0, 1.0]
-    X = [0.3 1.2; 0.7 0.5]
-    @testset "$r, dims = $d" for r in (sum, prod, maximum, minimum), d in (1, (1, 2))
-        h = x -> sum(abs2, r(x; dims = d))
-        @test Array(DI.gradient(h, R, jl(X))) ≈ DI.gradient(h, F, X)
-    end
 end
 
 # A variable that is not assigned yet: never an object with null fields

@@ -71,10 +71,14 @@ end
 
 struct _RecordedValues
     acts::_Activities
+    config::SIRGradConfig
     ssas::Set{Int}
     variables::Set{Int}
 end
-_RecordedValues(acts::_Activities) = _RecordedValues(acts, Set{Int}(), Set{Int}())
+function _RecordedValues(acts::_Activities, config::SIRGradConfig)
+    _RecordedValues(
+        acts, config, Set{Int}(), Set{Int}())
+end
 
 _is_varied(n::_RecordedValues, v::Operand)::Bool = _known(n.acts, v) != ACT_CONST
 function _record!(n::_RecordedValues, v::Operand)
@@ -109,11 +113,17 @@ end
 function _record_operands!(
         n::_RecordedValues, idx::Int, callee::FuncRef, args::Vector{Operand})
     is_active = get(n.acts.ssas, idx, ACT_CONST) != ACT_CONST
+    varied = Bool[_is_varied(n, a) for a in args]
+    if !_is_own_primitive(callee,
+        _map_types(
+            a -> _orig_type(a, n.acts.arg_types, n.acts.work.index.types).type, args), n.config)
+        (is_active || any(varied)) && _record_all!(n, args)
+        return nothing
+    end
     _with_function(
         _record_for!, callee, _RECORDED_FUNCTIONS, false, n, args, idx, is_active) &&
         return nothing
     len = length(args)
-    varied = Bool[_is_varied(n, a) for a in args]
     if _linear_call(callee, args)
         # Linear ops do NOT require active value operands to be recorded
     elseif callee in _BILINEAR_OPS
@@ -136,14 +146,23 @@ function _record_operands!(
     elseif callee.f === Base.clamp && len >= 3
         any(varied[1:3]) && _record!(n, args[1:3])
     elseif is_active || any(varied)
-        # Non-primitive call / EnzymeRules / ChainRules / GPU rules: conservatively mark the local operands,
-        # the constant ones too: the derivative of the others depends on them
-        for a in args
-            _known(n.acts, a) == ACT_DUPLICATED && !(_raw(a) isa BlockArgument) ||
-                _record!(n, a)
-        end
+        _record_all!(n, args)
     end
     return nothing
+end
+# The constant ones too: the derivative of the others depends on them
+function _record_all!(n::_RecordedValues, args::Vector{Operand})
+    for a in args
+        _known(n.acts, a) == ACT_DUPLICATED && !(_raw(a) isa BlockArgument) ||
+            _record!(n, a)
+    end
+    return nothing
+end
+# The lists of this file, and those of `reverse/primal_needs.jl`, say which values the reverse of our own primitives reads. A rule of
+# another package, or the reverse of the code of the function, may read any of them: the name of the function says nothing.
+function _is_own_primitive(f::FuncRef, types::TypeList, config::SIRGradConfig)::Bool
+    f.f isa Union{Core.Builtin,Core.IntrinsicFunction} && return true
+    return _safe_resolve_call_rule(f, TypeRef(_tuple_type(types)), config) === :primitive
 end
 # Of `x / y`
 function _record_quotient!(n::_RecordedValues, x::Operand, y::Operand)

@@ -1,5 +1,5 @@
 # Shared setup for container storage & element-type matrix tests.
-using SIRGrad, LinearAlgebra, Test, FiniteDifferences, ForwardDiff, JLArrays
+using SIRGrad, LinearAlgebra, Test, FiniteDifferences, ForwardDiff
 import DifferentiationInterface as DI
 import Random
 

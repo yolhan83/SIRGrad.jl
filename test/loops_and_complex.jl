@@ -3,7 +3,6 @@ module LoopsAndComplexTests
 using Test
 using SIRGrad
 using LinearAlgebra
-using JLArrays
 using FiniteDifferences
 using ForwardDiff
 using ChainRulesCore

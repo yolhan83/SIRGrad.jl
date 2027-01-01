@@ -4,7 +4,6 @@ module CompilerRegressionsTests
 using Test
 using SIRGrad
 using LinearAlgebra
-using JLArrays
 using FiniteDifferences
 using ForwardDiff
 using ChainRulesCore
@@ -323,13 +322,11 @@ EnzymeCore.EnzymeRules.inactive_type(::Type{_AuditInactiveCfg}) = true
             @test DI.derivative(x -> max(x, x), b, 1.0) == 1.0
             @test DI.gradient(x -> max(x[1], x[2]), b, [1.0, 1.0]) == [0.5, 0.5]
             @test DI.gradient(x -> min(x[1], x[2]), b, [1.0, 1.0]) == [0.5, 0.5]
-            # Singular determinant & maximum ties on CPU and JLArray
+            # Singular determinant & maximum ties
             A_sing = [1.0 2.0; 2.0 4.0]
             @test DI.gradient(det, b, A_sing)≈[4.0 -2.0; -2.0 1.0] rtol=1e-12
-            @test Array(DI.gradient(det, b, JLArray(A_sing)))≈[4.0 -2.0; -2.0 1.0] rtol=1e-12
             M_tie = [1.0 1.0; 0.0 0.0]
             @test DI.gradient(maximum, b, M_tie) ≈ [0.5 0.5; 0.0 0.0]
-            @test Array(DI.gradient(maximum, b, JLArray(M_tie))) ≈ [0.5 0.5; 0.0 0.0]
         end
     end
 

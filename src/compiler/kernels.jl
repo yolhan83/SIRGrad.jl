@@ -72,23 +72,23 @@ function _cached_code(make::F, @nospecialize(key::Tuple)) where {F}
 end
 
 """
-    kernel_derivative(config, table, unsupported, signature, active) -> d
+    kernel_derivative(config, methods, unsupported, signature, active) -> d
 
 `d(f, xs..., df, dxs...)` runs `f(xs...)` with its derivative. It is an ordinary function, which a back end can compile. `signature` is
 the `Tuple` type of the call on the device (see [`kernel_arrays`](@ref)), and `active` tells which of its elements have a
 derivative. `unsupported(call)` tells whether a kernel with a call of this signature is refused.
 """
 function kernel_derivative(
-        config::SIRGradConfig, table::Core.MethodTable, unsupported::Function,
+        config::SIRGradConfig, methods::KernelMethods, unsupported::Function,
         signature::Type{<:Tuple}, active::Tuple)
-    return _cached_code((:forward, signature, active, config, table)) do
-        _kernel_derivative(config, table, unsupported, signature, active)
+    return _cached_code((:forward, signature, active, config, methods)) do
+        _kernel_derivative(config, methods, unsupported, signature, active)
     end
 end
 function _kernel_derivative(
-        config::SIRGradConfig, table::Core.MethodTable, unsupported::Function,
+        config::SIRGradConfig, methods::KernelMethods, unsupported::Function,
         signature::Type{<:Tuple}, active::Tuple)
-    config = _derived_config(_with_discarded_result(config, false); overlay = table)
+    config = _derived_config(_with_discarded_result(config, false); overlay = methods)
     signature, target = _host_signature(signature)
     _check_kernel(config, unsupported, signature)
     plan = _checked_forward_plan(signature, active, config)
@@ -199,17 +199,25 @@ function _for_device!(src::Core.CodeInfo)
 end
 
 """
-    device_derivative(config, signature, active)
+    device_derivative(config, backend, signature, active)
 
 [`kernel_derivative`](@ref) with the functions of KernelInterface. Its method is in the extension for this package.
 """
 function device_derivative end
 """
-    device_passes(config, signature, activities; aliased)
+    device_passes(config, backend, signature, activities; aliased)
 
 [`kernel_passes`](@ref) with the functions of KernelInterface.
 """
 function device_passes end
+
+"""
+    device_tables(backend)
+
+The tables with the methods that the device of `backend` has in the place of some of Julia, such as an integer division without 128 bits,
+or its own random numbers. The extension of GPUCompiler gives them.
+"""
+device_tables(backend) = Core.MethodTable[]
 
 # The kernel launched in the place of that of `f`. The arrays are wrapped on the device: before, the back end converts them.
 struct ForwardKernel{D,F,DF}

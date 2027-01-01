@@ -186,12 +186,17 @@ If a wrapper hides part of its storage and the loss reads that storage directly,
 a rule for the mathematical value can silently drop derivatives. Use
 `@ignore_rules` to differentiate the body in that case.
 
-### When a rule changes the result type
+### When the types of a rule are not those of the call
 
-SIRGrad assumes that each `rrule` follows the ChainRules contract and returns the primal result of the call
-as its first output. If SIRGrad can prove that the two result types are incompatible, it throws an error.
+A rule may give a result, or a derivative, whose type is not the one that the call needs. SIRGrad looks at these types before the
+program runs, for every `rrule` and `frule`:
 
-Here `scaled_pair` returns a tuple. The rule accidentally returns a vector with the same two numbers.
+1. the types are right: the rule is used;
+2. they can be converted, as a `Float64` into a `Float32`: the rule is used, and SIRGrad converts them;
+3. otherwise the rule is left, and SIRGrad differentiates the code of the function.
+
+Here `scaled_pair` returns a tuple. The rule accidentally returns a vector with the same two numbers, which cannot be converted into
+a tuple.
 
 ```@example mismatched_rule
 using SIRGrad, ChainRulesCore
@@ -208,24 +213,14 @@ function loss(x)
     return a * b
 end
 
-x = [3.0, 4.0]
-try
-    DI.gradient(loss, AutoSIRGrad(), x)
-    error("Expected an incompatible rule") # hide
-catch err
-    err isa ArgumentError && occursin("rule cannot replace the call", err.msg) || rethrow() # hide
-    println(err.msg)
-end
+DI.gradient(loss, AutoSIRGrad(), [3.0, 4.0])
 ```
 
-If you own the rule, change its last line to `return scaled_pair(x), pullback`.
-Otherwise, use [`@ignore_rules`](@ref) on the affected signature to differentiate the function's code.
-Here the loss is `2 * x[1] * x[2]`, so its gradient at `[3.0, 4.0]` is `[8.0, 6.0]`.
+The loss is `2 * x[1] * x[2]`: this is the right gradient, from the code of `scaled_pair`. If you own the rule, change its last line to
+`return scaled_pair(x), pullback` for SIRGrad to use it. [`find_rules`](@ref) shows which rules a program uses.
 
-```@example mismatched_rule
-SIRGrad.@ignore_rules scaled_pair(::Vector{Float64})
-DI.gradient(loss, AutoSIRGrad(), x)
-```
+When Julia does not find the types of a rule, SIRGrad uses it. What can be converted still is when the program runs, and the rest
+throws an error.
 
 ## EnzymeRules
 

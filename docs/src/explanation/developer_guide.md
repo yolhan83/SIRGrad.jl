@@ -119,7 +119,6 @@ oc(f, x1, ..., xn, df, dx1, ..., dxn, true) -> (y, dy)
 | `SIRGradDifferentiationInterfaceExt` | `DifferentiationInterface` | `AutoSIRGrad` / `AutoSIRGradForward` DI preparations, contexts, batch sizing, object forward gradients, second-order hooks, `static_prep` over `DI.Prep`, precompile workload. |
 | `SIRGradKernelInterfaceExt` | `KernelInterface`, `Atomix` | `@kernel_table DEVICE` overlays, device intrinsics/shuffles/reductions/atomics, forward & reverse `KI.Kernel` launch rules. |
 | `SIRGradKernelAbstractionsExt` | `KernelAbstractions` (≥ 0.10.9), `KernelInterface`, `Atomix` | `KA.@kernel` launch differentiation, `@private` `Scratchpad` overlay, `DynamicCheck` normalization, fixed workgroup sizing. |
-| `SIRGradScatterExt` | `KernelAbstractions`, `Atomix` | GPU `scatter!` / `has_scatter` for reverse indexing (separate so it loads without `KernelInterface`). |
 | `SIRGradAcceleratedKernelsExt` | `AcceleratedKernels`, `KernelAbstractions`, `KernelInterface`, `Atomix` | Reverse-mode `Recording <: KA.Backend` adapter intercepting AK kernel launches and `copyto_on!` for GPU vector primitives. |
 | `SIRGradOhMyThreadsExt` | `OhMyThreads` | Forward, reverse, and forward-over-reverse rules for `tmap`/`tmap!`/`tmapreduce`/`tforeach` with chunk-overlap detection and deterministic reduction order. |
 | `SIRGradComponentArraysExt` | `ComponentArrays` | `@ignore_rules` declarations so SIRGrad differentiates `ComponentArray` operations directly instead of Zygote-oriented ChainRules. |
@@ -211,6 +210,6 @@ For extra runtime IR diagnostics on generated closures, set `SIRGRAD_STRICT=warn
 ### Numerical and dispatch pitfalls
 
 - **Guarding `0 * Inf` without breaking second derivatives**: `_singular_product(J, d)` only suppresses `J * d` when `d == 0 && !isfinite(J)`. When `J` is finite, keep `J * d` so differentiating a second time w.r.t. `d` yields `J` rather than `0`. Remember that `ifelse` evaluates both branches; neutralize singular coefficients before multiplying (e.g. `x^p` at `p == 0`).
-- **`Bool <: Integer`**: boolean masks (`AbstractArray{Bool}`) must always be dispatched before integer index paths (see `gpu_getindex_gather_rev!` in `src/rules/arrays/indexing.jl`).
+- **`Bool <: Integer`**: boolean masks (`AbstractArray{Bool}`) must always be dispatched before integer index paths.
 - **Compile-time parameters & constprop**: encode compile-time configuration in types (`Val(B)`, `Val(Mask)`, `Val(NeedSave)`) on hot paths; conversely, mutually recursive forward-compiler functions use `Base.@constprop :none` to prevent inference blow-up.
 - **Broadcast argument cap**: broadcasts exceeding `_MAX_KERNEL_ARGS = 32` primal+tangent operands are automatically split by `_limit_args` / `_limit_args_batch`.

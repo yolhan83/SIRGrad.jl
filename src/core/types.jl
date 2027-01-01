@@ -188,6 +188,37 @@ struct FuncRef
 end
 
 """
+    KernelMethods(tables)
+
+The methods that replace others in a kernel, from the first table to the last: those of SIRGrad, then those of the device. The same
+tables give the same object, which is a part of the keys of the caches.
+"""
+mutable struct KernelMethods
+    const tables::Vector{Core.MethodTable}
+end
+const _KERNEL_METHODS = KernelMethods[]
+const _KERNEL_METHODS_LOCK = ReentrantLock()
+function kernel_methods(tables::Vector{Core.MethodTable})::KernelMethods
+    return lock(_KERNEL_METHODS_LOCK) do
+        for known in _KERNEL_METHODS
+            length(known.tables) == length(tables) && all(map(===, known.tables, tables)) &&
+                return known
+        end
+        new = KernelMethods(tables)
+        push!(_KERNEL_METHODS, new)
+        return new
+    end
+end
+# A copy of some code keeps the same object: it stands for its tables
+Base.deepcopy_internal(m::KernelMethods, ::IdDict) = m
+# A function that the device replaces, and not SIRGrad
+function _is_of_device(m::Union{Method,Module}, overlay::Union{Nothing,KernelMethods})::Bool
+    overlay === nothing && return false
+    m isa Method && isdefined(m, :external_mt) || return false
+    return any(k -> overlay.tables[k] === m.external_mt, 2:length(overlay.tables))
+end
+
+"""
     SIRGradConfig
 
 Internal immutable compilation configuration: every option that changes the generated code, hence part of the keys of the
@@ -224,8 +255,12 @@ struct SIRGradConfig
     # Whether `hcat(xs...)` is supposed to join something: without arrays it gives an `Any[]` (`base_calls.jl`)
     nonempty_splats::Bool
     # Methods that the inference sees in the place of the others: those of the functions of a device (`kernels.jl`)
-    overlay::Union{Nothing,Core.MethodTable}
+    overlay::Union{Nothing,KernelMethods}
 end
+
+# The closures of a kernel only give their code to the compiler of the device. The host never runs them, and could not compile them: they
+# may call functions that only the device has.
+_runs_on_host(c::SIRGradConfig)::Bool = c.overlay === nothing
 
 # The configuration `c` with other values for the fields that a compilation changes
 function _derived_config(c::SIRGradConfig; numbers::TypeRef = c.numbers,
@@ -234,7 +269,7 @@ function _derived_config(c::SIRGradConfig; numbers::TypeRef = c.numbers,
         ignored_rules::TypeRef = c.ignored_rules, boxes::TypeRef = c.boxes,
         reverse_rules::Bool = c.reverse_rules, chainrules_warn::Bool = c.chainrules_warn,
         nonempty_splats::Bool = c.nonempty_splats,
-        overlay::Union{Nothing,Core.MethodTable} = c.overlay)
+        overlay::Union{Nothing,KernelMethods} = c.overlay)
     return SIRGradConfig(c.checkpointing, c.chainrules_fallback, c.verify_ir, c.forward,
         numbers, aliased, discard_result, width, c.enzyme_rules, chainrules_warn, c.boxes_warn,
         restore_inputs, ignored_rules, boxes, reverse_rules, nonempty_splats, overlay)

@@ -851,7 +851,7 @@ end
  Calls replaced by a loop, for the functions that no rule above has replaced
 =#
 
-const _LOOPED = (Base.Broadcast.materialize, Core.kwcall, Base.map, Base.map!, Base.sum, *,
+const _LOOPED = (Base.Broadcast.materialize, Core.kwcall, Base.map, Base.sum, *,
     LinearAlgebra.dot, Base.mapreduce, Base.prod)
 
 function _looped(::typeof(Base.prod), c::_CallSite)
@@ -960,22 +960,12 @@ function _is_gpu_map(c::_CallSite)::Bool
     return _nargs(c) >= 2 && any(_type_contains_gpu, c.types[2:end]) &&
            all(T -> T.type isa DataType && T.type <: AbstractArray, c.types[2:end])
 end
-function _looped(::typeof(Base.map!), c::_CallSite)
-    return _nargs(c) >= 3 && is_gpu_array_type(c.types[2]) ? _call(_map_broadcast!, c) :
-           nothing
-end
-# The rules for a GPU call `f` again in the reverse pass
-function _reduces_state(F::TypeRef, T::TypeRef)::Bool
-    return is_gpu_array_type(T) && !_is_active_function(F) &&
-           _has_state(FuncRef(_call_element), TypeRef(Tuple{F.type,_eltype(T.type)}))
-end
 function _sequential_sum(c::_CallSite)::Expr
     return Expr(:call, _irc_mapreduce, _raw(c.args[1]), +, _raw(c.args[2]))
 end
 function _looped(::typeof(Base.sum), c::_CallSite)
     _nargs(c) == 2 || return nothing
     F, T = c.types[1], c.types[2]
-    _reduces_state(F, T) && return _call(_sum_of_values, c)
     _adds_arrays(F, T) && return _sequential_sum(c)
     in_loop = _is_struct_array(T, c.numbers) ||
               T.type <: _PlainRange && _is_active_function(F) && _is_mapped_sum(F, T) ||
@@ -999,8 +989,6 @@ function _multiplies_structs(c::_CallSite)::Bool
 end
 # See the note above `_is_mapreduce_redirectable`
 function _looped(::typeof(Base.mapreduce), c::_CallSite)
-    _nargs(c) == 3 && _reduces_state(c.types[1], c.types[3]) &&
-        return _call(_reduce_of_values, c)
     return _nargs(c) == 3 && _is_mapreduce_redirectable(c.types[3]) ?
            _call(_irc_mapreduce, c) : nothing
 end
@@ -1097,7 +1085,6 @@ function _rewritten_call(c::_CallSite)::Union{Nothing,Expr,Operand}
         new === nothing && (new = _rewritten_object_call(fn, args, c.types))
         new === nothing || return new
     end
-    _is_gpu_reduction(fn, c.types) && return _call(_gpu_reduce, c)
     _is_new_gpu_array(fn, c.types) &&
         return Expr(:call, _new_gpu_array, fn.f, _raws(args)...)
     _is_sort_call(fn, c.types) && return _call(_sort_loop, c)
