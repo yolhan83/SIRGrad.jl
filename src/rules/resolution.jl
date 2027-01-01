@@ -32,7 +32,14 @@ function _is_readonly_active_array(T::TypeRef, world::UInt)::Bool
     T = _unwrap_type(T)
     T.type isa DataType && T.type <: AbstractArray || return false
     return !(T.type <: AbstractRange) && _activity(T.type) != ACT_CONST &&
-           !_is_writable_array(T, world)
+           (!_is_writable_array(T, world) || _has_own_iterate(T, world))
+end
+# The `iterate` of Base follows the indices, which the rules that read elements rely on. That of a package may follow any order.
+function _has_own_iterate(T::TypeRef, world::UInt)::Bool
+    Base.isconcretetype(T.type) || return false
+    match = Base._which(Tuple{typeof(iterate),T.type}; world,
+        raise = false)::Union{Nothing,Core.MethodMatch}
+    return match !== nothing && match.method.module !== Base
 end
 # Wrappers that define `setindex!` whatever their parent: only the parent says whether the elements are in memory
 const _ArrayWrappers = Union{_Transposed,Symmetric,Hermitian,UpperTriangular,
@@ -136,3 +143,23 @@ end
 "Whether reading an element needs the derivative of the array access."
 needs_structural_read(A::Type{<:AbstractArray}) = _has_readonly_array(
     TypeRef(A), get_world_counter())
+
+# The caller reads the derivative of a result as that of its elements, which the tangent of an array that computes them does not hold
+function _elements(y::AbstractArray)
+    out = similar(Array{eltype(y)}, axes(y))
+    for i in eachindex(y)
+        out[i] = y[i]
+    end
+    return out
+end
+struct _ElementsOf{F} <: Function
+    f::F
+    # `typeof` of a type, which may be the function, does not say which one
+    _ElementsOf(f) = new{Core.Typeof(f)}(f)
+end
+@inline (g::_ElementsOf)(xs::Vararg{Any,N}) where {N} = _elements(g.f(xs...))
+function _computes_elements(R::TypeRef)::Bool
+    T = TypeRef(widen_type(R.type))
+    return Base.isconcretetype(T.type) && T.type <: AbstractArray &&
+           !(T.type <: StridedArray) && _has_readonly_array(T, get_world_counter())
+end

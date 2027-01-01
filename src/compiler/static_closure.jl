@@ -425,6 +425,9 @@ end
 static_prep(prep::ADPrep{<:StaticADPlan}) = prep
 
 function static_prep(prep::ForwardADPrep{I,<:ForwardADPlan}) where {I}
+    _computes_elements(prep.plan.ret_type) && throw(ArgumentError(
+        "SIRGrad: a static preparation cannot return an array that computes its elements, such as a \
+        $(prep.plan.ret_type.type). Return `collect(y)` instead."))
     tangents = map(_static_tangent, prep.context_tangents)
     if typeof(tangents) !== typeof(prep.context_tangents)
         return static_prep(_static_outer(prep, tangents))

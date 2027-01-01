@@ -42,6 +42,23 @@ end
 Base.size(b::Backwards) = size(b.a)
 Base.getindex(b::Backwards, i::Int) = b.a[i]^2
 Base.iterate(b::Backwards, i = length(b)) = i < 1 ? nothing : (b[i], i - 1)
+# From the smallest element to the largest one
+struct Sorted <: AbstractVector{Float64}
+    a::Vector{Float64}
+end
+Base.size(s::Sorted) = size(s.a)
+Base.getindex(s::Sorted, i::Int) = s.a[i]
+Base.setindex!(s::Sorted, v, i::Int) = (s.a[i] = v)
+function Base.iterate(s::Sorted, (order, k) = (sortperm(s.a), 1))
+    return k > length(order) ? nothing : (s.a[order[k]], (order, k + 1))
+end
+struct Mixed <: AbstractVector{Float64}
+    a::Vector{Float64}
+    b::Vector{Float64}
+    c::Float64
+end
+Base.size(m::Mixed) = size(m.a)
+Base.getindex(m::Mixed, i::Int) = m.a[i]^2 * m.b[i] + m.c
 # Writable, with such an array in a field that `getindex` does not read
 struct Buffer{T,A} <: AbstractVector{T}
     data::Vector{T}
@@ -204,6 +221,48 @@ end
         value, gradient = DI.value_and_gradient(f, backend, v)
         @test value ≈ y && gradient ≈ g
     end
+end
+
+# From the smallest element to the largest one: the order of a tangent is not that of the array
+@testset "An `iterate` that depends on the values" begin
+    v, w, serial = [3.0, 1.0, 2.0], [1.0, 10.0, 100.0], OMT.SerialScheduler()
+    for f in (
+        x -> dot(OMT.tmap(abs2, x; scheduler = serial), w), x -> dot(map(abs2, x), w),
+        x -> OMT.tmapreduce(*, +, x, w; scheduler = serial), x -> dot(collect(x), w),
+        x -> (r = Ref(0.0); OMT.tforeach(y -> (r[] = 2r[] + y), x; scheduler = serial); r[]),
+        x -> ((a, b, c) -> a + 10b + 100c)(x...))
+        y, g = DI.value_and_gradient(f ∘ Sorted, fwd, v)
+        # `v[[2, 3, 1]]` is sorted
+        @test y ≈ f(v[[2, 3, 1]])
+        @test g ≈ DI.gradient(x -> f(x[[2, 3, 1]]), fwd, v)
+    end
+end
+
+@testset "A function that returns an array that computes its elements" begin
+    v, seed = [0.9, 0.4, 1.3], [1.0, 2.0, 3.0]
+    # Each element reads all the fields
+    fields(x) = Mixed(x, 2x, x[1])
+    fields_of(x) = 2 .* x .^ 3 .+ x[1]
+    unstable(x) = Any[Squares(x)][1]
+    one_by_one = AutoSIRGradForward(; chunksize = 1)
+    # Reverse mode cannot read one element of a view of such an array
+    views = (
+        transpose ∘ Squares => squares, (x -> view(Squares(x), 1:2)) => x -> x[1:2] .^ 2)
+    others = (Squares => squares, fields => fields_of, Sorted => identity,
+        (x -> Mixed(seed, seed, x[2])) => x -> seed .^ 3 .+ x[2])
+    for (cases, backends) in ((views, (fwd, one_by_one)), (others, (fwd, one_by_one, rev))),
+        (f, g) in cases
+
+        J = DI.jacobian(g, fwd, v)
+        for backend in backends
+            @test DI.jacobian(f, backend, v) ≈ J
+            y, K = DI.value_and_jacobian(f, backend, v)
+            @test [y[i] for i in 1:length(y)] ≈ g(v) && K ≈ J
+        end
+        @test vec(only(DI.pushforward(f, fwd, v, (seed,)))) ≈ J * seed
+    end
+    @test DI.jacobian(unstable, fwd, v) ≈ DI.jacobian(squares, fwd, v)
+    @test only(DI.pullback(Squares, rev, v, (seed,))) ≈ 2 .* v .* seed
 end
 
 @testset "A rule for such an array knows the form of its tangent" begin
