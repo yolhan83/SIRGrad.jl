@@ -8,6 +8,25 @@ using SIRGrad: ReverseConfig, SIRGradConfig, AbstractGPUArray
 const Vec = AbstractGPUArray{<:Union{Float32,Float64},1}
 const Ranks = AbstractVector{<:Integer}
 
+struct ForwardRecording{B,C} <: KA.Backend
+    base::B
+    cfg::C
+    tangents::IdDict{Any,Any}
+    last_dst::Base.RefValue{Any}
+end
+# The device passes own the outer derivatives of their tapes. The host keeps the correspondence
+# between arrays and directions, including the shadows that the reverse kernels write.
+struct _Outer
+    forward::ForwardRecording
+    numbers::Tuple
+    inputs::Tuple
+    saved::Tuple
+end
+struct _Kept
+    data::Tuple
+end
+SG.EnzymeCore.EnzymeRules.inactive_type(::Type{_Kept}) = true
+
 # AK still plans the operation. Only launches and device copies need a tape. `numbers` has the functions that hold numbers with a
 # derivative, as `a` in `t -> a * t`, with the cotangent of these numbers.
 struct Recording{B,C} <: KA.Backend
@@ -16,12 +35,7 @@ struct Recording{B,C} <: KA.Backend
     shadows::IdDict{Any,Any}
     numbers::IdDict{Any,Any}
     launches::Vector{Any}
-end
-struct ForwardRecording{B,C} <: KA.Backend
-    base::B
-    cfg::C
-    tangents::IdDict{Any,Any}
-    last_dst::Base.RefValue{Any}
+    outer::Union{Nothing,_Outer}
 end
 # Some kernels of AK read several numbers at once, from an address. In a kernel that is differentiated, this address is an array and a
 # position: the device still reads them with the `vload` of AK, and the reverse pass adds to the same elements.
@@ -79,10 +93,11 @@ function KA.construct(b::Recording, s::KA._Size, r::KA._Size, f; kwargs...)
 end
 # AK puts what it receives in objects of its own, such as `vec(A)`, or a function that calls that of the user: whatever they are, the
 # derivatives are those of what they hold.
-function has_numbers(b::Recording, x)
-    haskey(b.numbers, x) && return true
+has_numbers(b::Recording, x) = has_numbers(b.numbers, x)
+function has_numbers(numbers, x)
+    haskey(numbers, x) && return true
     _is_leaf(x) && return false
-    return any(i -> has_numbers(b, getfield(x, i)), 1:nfields(x))
+    return any(i -> has_numbers(numbers, getfield(x, i)), 1:nfields(x))
 end
 _is_leaf(x) = x isa Union{AbstractGPUArray,Number} || SG.is_inactive_type(typeof(x))
 function shadow(b, x)
@@ -110,27 +125,44 @@ function _seed_function!(shadows::IdDict, numbers::IdDict, f, df, value::Bool)
     (value || df isa Ref) && (numbers[f] = nothing)
     return nothing
 end
-function _add_numbers!(b::Recording, x, g)
-    (g === nothing || !has_numbers(b, x)) && return nothing
-    if haskey(b.numbers, x)
-        b.numbers[x] = SG.add_cotangent(b.numbers[x], g)
+function _add_numbers!(numbers, x, g)
+    (g === nothing || !has_numbers(numbers, x)) && return nothing
+    if haskey(numbers, x)
+        numbers[x] = SG.add_cotangent(numbers[x], g)
     else
-        foreach(i -> _add_numbers!(b, getfield(x, i), getfield(g, i)), 1:nfields(x))
+        foreach(i -> _add_numbers!(numbers, getfield(x, i), getfield(g, i)), 1:nfields(x))
     end
     return nothing
 end
 # The cotangent of the numbers of `f`, as the rules give it
-function _numbers_of(value::Bool, b::Recording, f::F, df) where {F}
+function _numbers_of(value::Bool, numbers, f::F, df) where {F}
     value || df isa Ref || return nothing
     zero = SG._rgrad_part(f, nothing)
-    return SG.add_cotangent(zero, get(b.numbers, f, nothing))::typeof(zero)
+    return SG.add_cotangent(zero, get(numbers, f, nothing))::typeof(zero)
 end
 # `copyto!` would copy without the tape: the copies of AK have to be kernels, as the rest
 AK.copies_by_kernel(::Recording, src) = true
 function record!(b, f, args, sh, value = fill(false, length(args)))
     c = SG._reverse_config(false, value, false, b.cfg.ad)
-    y, _, tape = SG.augmented_rule(c, f, args, sh)
-    push!(b.launches, (c, f, tape, args, sh))
+    if b.outer !== nothing
+        for ns in b.outer.numbers, x in keys(b.numbers)
+            get!(ns, x, nothing)
+        end
+    end
+    if b.outer === nothing
+        y, _, tape = SG.augmented_rule(c, f, args, sh)
+        tangents = nothing
+    else
+        t = b.outer.forward
+        parts(xs) = (nothing, nothing, map(x -> tangent(t, x), xs[3:end])...)
+        tangents = (parts(args), parts(sh))
+        (y, _, tape), _ = SG.forward_rule(t.cfg, SG.augmented_rule, (c, f, args, sh),
+            (nothing, nothing, tangents...))
+        if length(args) == 12 && args[8] isa AK.Unfinished && length(args[4]) == 1
+            t.last_dst[] = tangents[1][4]
+        end
+    end
+    push!(b.launches, (c, f, tape, args, sh, tangents))
     return y
 end
 
@@ -279,17 +311,17 @@ function _run_ak(f, args, op_f, explicit::Bool, b::WrappedBackend)
 end
 function _reduction_dst(b::Recording)
     isempty(b.launches) && throw(ArgumentError("AK reduced on the host"))
-    _, _, _, xs, ds = last(b.launches)
+    _, _, _, xs, ds, _ = last(b.launches)
     length(xs) == 12 && xs[8] isa AK.Unfinished && length(xs[4]) == 1 ||
         throw(ArgumentError("Unexpected AK reduction finish"))
     return ds[4]
 end
 
-function record_operation(cfg, f, args, sh, dest)
+function record_operation(cfg, f, args, sh, dest, outer = nothing)
     op_f = f === Core.kwcall ? args[2] : f
     if _is_inactive_op(f, args, op_f)
         saved = dest != 0 && SG.must_restore(cfg) ? copy(args[dest]) : nothing
-        return f(args...), nothing, (nothing, saved, nothing)
+        return f(args...), nothing, _Kept((nothing, saved, nothing))
     end
     explicit = f === Core.kwcall && args isa BackendMap
     if f === Core.kwcall && !explicit && SG.by_value(cfg, 1)
@@ -315,30 +347,75 @@ function record_operation(cfg, f, args, sh, dest)
             throw(ArgumentError("Active non-array arguments are unsupported by this AK adapter"))
         end
     end
-    b = Recording(_device_backend(explicit, args, arrays), cfg, arrays, numbers, Any[])
+    b = Recording(
+        _device_backend(explicit, args, arrays), cfg, arrays, numbers, Any[], outer)
     saved = dest != 0 && SG.must_restore(cfg) ? copy(args[dest]) : nothing
     y = _run_ak(f, inputs, op_f, explicit, b)
-    return y, shadow(b, y), (b, saved, m)
+    return y, shadow(b, y), _Kept((b, saved, m))
 end
-function back(c, f, dy, (b, saved, m), args, sh, dest)
-    _replay!(f, dy, b, args)
+function back(c, f, dy, tape, args, sh, dest, ddy = nothing)
+    b, saved, m = tape.data
+    _replay!(f, dy, b, args, ddy)
     i = m === nothing ? 0 : _source_index(f, f === Core.kwcall ? args[2] : f, args)
     dsrc = i == 0 ? nothing :
            _source_numbers!(b, m, args[i], sh[i], SG.by_value(c, i))
     saved === nothing || copyto!(args[dest], saved)
-    return i, dsrc
+    if saved !== nothing && b !== nothing && b.outer !== nothing
+        t = b.outer.forward
+        for (d, old) in zip(SG.directions(t.cfg, tangent(t, args[dest])), b.outer.saved)
+            old === nothing || copyto!(d, old)
+        end
+    end
+    mapper = _mapper_index(f, f === Core.kwcall ? args[2] : f)
+    function result(numbers)
+        ntuple(Val(length(args))) do k
+            k == mapper ? _numbers_of(SG.by_value(c, k), numbers, args[k], sh[k]) :
+            k == i ? dsrc : nothing
+        end
+    end
+    b === nothing && return map(_ -> nothing, args), nothing
+    return result(b.numbers), _grad_tangents(b, result)
 end
-function _replay!(f, dy, b, args)
+
+function _grad_tangents(b, result)
+    b.outer === nothing && return nothing
+    lanes = map(result, b.outer.numbers)
+    return map((ds...) -> SG.from_directions(b.outer.forward.cfg, ds), lanes...)
+end
+
+function _seed!(b, dst, dy, ddy)
+    T = eltype(dst)
+    seed(d) = T <: AK.Optional ? T(d, false) : d
+    fill!(dst, seed(dy))
+    b.outer === nothing && return
+    t = b.outer.forward
+    for (a, v) in zip(SG.directions(t.cfg, tangent(t, dst)), SG.directions(t.cfg, ddy))
+        fill!(a, seed(v === nothing ? zero(dy) : v))
+    end
+end
+
+function _replay!(f, dy, b, args, ddy)
     if b !== nothing
         if f isa Scalar || (f === Core.kwcall && args isa BackendMap)
             # The scalar comes from the final pass's one-element destination.
-            dst = _reduction_dst(b)
-            T = eltype(dst)
-            fill!(dst, T <: AK.Optional ? T(dy, false) : dy)
+            _seed!(b, _reduction_dst(b), dy, ddy)
         end
-        for (c, g, tape, xs, ds) in Iterators.reverse(b.launches)
-            grads = SG.reverse_rule(c, g, nothing, tape, xs, ds)
-            foreach((x, dx) -> _add_numbers!(b, x, dx), xs, grads)
+        for (c, g, tape, xs, ds, tangents) in Iterators.reverse(b.launches)
+            if tangents === nothing
+                grads = SG.reverse_rule(c, g, nothing, tape, xs, ds)
+            else
+                cfg = b.outer.forward.cfg
+                grads, dgrads = SG.forward_rule(cfg, SG.reverse_rule,
+                    (c, g, nothing, tape, xs, ds), (
+                        nothing, nothing, nothing, nothing, tangents...))
+                if dgrads !== nothing
+                    for (x, dg) in zip(xs, dgrads)
+                        foreach((ns, d) -> _add_numbers!(ns, x, d),
+                            b.outer.numbers, SG.directions(cfg, dg))
+                    end
+                end
+            end
+            foreach((x, dx) -> _add_numbers!(b.numbers, x, dx), xs, grads)
         end
     end
     return nothing
@@ -385,6 +462,41 @@ function forward_operation(cfg::SIRGradConfig, f, args, dargs)
     return y, tangent(b, y)
 end
 
+function _outer(cfg, args, sh, dxs, mapper, dest)
+    # A broadcast is folded into the mapper before launch. Its leaves must keep their
+    # individual directions, which cannot be recovered from the array arguments alone.
+    any(x -> x isa Base.Broadcast.Broadcasted, args) && throw(ArgumentError(
+        "SIRGrad forward-over-reverse does not support a lazy broadcast as an AcceleratedKernels source"))
+    ts = IdDict{Any,Any}()
+    inputs = SG.argument_tangents(cfg, args, dxs[3])
+    shadows = SG.argument_tangents(cfg, sh, dxs[4])
+    if args[1] isa NamedTuple
+        _seed_kw_fwd!(cfg, ts, args[1], inputs[1])
+        sh[1] isa NamedTuple && _seed_kw_fwd!(cfg, ts, sh[1], shadows[1])
+    end
+    for (xs, ds) in ((args, inputs), (sh, shadows))
+        for (k, (x, d)) in enumerate(zip(xs, ds))
+            if x isa AbstractArray && !(x isa IndexSource)
+                _seed_array!(ts, x, d, z -> _parent_tangent(cfg, z))
+            elseif k == mapper && x !== nothing
+                ts[x] = d
+            end
+        end
+    end
+    saved = dest == 0 ? () :
+            map(x -> x === nothing ? nothing : copy(x), SG.directions(cfg, inputs[dest]))
+    return _Outer(ForwardRecording(nothing, cfg, ts, Ref{Any}(nothing)),
+        ntuple(_ -> IdDict{Any,Any}(), cfg.width), inputs, saved)
+end
+function _with_tangents(o, res)
+    y, sh, kept = res
+    b = kept.data[1]
+    b === nothing && return res, nothing
+    t = o.forward
+    dy = y isa Number ? _scalar_tangent(t.cfg, t.last_dst[]) : tangent(t, y)
+    return res, (dy, tangent(t, sh), nothing)
+end
+
 function _register_ak(F, A, i::Int)
     @eval begin
         SG.is_opaque(::$F, ::Type{<:$A}) = true
@@ -392,14 +504,19 @@ function _register_ak(F, A, i::Int)
         SG.augmented_rule(c::ReverseConfig, f::$F, args::$A, sh::Tuple) = record_operation(
             c, f, args, sh, $i)
         function SG.reverse_rule(c::ReverseConfig, f::$F, dy, tape, args::$A, sh::Tuple)
-            source, dsrc = back(c, f, dy, tape, args, sh, $i)
-            b = tape[1]
-            b === nothing && return map(_ -> nothing, args)
-            m = _mapper_index(f, f === Core.kwcall ? args[2] : f)
-            return ntuple(Val(length(args))) do k
-                k == m ? _numbers_of(SG.by_value(c, k), b, args[k], sh[k]) :
-                k == source ? dsrc : nothing
-            end
+            return first(back(c, f, dy, tape, args, sh, $i))
+        end
+        function SG.forward_rule(cfg::SIRGradConfig, ::typeof(SG.augmented_rule),
+                xs::Tuple{ReverseConfig,$F,$A,Tuple}, dxs::Tuple)
+            c, f, args, sh = xs
+            outer = _outer(
+                cfg, args, sh, dxs, _mapper_index(f, f === Core.kwcall ? args[2] : f),
+                SG.must_restore(c) ? $i : 0)
+            return _with_tangents(outer, record_operation(c, f, args, sh, $i, outer))
+        end
+        function SG.forward_rule(cfg::SIRGradConfig, ::typeof(SG.reverse_rule),
+                xs::Tuple{ReverseConfig,$F,Any,_Kept,$A,Tuple}, dxs::Tuple)
+            return back(xs..., $i, dxs[3])
         end
         SG.forward_rule(c::SIRGradConfig, f::$F, args::$A, dargs::Tuple) = forward_operation(
             c, f, args, dargs)
@@ -581,43 +698,86 @@ function _seed_fields!(seen::IdDict{Any,Any}, x, dx)
 end
 
 finish(op, init, partial) = AK.finish(op, init, nothing, 0, partial)
-function SG.augmented_rule(c::ReverseConfig, ::Run, args::RunArgs, sh::Tuple)
+function _record_run(c, args, sh, outer)
     f, op, src, s, init, bufs = args
     dim = haskey(s, :rdims)
     dim && SG.by_value(c, 5) && throw(ArgumentError("Active init with dims is unsupported"))
     Base.issingletontype(typeof(op)) ||
         throw(ArgumentError("Expected a stateless reduction operator"))
     shadows, numbers = IdDict{Any,Any}(), IdDict{Any,Any}()
-    b = Recording(s.plan.backend, c, shadows, numbers, Any[])
+    b = Recording(s.plan.backend, c, shadows, numbers, Any[], outer)
     p = s.plan
     plan = AK.Plan(b, p.alg, p.sizes)
     m, x = _seed_source!(
         shadows, numbers, f, sh[1], src, sh[3], SG.by_value(c, 1), SG.by_value(c, 3))
     y = AK.mapreduce_run(m, op, x, (; s..., plan), dim ? init : AK.NoInit(), bufs)
-    dim && return y, shadow(b, y), (b, m, nothing)
+    if dim
+        result = (y, shadow(b, y), _Kept((b, m, nothing)))
+        return outer === nothing ? (result, nothing) : _with_tangents(outer, result)
+    end
     dst = _reduction_dst(b)
     # Differentiate the host finish separately so init participates exactly once.
     inputs = (op, init, y)
     activity = SG.is_inactive_type(typeof(init)) ? SG.ACT_CONST : SG.ACT_ACTIVE
     call = SG.called_plan(
         c, finish, inputs, (SG.ACT_CONST, SG.ACT_CONST, activity, SG.ACT_ACTIVE))
-    rec = SG.record_call(nothing, call, finish, (inputs,), ((nothing, nothing, nothing),))
-    return rec.ys[1], nothing, (b, m, (dst, call, rec))
+    cfg = outer === nothing ? nothing : outer.forward.cfg
+    lanes = if outer === nothing
+        (inputs,)
+    else
+        dp = _scalar_tangent(cfg, outer.forward.last_dst[])
+        ds = map((di, d) -> (nothing, di, d),
+            SG.directions(cfg, outer.inputs[5]), SG.directions(cfg, dp))
+        (inputs, ds...)
+    end
+    rec = SG.record_call(
+        cfg, call, finish, lanes, map(_ -> (nothing, nothing, nothing), lanes))
+    result = (rec.ys[1], nothing, _Kept((b, m, (dst, call, rec))))
+    return result,
+    cfg === nothing ? nothing :
+    (SG.from_directions(cfg, Base.tail(rec.ys)), nothing, nothing)
 end
-function SG.reverse_rule(
-        c::ReverseConfig, f::Run, dy, (b, m, host), args::RunArgs, sh::Tuple)
-    di = nothing
+function _back_run(c, f, dy, kept, args, sh, ddy)
+    b, m, host = kept.data
+    di = ddi = nothing
     if host !== nothing
         dst, call, rec = host
-        _, di, dp = only(SG.replay_call(nothing, call, finish, rec, (dy,)))
-        T = eltype(dst)
-        fill!(dst, T <: AK.Optional ? T(dp, false) : dp)
+        cfg = b.outer === nothing ? nothing : b.outer.forward.cfg
+        seeds = cfg === nothing ? (dy,) : (dy, SG.directions(cfg, ddy)...)
+        lanes = SG.replay_call(cfg, call, finish, rec, seeds)
+        _, di, dp = lanes[1]
+        ddp = cfg === nothing ? nothing :
+              SG.from_directions(cfg, map(last, Base.tail(lanes)))
+        ddi = cfg === nothing ? nothing :
+              SG.from_directions(cfg, map(a -> a[2], Base.tail(lanes)))
+        _seed!(b, dst, dp, ddp)
     end
-    _replay!(f, dy, b, args)
+    _replay!(f, dy, b, args, ddy)
     dsrc = m isa _BCMap ?
            _source_numbers!(b, m, args[3], sh[3], SG.by_value(c, 3)) : nothing
-    df = _numbers_of(SG.by_value(c, 1), b, args[1], sh[1])
-    return (df, nothing, dsrc, nothing, SG.by_value(c, 5) ? di : nothing, nothing)
+    df(ns) = _numbers_of(SG.by_value(c, 1), ns, args[1], sh[1])
+    grads = (
+        df(b.numbers), nothing, dsrc, nothing, SG.by_value(c, 5) ? di : nothing, nothing)
+    b.outer === nothing && return grads, nothing
+    ddf = SG.from_directions(b.outer.forward.cfg, map(df, b.outer.numbers))
+    return grads,
+    (ddf, nothing, nothing, nothing, SG.by_value(c, 5) ? ddi : nothing, nothing)
+end
+function SG.augmented_rule(c::ReverseConfig, ::Run, args::RunArgs, sh::Tuple)
+    first(_record_run(c, args, sh, nothing))
+end
+function SG.reverse_rule(
+        c::ReverseConfig, f::Run, dy, kept::_Kept, args::RunArgs, sh::Tuple)
+    first(_back_run(c, f, dy, kept, args, sh, nothing))
+end
+function SG.forward_rule(cfg::SIRGradConfig, ::typeof(SG.augmented_rule),
+        xs::Tuple{ReverseConfig,Run,RunArgs,Tuple}, dxs::Tuple)
+    c, _, args, sh = xs
+    return _record_run(c, args, sh, _outer(cfg, args, sh, dxs, 1, 0))
+end
+function SG.forward_rule(::SIRGradConfig, ::typeof(SG.reverse_rule),
+        xs::Tuple{ReverseConfig,Run,Any,_Kept,RunArgs,Tuple}, dxs::Tuple)
+    return _back_run(xs..., dxs[3])
 end
 function SG.forward_rule(c::SIRGradConfig, ::Run, args::RunArgs, dargs::Tuple)
     f, op, src, s, init, bufs = args
