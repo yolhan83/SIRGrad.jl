@@ -91,6 +91,58 @@ end
 end
 
 # `for v in x` over an array becomes a loop on the indices (`src/compiler/array_loops.jl`), unless the body may change the size
+# The index keeps its type in the reverse pass: `i % UInt8` or `x[i]` of an `Int` would not run the same code
+@testset "Loops that count in $T" for T in (UInt8, Int16, UInt16, Int32, UInt32, UInt64)
+    function literal(x)
+        s, i = 1.0, T(2)
+        while i < T(12)
+            s = s * cos(x[1 + i % 4]) + i
+            i += T(3)
+        end
+        return s
+    end
+    function variable(x)
+        s, i, n = 0.0, T(0), length(x) % T
+        while i < n
+            s += sin(x[i + 1]) * i
+            i += T(1)
+        end
+        return s
+    end
+    function nested(x)
+        s, i, n = 0.0, T(0), T(x[1] > 0 ? 3 : 2)
+        while i < n
+            j = T(0)
+            while j <= i
+                s += x[i + 1] * x[j + 1]^2
+                j += T(1)
+            end
+            i += T(1)
+        end
+        return s
+    end
+    x = [0.3, 1.2, 0.7, 0.5]
+    for f in (literal, variable, nested),
+        b in (_AUDIT_R, AutoSIRGrad(; checkpointing = SIRGrad.Revolve(2)))
+
+        @test DI.gradient(f, b, x) ≈ DI.gradient(f, _AUDIT_F, x)
+        @test DI.gradient(f, b, x) ≈ ForwardDiff.gradient(f, x)
+    end
+end
+@testset "A loop over unsigned integers with a large bound" begin
+    function f(x, n)
+        s, i = 0.0, UInt8(0)
+        while i < n
+            s += x[1]
+            i += UInt8(1)
+        end
+        return s
+    end
+    @test DI.gradient(f, _AUDIT_R, [1.0], DI.Constant(UInt8(100))) == [100]
+    @test_throws "unsigned integers" DI.gradient(
+        f, _AUDIT_R, [1.0], DI.Constant(UInt8(200)))
+end
+
 @testset "Loops over the entries of an array" begin
     simple(x) = (s = zero(eltype(x));
     for v in x

@@ -7,6 +7,17 @@
 @inline _rev_iv(lo::Int, n_iter::Int, st::Int, rev_k::Int)::Int = lo +
                                                                   (n_iter - 1 - rev_k) * st
 
+# SIRGrad counts the iterations in `Int`, whatever the integers of the loop, whose index keeps its type
+@inline function _to_count(x::T)::Int where {T<:Integer}
+    T <: Unsigned && signed(x) < 0 && _throw_large_unsigned()
+    return x % Int
+end
+# IRStructurizer compares the index of a loop with its bound as signed integers
+@noinline _throw_large_unsigned() = throw(ArgumentError(
+    "SIRGrad reverse mode cannot differentiate a loop over unsigned integers whose bound is above half of their range, as `UInt8(200)`: \
+    count with a larger type"))
+@inline _to_index(::Type{T}, i::Int) where {T} = i % T
+
 @inline _stack_ptr(s::Stack)::Int = s.ptr
 @inline _return_shadow(t::Tape, slot::Val) = peek_tape(get_stack(t, slot))
 @inline _return_shadow(t::TangentBatch, slot::Val) = TangentBatch(map(

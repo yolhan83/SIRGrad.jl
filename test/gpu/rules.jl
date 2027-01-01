@@ -109,6 +109,24 @@ end
     @test_throws "calar indexing" DI.gradient(by_index, REV, jl([1.0, 2.0]))
 end
 
+# The sizes choose the kernel of AcceleratedKernels: some of them read several numbers at once (see its extension)
+@testset "Reductions along the first dimension, $T, $m rows" for T in (Float64, Float32),
+    m in (3, 4, 8)
+
+    x = T[sin(i * j) + i / 10 for i in 1:m, j in 1:3]
+    softmax(x) = (e = exp.(x .- maximum(x; dims = 1)); e ./ sum(e; dims = 1))
+    for f in (x -> sum(abs2, sum(x; dims = 1)), x -> sum(abs2, sum(sin, x; dims = 1)),
+            x -> sum(abs2, maximum(x; dims = 1)), x -> sum(abs2, softmax(x))),
+        b in BOTH
+
+        @test Array(DI.gradient(f, b, JLArray(x))) ≈ DI.gradient(f, b, x)
+    end
+    # An operation that does not commute takes another kernel, which reads in the same way
+    last_row(x) = sum(abs2, reduce((a, b) -> b, x; dims = 1, init = zero(T)))
+    @test Array(DI.gradient(last_row, REV, JLArray(x))) ≈
+          [(i == m) * 2x[i, j] for i in 1:m, j in 1:3]
+end
+
 @testset "Singular determinant, and a maximum reached twice" for b in BOTH
     A_sing = [1.0 2.0; 2.0 4.0]
     # JLArrays 0.5 cannot compute `det` itself, without any derivative: it gives the array to LAPACK

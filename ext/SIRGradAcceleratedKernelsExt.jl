@@ -23,6 +23,35 @@ struct ForwardRecording{B,C} <: KA.Backend
     tangents::IdDict{Any,Any}
     last_dst::Base.RefValue{Any}
 end
+# Some kernels of AK read several numbers at once, from an address. In a kernel that is differentiated, this address is an array and a
+# position: the device still reads them with the `vload` of AK, and the reverse pass adds to the same elements.
+struct Address{A<:SG.KernelArray}
+    array::A
+    position::Int
+end
+@inline Base.pointer(a::SG.KernelArray, i::Integer) = Address(a, i % Int)
+@inline AK.vload(w::Val, p::Address) = SG.load_packed(p.array, w, p.position)
+@inline SG.load_packed(a::SG.KernelArray, w::Val, i::Int) = AK.vload(w, pointer(a.data, i))
+const Packed = Tuple{SG.KernelArray,Val,Int}
+function SG.augmented_rule(::ReverseConfig, f::typeof(SG.load_packed), xs::Packed, ::Tuple)
+    return f(xs...), nothing, nothing
+end
+@inline function SG.reverse_rule(::ReverseConfig, ::typeof(SG.load_packed), dy, _,
+        (_, _, i)::Packed, (da, _, _)::Tuple)
+    da === nothing || dy === nothing ||
+        ntuple(k -> SG.atomic_add!(da, dy[k].value, i + k - 1), Val(length(dy)))
+    return (nothing, nothing, nothing)
+end
+@inline function SG.forward_rule(f::typeof(SG.load_packed), (a, w, i)::Packed, dxs::Tuple)
+    return f(a, w, i), dxs[1] === nothing ? nothing : f(dxs[1], w, i)
+end
+# The values are read once, whatever the number of directions
+@inline function SG.forward_rule(
+        ::Val{B}, f::typeof(SG.load_packed), (a, w, i)::Packed, dxs::Tuple) where {B}
+    y = f(a, w, i)
+    dxs[1] === nothing && return y, nothing
+    return y, SG.TangentBatch(ntuple(b -> f(dxs[1].vals[b], w, i), Val(B)))
+end
 const WrappedBackend = Union{Recording,ForwardRecording}
 KA.allocate(b::WrappedBackend, T::Type, dims::Tuple) = KA.allocate(b.base, T, dims)
 AK.tuning(h, b::WrappedBackend, T) = AK.tuning(h, b.base, T)

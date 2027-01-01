@@ -22,6 +22,13 @@ end
 Base.@propagate_inbounds _load(a::KernelArray, i::Integer...) = a.data[i...]
 Base.@propagate_inbounds _store!(a::KernelArray, v, i::Integer...) = (a.data[i...] = v; nothing)
 
+"""
+    load_packed(a::KernelArray, ::Val{W}, i) -> NTuple{W,VecElement}
+
+The elements `i` to `i + W - 1` of `a`, which the device reads at once. An extension gives its code.
+"""
+function load_packed end
+
 struct _ToKernelArrays end
 Adapt.adapt_storage(::_ToKernelArrays, a::DenseArray) = KernelArray(a)
 Adapt.adapt_storage(::_ToKernelArrays, a::KernelArray) = a

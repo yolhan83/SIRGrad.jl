@@ -26,6 +26,10 @@ macro kernel_table(name)
                 a::SIRGrad.KernelArray{T}, i::Integer...) where {T}
             return SIRGrad._unknown(T)
         end
+        Base.Experimental.@overlay $name @noinline function SIRGrad.load_packed(
+                a::SIRGrad.KernelArray{T}, ::Val{W}, i::Int) where {T,W}
+            return SIRGrad._unknown(NTuple{W,Core.VecElement{T}})
+        end
         Base.Experimental.@overlay $name @noinline function SIRGrad._store!(
                 a::SIRGrad.KernelArray, v, i::Integer...)
             SIRGrad._UNKNOWN[] = 2

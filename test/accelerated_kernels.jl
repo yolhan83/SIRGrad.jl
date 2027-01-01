@@ -219,6 +219,17 @@ end
             i -> A[i]^2, +, LinearIndices(axes(A)); dims = 1, backend = AK.get_backend(A))),
         fwd, copy(M1), (JLArray(ones(Float32, 4, 4)),))) ≈ sum(2v)
 end
+# AK reads several numbers at once when the number of rows allows it
+@testset "Packed reads of $T, $m rows" for T in (Float32, Float64), m in (3, 4, 8)
+    x = T[sin(i * j) + i / 10 for i in 1:m, j in 1:3]
+    d = cos.(x) .* 2 .* sum(sin, x; dims = 1)
+    f(x) = sum(abs2, AK.mapreduce(sin, +, x; init = zero(T), dims = 1))
+    @test Array(DI.gradient(f, rev, JLArray(x))) ≈ d
+    for chunksize in (1, 4)
+        backend = AutoSIRGradForward(; chunksize, chainrules_fallback = false)
+        @test Array(DI.gradient(f, backend, JLArray(x))) ≈ d
+    end
+end
 @testset "Generic kwargs (sort, accumulate, boolean indexing)" begin
     p_rev = sortperm(v; rev = true)
     d_rev = u[invperm(p_rev)]
