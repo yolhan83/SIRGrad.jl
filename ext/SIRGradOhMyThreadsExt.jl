@@ -1276,8 +1276,11 @@ function _reduce_pair(r::_Reduction, op, a, da, b, db)
 end
 
 for (G, Args, KwArgs) in _Signatures
-    @eval SIRGrad.reads_elements(::$G, ::Type{<:$Args}) = true
-    @eval SIRGrad.reads_elements(::typeof(Core.kwcall), ::Type{<:$KwArgs}) = true
+    # The arrays that it goes through, and not the one that `tmap!` fills
+    first_read = G === typeof(tmap) || G === typeof(tforeach) ? 2 : 3
+    @eval SIRGrad.reads_elements(::$G, ::Type{T}) where {T<:$Args} = Tuple(($first_read):fieldcount(T))
+    @eval SIRGrad.reads_elements(::typeof(Core.kwcall), ::Type{T}) where {T<:$KwArgs} = Tuple(($(first_read +
+                                                                                                 2)):fieldcount(T))
     @eval function SIRGrad.forward_rule(config::SIRGradConfig, g::$G, xs::$Args, dxs::Tuple)
         return _pushforward(
             g, config, _call(g, xs), xs, full_tangents(config, xs, dxs), nothing)

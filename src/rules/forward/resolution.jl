@@ -92,7 +92,8 @@ function _rule_misreads(f::FuncRef, argtypes::TypeRef, world::UInt)::Bool
     _any_computes_elements(ts, world) && !(f.f isa Core.Builtin) || return false
     if _forward_rule_takes_config(f, argtypes)
         # The elements are read before the rule, with the types met at run time
-        return !Base.isdispatchtuple(argtypes.type) && _reads_elements(f, argtypes)
+        return !Base.isdispatchtuple(argtypes.type) &&
+               !isempty(_read_positions(f, argtypes))
     end
     m = _forward_rule_method(_forward_rule_call(f, ts), world)
     m !== nothing && m.module === (@__MODULE__) || return false

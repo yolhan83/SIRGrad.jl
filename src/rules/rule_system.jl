@@ -200,27 +200,29 @@ form too.
 function forward_rule end
 
 """
-    reads_elements(f, ::Type{Args}) -> Bool
+    reads_elements(f, ::Type{Args}) -> Tuple of Int
 
-Whether the `forward_rule` with a `config` of `f` reads the elements of the tangents of its arrays, rather than giving each array and its
-tangent to the function that it differentiates. For an array that computes its elements when they are read, it then receives an
-`Array` of these elements, and one of their tangents.
+Positions of the arrays whose elements, and those of their tangents, are read by the `forward_rule` with a `config` of `f`. The rule gives
+the other ones to the function that it differentiates, or writes into them. For an array that computes its elements when they are read, it
+then receives an `Array` of these elements, and one of their tangents: this is not the memory of the argument, so that an array
+that the rule modifies is never one of them.
 """
-reads_elements(@nospecialize(f), ::Type{<:Tuple}) = false
+reads_elements(@nospecialize(f), ::Type{<:Tuple}) = ()
 
 # A rule for one direction written in another module, for more precise types than the rule of SIRGrad for several ones: it comes
-# first here too.
+# first here too. Not for a function that may modify its arguments: it would run once for each direction.
 function _prefers_one_direction(
-        f::FuncRef, argtypes::TypeRef, width::Int, world::UInt)::Bool
+        f::FuncRef, argtypes::TypeRef, config::SIRGradConfig, world::UInt)::Bool
     one = _forward_rule_method(
         TypeRef(Tuple{typeof(forward_rule),Core.Typeof(f.f),argtypes.type,Tuple}), world)
     one === nothing && return false
     several = _forward_rule_method(
         TypeRef(Tuple{
-            typeof(forward_rule),Val{width},Core.Typeof(f.f),argtypes.type,Tuple}), world)
+            typeof(forward_rule),Val{config.width},Core.Typeof(f.f),argtypes.type,Tuple}), world)
     several === nothing && return false
     return one.module !== several.module &&
-           Base.morespecific(_rule_arguments(one).type, _rule_arguments(several).type)
+           Base.morespecific(_rule_arguments(one).type, _rule_arguments(several).type) &&
+           !_may_modify_arguments(f, argtypes, config, world)
 end
 # The method that a call of `forward_rule` with this signature takes
 function _forward_rule_method(sig::TypeRef, world::UInt)::Union{Nothing,Method}

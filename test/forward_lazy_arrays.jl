@@ -29,6 +29,26 @@ function SIRGrad.forward_rule(::typeof(sum), xs::Tuple{Ruled}, dxs::Tuple)
         sum(abs2, xs[1].a), 20dot(xs[1].a, dxs[1].a))
 end
 total(r) = sum(r)
+# Writable, with such an array in a field that `getindex` does not read
+struct Buffer{T,A} <: AbstractVector{T}
+    data::Vector{T}
+    other::A
+end
+Base.size(b::Buffer) = size(b.data)
+Base.getindex(b::Buffer, i::Int) = b.data[i]
+Base.setindex!(b::Buffer, v, i::Int) = (b.data[i] = v)
+# With a rule for one direction of a function that modifies it
+struct Reversed <: AbstractVector{Float64}
+    data::Vector{Float64}
+end
+Base.size(r::Reversed) = size(r.data)
+Base.getindex(r::Reversed, i::Int) = r.data[i]
+Base.setindex!(r::Reversed, v, i::Int) = (r.data[i] = v)
+function SIRGrad.forward_rule(::typeof(reverse!), xs::Tuple{Reversed}, dxs::Tuple)
+    reverse!(xs[1].data)
+    dxs[1] === nothing || reverse!(dxs[1].data)
+    return (xs[1], dxs[1])
+end
 function ChainRulesCore.frule((_, dr), ::typeof(total), r::Ruled)
     (
         sum(abs2, r.a), 200dot(r.a, dr.a))
@@ -54,6 +74,7 @@ squares(x) = x .^ 2
             s -> sum(abs2, s[1:2]), s -> sum(abs2, collect(s)), s -> sum(abs2, Array(s)),
             s -> sum(sin.(s)), s -> sum(abs2, s .* 2), s -> sum(map(sin, s)), s -> dot(s, s),
             s -> sum(abs2, s + s), s -> sum(abs2, view(s, 1:2)), s -> sum(abs2, cumsum(s)), s -> +(s...),
+            s -> dot(circshift(view(s, 1:3), 1), [1, 2, 3]),
             s -> sum(abs2, vcat(s, s)), s -> sum(abs2, copyto!(similar(s), s)),
             s -> sum(OMT.tmap(sin, s)), s -> OMT.tmapreduce(sin, +, s)),
         M => (s -> sum(abs2, sum(s; dims = 1)), s -> sum(abs2, A * s),
@@ -92,6 +113,25 @@ end
     for wrap in (adjoint, transpose, Symmetric), f in (tr, sum, s -> sum(abs2, s * A))
         for g in (f ∘ wrap, s -> f(Any[wrap(s)][1])::Float64)
             @test DI.gradient(g ∘ Squares, fwd, M) ≈ DI.gradient(g ∘ squares, fwd, M)
+        end
+    end
+end
+
+# A copy of its elements must not replace an argument that the function modifies, nor the function run once for each direction
+@testset "An argument that the function modifies" begin
+    v = [0.9, 0.4, 1.3]
+    directions = ([1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0])
+    fill_buffer(f!) = x -> (b = Buffer(copy(x), Squares(x)); f!(b, x); sum(abs2, b.data))
+    for (f, g) in (
+        fill_buffer((b, x) -> OMT.tmap!(sin, b, x)) => x -> sum(abs2, sin.(x)),
+        fill_buffer((b, x) -> OMT.tmap!(sin, b, b.other)) => x -> sum(abs2, sin.(x .^ 2)),
+        fill_buffer((b, x) -> copyto!(b, b.other)) => x -> sum(abs2, x .^ 2),
+        fill_buffer((b, x) -> b .= b.other .* x) => x -> sum(abs2, x .^ 3),
+        (x -> reverse!(Reversed(copy(x)))[1]) => x -> x[3])
+        for h in (f, x -> (Any[f][1])(x)::Float64), k in (1, 3)
+            y, dys = DI.value_and_pushforward(h, fwd, v, directions[1:k])
+            @test y ≈ g(v)
+            @test collect(dys) ≈ DI.gradient(g, fwd, v)[1:k]
         end
     end
 end
