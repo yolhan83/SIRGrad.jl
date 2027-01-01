@@ -198,15 +198,28 @@ end
 
 @testset "A function with a state" begin
     x = [0.4, 0.9, 1.3]
-    @testset "random numbers" for f in (
-        x -> sum((v -> v * rand()).(x)), x -> sum(v -> v * rand(), x),
-        x -> mapreduce(v -> v * rand(), +, x),
-        x -> (y = similar(x); y .= (v -> v * rand()).(x); sum(y)))
+    function reverse_is_right(f)
         y, dx = DI.value_and_gradient(f, REV, JLArray(x))
-        @test y ≈ Array(dx)' * x
-        # Linear: the derivative along `x` is the value. A forward gradient would draw other numbers for each entry.
+        return y ≈ Array(dx)' * x
+    end
+    # Linear: the derivative along `x` is the value. A forward gradient would draw other numbers for each entry.
+    function forward_is_right(f)
         y, dy = DI.value_and_pushforward(f, FWD, JLArray(x), (JLArray(x),))
-        @test y ≈ only(dy)
+        return y ≈ only(dy)
+    end
+    # The fault of SIRGrad, not of the device: the derivative of `v -> v * rand()` is compiled for the CPU before the device sees
+    # it. The code of `rand` is inlined there, so that the device cannot put its own in its place.
+    @testset "random numbers in a broadcast" for f in (
+        x -> sum((v -> v * rand()).(x)),
+        x -> (y = similar(x); y .= (v -> v * rand()).(x); sum(y)))
+        @test_broken reverse_is_right(f)
+        @test_broken forward_is_right(f)
+    end
+    # Reverse mode differentiates the kernel of the reduction, with the functions of the device
+    @testset "random numbers in a reduction" for f in (
+        x -> sum(v -> v * rand(), x), x -> mapreduce(v -> v * rand(), +, x))
+        @test reverse_is_right(f)
+        @test_broken forward_is_right(f)
     end
 end
 

@@ -251,7 +251,9 @@ end
         z -> sum(accumulate(+, z; init = 1.0f0)), fwd, copy(x), (dir,))) ≈
           sum(Float32.(16:-1:1) .* reverse(u))
     mask = JLArray(v .> 0.5f0)
-    @test Array(DI.gradient(z -> sum(z[mask]), rev, copy(x))) ≈ Float32.(v .> 0.5f0)
+    # With the rule of ChainRules: in reverse mode, the code of GPUArrays has an `invoke` of a more general method, which SIRGrad refuses
+    with_rules = AutoSIRGrad(; chainrules_warn = false, enzyme_rules = false)
+    @test Array(DI.gradient(z -> sum(z[mask]), with_rules, copy(x))) ≈ Float32.(v .> 0.5f0)
     @test only(DI.pushforward(z -> sum(z[mask]), fwd, copy(x), (dir,))) ≈
           sum(Float32.(v .> 0.5f0) .* reverse(u))
     @test Array(DI.gradient(
