@@ -47,25 +47,6 @@ function _with_tangents(c::_FwdCall, df::Operand, ds::Vector{Operand})::_FwdCall
         c.types, c.f, df, c.vals, ds, c.mi)
 end
 
-# The call with the tangents that `_read_elements` gives, for the arguments that compute their elements
-function _with_element_tangents!(c::_FwdCall)::_FwdCall
-    _any_computes_elements(c.types, c.b.world) || return c
-    ds = copy(c.ds)
-    for (k, T) in enumerate(c.types)
-        !_is_nothing(ds[k]) && T.type <: AbstractArray &&
-            _computes_elements(T, c.b.world) ||
-            continue
-        d = _emit_materialized!(c.b, c.block, c.e, c.args[k], T, ds[k])
-        plan = FuncRef(_child_closure(
-            c.b, Tuple{typeof(_read_elements),T.type}, (false, true)))
-        call = Expr(:call, plan.f, _read_elements, _raw(c.vals[k]), nothing, _raw(d))
-        r = _emit!(c, call, TypeRef(_closure_result_type(TypeRef(typeof(plan.f)))))
-        ds[k] = Operand(_emit_helper!(
-            c.b, c.block, getfield, Operand[Operand(r), Operand(2)]))
-    end
-    return _with_tangents(c, c.df, ds)
-end
-
 function _emit!(c::_FwdCall, @nospecialize(stmt::Statement), T::TypeRef)
     _emit!(c.b, c.block, stmt, T)
 end
@@ -615,8 +596,10 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
     is_concrete = Base.isdispatchtuple(Tuple{FT.type,_raw_types(c.types)...})
     rule = c.fn.f === nothing ? :recurse :
            resolve_forward_rule(c.fn, argts.type, b.config, b.world)
-    # A rule of ChainRules for abstract types may hide a better one for the types met at run time
-    rule in (:chainrule, :transposed_chainrule) && !is_concrete && (rule = :recurse)
+    # An external rule can intersect an abstract signature without applying to the
+    # actual arguments. Resolve it at run time before selecting a batch width.
+    rule in (:chainrule, :transposed_chainrule, :enzyme) && !is_concrete &&
+        (rule = :recurse)
     if !_is_nothing(precision)
         is_concrete ||
             _throw_unsupported_forward("`setprecision` of a function whose type is not inferred")
@@ -632,9 +615,6 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
     elseif rule === :chainrule
         _warn_chainrule(b.config, c.fn, argts)
         rcfg = Operand(SIRGradForwardRuleConfig(b.config))
-        # Only for the rules of ChainRules.jl, which do not write into these arrays
-        _needs_elements(c.fn, argts, b.config) &&
-            (c = _with_element_tangents!(c))
         modified = _modified_arguments(c.fn, argts, b.config, b.world)
         if isempty(modified)
             _emit_rule!(c, chainrule_forward, chainrule_forward_batch, Operand[],

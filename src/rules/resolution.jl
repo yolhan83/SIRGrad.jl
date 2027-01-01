@@ -36,26 +36,58 @@ function _is_readonly_active_array(T::TypeRef, world::UInt)::Bool
            _activity(T.type) != ACT_CONST &&
            !_is_writable_array(T, world)
 end
-function _has_readonly_array(T::TypeRef, world::UInt)::Bool
+# A standard view can define setindex! even when its parent is read-only. Only forward
+# reads follow the parent here. Reverse selects its scatter strategy on the outer type.
+const _ForwardViews = Union{_Transposed,Symmetric,Hermitian,UpperTriangular,
+    LowerTriangular,UnitUpperTriangular,UnitLowerTriangular,
+    SubArray,Base.ReshapedArray,PermutedDimsArray}
+function _has_readonly_array(T::TypeRef, world::UInt, forward::Bool = false)::Bool
     T = _unwrap_type(T)
     T.type isa DataType || return false
+    # A reduction can read through a collection of arrays, e.g. reduce(vcat, xs).
+    if forward && T.type <: Array{<:AbstractArray} && isconcretetype(T.type)
+        return _has_readonly_array(TypeRef(_eltype(T.type)), world, true)
+    end
+    if forward && isconcretetype(T.type) && T.type <: _ForwardViews
+        # The first field stores the parent, including for wrappers whose eltype is an array.
+        P = TypeRef(fieldtype(T.type, 1))
+        (_has_value_array(P) || _has_readonly_array(P, world, true)) && return true
+    end
     return _is_readonly_active_array(T, world) ||
            (T.type <: Union{Base.Broadcast.Broadcasted,Tuple} &&
-            any(P -> _has_readonly_array(P, world), _type_params(T)))
+            any(P -> _has_readonly_array(P, world, forward), _type_params(T)))
 end
 
-function _is_immutable_array_call(f::FuncRef, argtypes::TypeRef)::Bool
+function _is_immutable_array_call(
+        f::FuncRef, argtypes::TypeRef, world::UInt = get_world_counter(); forward::Bool = false)::Bool
     types = _type_list(argtypes.type)
-    world = get_world_counter()
     # Elements of an array of immutable arrays, or indexing a read-only `AbstractArray` (no `setindex!`)
     if f.f === getindex || f.f === setindex!
         isempty(types) && return false
+        # Forward slice assignment can read a structural source into an ordinary destination.
+        forward && f.f === setindex! && length(types) >= 2 &&
+            _has_readonly_array(types[2], world, true) && return true
         return _has_value_array(types[1]) ||
-               (f.f === getindex && _has_readonly_array(types[1], world))
+               (f.f === getindex && _has_readonly_array(types[1], world, forward))
     end
     return (any(_has_value_array, types) ||
-            any(T -> _has_readonly_array(T, world), types)) &&
+            any(T -> _has_readonly_array(T, world, forward), types)) &&
            !any(_type_contains_gpu, types)
+end
+
+# Generic element rules require an indexable tangent in forward and a writable shadow in reverse.
+# Explicit rules can handle the representation of their own types.
+function _structural_rule(f::FuncRef, tt::TypeRef, config::SIRGradConfig;
+        forward::Bool, ignored::Bool = ignores_rules(f, tt), chainrules::Bool = true)::Symbol
+    ignored && return :recurse
+    imported = chainrules && is_imported_chainrule(f, tt)
+    imported && (!forward || has_frule(f, tt, config)) && return :chainrule
+    enzyme = forward ? _uses_enzyme_forward(f, tt, config) :
+             config.enzyme_rules && has_enzyme_rule(f, tt)
+    enzyme && return :enzyme
+    # A user frule can consume the structural tangent directly.
+    forward && has_frule(f, tt, config; user_only = true) && return :chainrule
+    return :recurse
 end
 
 """
@@ -90,9 +122,7 @@ function resolve_call_rule(
                   !(_call_signature(f, argtypes).type <: config.ignored_rules.type))
     if _is_immutable_array_call(f, argtypes) ||
        _is_struct_number_call(f, argtypes, TypeRef(config.numbers.type))
-        ignored && return :recurse
-        chainrules && is_imported_chainrule(f, argtypes) && return :chainrule
-        return config.enzyme_rules && has_enzyme_rule(f, argtypes) ? :enzyme : :recurse
+        return _structural_rule(f, argtypes, config; forward = false, ignored, chainrules)
     end
     has_primitive_rule(f, argtypes.type) && return :primitive
     ignored && return :recurse
@@ -102,3 +132,7 @@ function resolve_call_rule(
     chainrules && has_chainrule(f, argtypes, config) && return :chainrule
     return :recurse
 end
+
+"Whether reading an element needs the derivative of the array access."
+needs_structural_read(A::Type{<:AbstractArray}) = _is_immutable_array_call(
+    FuncRef(getindex), TypeRef(Tuple{A,Int}); forward = true)

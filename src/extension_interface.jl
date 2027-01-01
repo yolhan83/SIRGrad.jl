@@ -38,7 +38,7 @@ const _EXTENSION_INTERFACE = (
     :called_effects,             # what this function writes
     :called_derivative, :forward_call,
     :PartialMatrix, :accumulate_natural!,
-    :full_tangents, :full_tangent, :directions, :from_directions,
+    :needs_structural_read, :full_tangents, :full_tangent, :directions, :from_directions,
     :_check_const_write,         # throws for a derivative written in an array that has none
     # Kernels, see `compiler/kernels.jl`
     :KernelArray, :_UNKNOWN, :kernel_arrays, Symbol("@kernel_table"),
@@ -57,7 +57,6 @@ const _EXTENSION_INTERFACE = (
     # Forward mode
     :zero_tangent, :zero_tangent_batch,
     :_is_fwd_inactive,           # whether a type has no derivative
-    :computes_elements,          # whether the tangent of an array has not those of its elements
     :_new_from_components,       # an object like another one, with other fields
     :_gives_value,
     :_tangent_prep,              # preparation that computes the tangent without the value

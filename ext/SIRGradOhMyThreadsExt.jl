@@ -27,7 +27,8 @@ using SIRGrad: ReverseConfig, SIRGradConfig, CalledRecord, ACT_CONST, ACT_ACTIVE
                argument_activity, passed_shadow, private_shadow, add_shadow!, add_cotangent,
                called_effects, called_derivative, full_tangent, full_tangents, directions,
                from_directions,
-               make_shadow, is_inactive_type, computes_elements, zero_tangent, SimilarCall
+               make_shadow, is_inactive_type, needs_structural_read, zero_tangent,
+               SimilarCall
 
 const OMT = OhMyThreads.Implementation
 const _Internals = OMT.ChunkSplitters.Internals
@@ -1177,7 +1178,7 @@ end
 const _StoredArray = Union{StridedArray,Adjoint{<:Any,<:StridedArray},
     Transpose{<:Any,<:StridedArray}}
 function _read(config::SIRGradConfig, A)
-    (A isa _StoredArray || !computes_elements(typeof(A))) && return _Stored()
+    (A isa _StoredArray || !needs_structural_read(typeof(A))) && return _Stored()
     N = IndexStyle(A) isa IndexLinear ? 1 : ndims(A)
     derivative = called_derivative(config, getindex, nothing,
         Tuple{typeof(A),ntuple(_ -> Int, N)...}, (true, ntuple(_ -> false, N)...))

@@ -121,6 +121,18 @@ end
     @test DI.gradient(f ∘ Squares, fwd, M) ≈ DI.gradient(f ∘ squares, fwd, M)
 end
 
+@testset "Only forward reads follow the parent of a writable view" begin
+    s = Squares(A)
+    for wrap in (adjoint, transpose, Symmetric, x -> view(x, :, :),
+        x -> reshape(x, 4), x -> PermutedDimsArray(x, (2, 1)), x -> transpose(view(x, :, :)))
+        tt = SIRGrad.TypeRef(Tuple{typeof(wrap(s))})
+        f = SIRGrad.FuncRef(sum)
+        @test !SIRGrad._is_immutable_array_call(f, tt)
+        @test SIRGrad._is_immutable_array_call(f, tt; forward = true)
+        @test !SIRGrad.needs_structural_read(typeof(wrap(A)))
+    end
+end
+
 @testset "A type that is only known at run time" begin
     M = [0.3 0.7; 0.9 0.4]
     for wrap in (adjoint, transpose, Symmetric), f in (tr, sum, s -> sum(abs2, s * A))

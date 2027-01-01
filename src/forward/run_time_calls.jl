@@ -30,20 +30,10 @@ function _forward_call_enzyme(
     config.width == 1 ? enzyme_forward(f, dfm, R, xs, d) :
     enzyme_forward_batch(Val(config.width), f, dfm, R, xs, d)
 end
-# See `_read_elements`
-function _element_tangents(config::SIRGradConfig, xs::Tuple, d::Tuple)
-    return map(xs, d) do x, dx
-        dx !== nothing && x isa AbstractArray &&
-            _computes_elements(TypeRef(typeof(x)), get_world_counter()) ?
-        forward_call(config, _read_elements, nothing, (x,), (dx,))[2] : dx
-    end
-end
 function _forward_call_chainrule(config::SIRGradConfig, f, dfm, xs::Tuple, d::Tuple)
-    argtypes = TypeRef(Tuple{map(Core.Typeof, xs)...})
-    _needs_elements(FuncRef(f), argtypes, config) &&
-        (d = _element_tangents(config, xs, d))
     rcfg = SIRGradForwardRuleConfig(config)
-    modified = _modified_arguments(FuncRef(f), argtypes, config, get_world_counter())
+    modified = _modified_arguments(FuncRef(f), TypeRef(Tuple{map(Core.Typeof, xs)...}),
+        config, get_world_counter())
     if !isempty(modified)
         k = Tuple(modified)
         return config.width == 1 ?
@@ -258,7 +248,7 @@ function forward_apply(config::SIRGradConfig, f, df, conts::Tuple, dconts::Tuple
     for (c, dc) in zip(conts, dconts)
         # The elements of its tangent are not those that the function receives
         if dc !== nothing && c isa AbstractArray &&
-           _computes_elements(TypeRef(typeof(c)), get_world_counter())
+           needs_structural_read(typeof(c))
             c, dc = forward_call(config, _iterated, nothing, (c,), (dc,))
         end
         t = Tuple(c)

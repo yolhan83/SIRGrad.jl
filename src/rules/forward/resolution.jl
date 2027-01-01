@@ -46,82 +46,6 @@ function _is_host_only_forward_on_device(f::FuncRef, argtypes::TypeRef)::Bool
     return false
 end
 
-# An array that computes its elements when they are read, as `a[i]^2`. Its tangent has the form of its fields, and is not an array of the
-# tangents of the elements: a rule that reads elements from it would be wrong. As in reverse mode, such an array has no `setindex!`. A
-# wrapper of Base has one, whatever it wraps, and a static array has one that throws. A `DenseArray` stores its elements, even the
-# memory of a kernel that has none. A type that is not concrete may hide such an array: the answer then waits for the type met at run time.
-function _computes_elements(A::TypeRef, world::UInt)::Bool
-    is_broadcast = A.type <: Base.Broadcast.Broadcasted
-    is_broadcast || A.type <: AbstractArray && !(A.type <: DenseArray) || return false
-    _is_fwd_inactive(A.type) && return false
-    Base.isconcretetype(A.type) || return true
-    is_broadcast &&
-        return _any_computes_elements(_type_list(fieldtype(A.type, :args)::Type), world)
-    _writable_shadow(A, world) || return true
-    for F in _field_types(A.type)
-        # The nodes of a tree may hold each other
-        F.type !== A.type && _computes_elements(F, world) && return true
-    end
-    return false
-end
-function _any_computes_elements(ts::TypeList, world::UInt)::Bool
-    for T in ts
-        _computes_elements(T, world) && return true
-    end
-    return false
-end
-"Whether a rule that reads elements from the tangent of an array of type `A` would be wrong: see `_computes_elements`."
-computes_elements(A::Type{<:AbstractArray})::Bool = _computes_elements(
-    TypeRef(A), get_world_counter())
-# An array or a tuple that holds such arrays, as `[c, c]`
-function _holds_computed_elements(T::TypeRef, world::UInt)::Bool
-    Base.isconcretetype(T.type) || return false
-    ts = T.type <: AbstractArray ? TypeList((_eltype(T.type),)) :
-         T.type <: Union{Tuple,NamedTuple} ? _field_types(T.type) : TypeList()
-    for S in ts
-        S.type === T.type && continue
-        (_computes_elements(S, world) || _holds_computed_elements(S, world)) && return true
-    end
-    return false
-end
-
-# Whether our rule would read wrong elements. The functions of Julia have a code, which is right for any array. Those of SIRGrad may only
-# work by their rule, as `_dict_set!`: they keep it for an argument that the rule accepts whatever its type, and handles as an object. So
-# does `deepcopy`, whose code calls the runtime, and which copies the fields of the tangent.
-# A rule that takes the configuration gives the array as it is to the code that it differentiates, or differentiates the reads. The rules
-# of other modules are written for their types, and know the form of the tangent.
-function _rule_misreads(f::FuncRef, argtypes::TypeRef, world::UInt)::Bool
-    ts = _type_list(argtypes.type)
-    _any_computes_elements(ts, world) && !(f.f isa Core.Builtin) || return false
-    _forward_rule_takes_config(f, argtypes) && return false
-    m = _forward_rule_method(_forward_rule_call(f, ts), world)
-    m !== nothing && m.module === (@__MODULE__) || return false
-    _module_of(TypeRef(Core.Typeof(f.f))) === (@__MODULE__) || return f.f !== deepcopy
-    for (k, T) in enumerate(ts)
-        _computes_elements(T, world) || continue
-        others = copy(ts)
-        others[k] = TypeRef(_AnyObject)
-        _forward_rule_method(_forward_rule_call(f, others), world) === m || return true
-    end
-    return false
-end
-struct _AnyObject end
-_forward_rule_call(f::FuncRef, ts::TypeList)::TypeRef = TypeRef(Tuple{
-    typeof(forward_rule),Core.Typeof(f.f),_tuple_type(ts),Tuple})
-
-# A rule of ChainRules receives the tangents of the elements (`_read_elements`), and gives those of the result. It cannot be used when such
-# an array is inside another object, or is the result: its tangent needs the form of the fields.
-function _chainrule_misreads(
-        f::FuncRef, argtypes::TypeRef, config::SIRGradConfig, world::UInt)::Bool
-    ts = _type_list(argtypes.type)
-    computes = _any_computes_elements(ts, world)
-    holds = any(T -> _holds_computed_elements(T, world), ts)
-    computes || holds || return false
-    _needs_elements(f, argtypes, config) || return false
-    return holds ||
-           _computes_elements(TypeRef(_return_type(f.f, argtypes.type, world)::Type), world)
-end
-
 """
     resolve_forward_rule(f, argtypes, config)::Symbol
 
@@ -155,8 +79,23 @@ function resolve_forward_rule(
         end
     end
     _starts_from_object(f, TypeRef(argtypes)) && return :recurse
-    own && _rule_misreads(f, tt, world) && return :recurse
-    own && return :rule
+    if !(f.f isa Core.Builtin) && _is_immutable_array_call(f, tt, world; forward = true)
+        # Configured rules control their reads. Internal helpers and deepcopy operate on
+        # whole objects, and an extension can supply a rule for its representation.
+        if own
+            (_forward_rule_takes_config(f, tt) || f.f === deepcopy ||
+             _module_of(TypeRef(Core.Typeof(f.f))) === (@__MODULE__) ||
+             _has_matching_method(FuncRef(forward_rule),
+                 TypeRef(Tuple{Core.Typeof(f.f),tt.type,Tuple}), true)) &&
+                return :rule
+            !config.reverse_rules && _kw_enzyme_rule(f, tt, config, true) === :enzyme &&
+                return :enzyme
+        end
+        config.reverse_rules ||
+            return _structural_rule(f, tt, config; forward = true)
+    elseif own
+        return :rule
+    end
     if config.reverse_rules
         rule = resolve_call_rule(f, TypeRef(argtypes), config)
         return rule === :enzyme ? :transposed_enzyme :
@@ -166,9 +105,8 @@ function resolve_forward_rule(
     # A rule named with `@import_chainrule` comes before those of `EnzymeRules`
     is_imported_chainrule(f, TypeRef(argtypes)) &&
         has_frule(f, TypeRef(argtypes), config) &&
-        !_chainrule_misreads(f, tt, config, world) && return :chainrule
+        return :chainrule
     _uses_enzyme_forward(f, TypeRef(argtypes), config) && return :enzyme
-    has_frule(f, TypeRef(argtypes), config) &&
-        !_chainrule_misreads(f, tt, config, world) && return :chainrule
+    has_frule(f, TypeRef(argtypes), config) && return :chainrule
     return :recurse
 end

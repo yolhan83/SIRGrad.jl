@@ -240,18 +240,6 @@ Tangent{typeof(x)}(map(_to_frule_component, x, d)...))
     return Expr(:call, Tangent{T}, Expr(:parameters, kws...))
 end
 
-# A rule for any array reads the elements of the tangent, which an array that computes its own does not have (see `_computes_elements`):
-# this function is differentiated to find them. A rule that the user writes for this array knows the form of its tangent.
-function _read_elements(x::AbstractArray)
-    y = Array{eltype(x)}(undef, size(x))
-    for (i, j) in zip(eachindex(y), eachindex(x))
-        y[i] = x[j]
-    end
-    return y
-end
-_needs_elements(f::FuncRef, argtypes::TypeRef, config::SIRGradConfig)::Bool = !has_frule(
-    f, argtypes, config; user_only = true)
-
 """
     chainrule_forward(rcfg, f, df, xs::Tuple, dxs::Tuple) -> (y, dy)
 
