@@ -3,7 +3,6 @@ module RulesDispatchTests
 using Test
 using SIRGrad
 using LinearAlgebra
-using JLArrays
 using FiniteDifferences
 using ForwardDiff
 using ChainRulesCore
@@ -396,6 +395,22 @@ end
     @test _audit_copy_calls[] == 1
 end
 
+# Rules that compute in another precision, or in real numbers: their pullback does not take the cotangent of the call, and the code
+# of the function is differentiated
+@noinline _wider_rule(x) = x * x
+@noinline _real_rule(x) = complex(x * x, zero(x))
+function ChainRulesCore.rrule(::typeof(_wider_rule), x::Float32)
+    return Float64(x * x), (dy::Float64) -> (NoTangent(), Float32(2x * dy))
+end
+function ChainRulesCore.rrule(::typeof(_real_rule), x::Float64)
+    return x * x, (dy::Float64) -> (NoTangent(), 2x * dy)
+end
+@testset "rrule whose result is another type of number" begin
+    backend = AutoSIRGrad(; chainrules_warn = false)
+    @test DI.gradient(x -> 2.0f0 * _wider_rule(x[1]), backend, Float32[3]) == Float32[12]
+    @test DI.gradient(x -> real((2.0 + 1.0im) * _real_rule(x[1])), backend, [3.0]) == [12]
+end
+
 # The result of an `rrule` that shares the memory of an argument, and in which the code writes later: the rule does not
 # see the write. An explicit error, which names `@ignore_rules`; with it, the code of the function is differentiated.
 _audit_first2(x) = view(x, 1:2)
@@ -485,28 +500,6 @@ SIRGrad.@import_chainrule _audit_warn_imp(::Float64)
     g = x -> _audit_warn_sq(x[1]) * x[2]
     @test_logs DI.gradient(g, AutoSIRGrad(chainrules_warn = false), x)
     @test_logs DI.gradient(x -> _audit_warn_imp(x[1]), AutoSIRGrad(), x)
-end
-
-# An `rrule` whose result has another type than that of the call (NNlib gives an array for `broadcasted(relu, x)`):
-# an explicit error, which names `@ignore_rules`
-_audit_pair(x) = (x[1], x[2] * 2)
-function ChainRulesCore.rrule(::typeof(_audit_pair), x)
-    return [x[1], x[2] * 2], dy -> (NoTangent(), [dy[1], 2 * dy[2]])
-end
-
-@testset "rrule whose result has another type" begin
-    x = [0.7, 1.3]
-    f = x -> (p = _audit_pair(x); p[1] * p[2])
-    err = try
-        DI.gradient(f, AutoSIRGrad(chainrules_warn = false), x)
-        nothing
-    catch e
-        e
-    end
-    @test err isa ArgumentError && occursin("@ignore_rules ", err.msg) &&
-          occursin("_audit_pair(::Array)", err.msg)
-    SIRGrad.@ignore_rules _audit_pair(::Vector{Float64})
-    @test DI.gradient(f, AutoSIRGrad(), x) ≈ [2.6, 1.4]
 end
 
 # Forward mode: a reduction with `dims` and an `init` of the type of the numbers (NNlib for `softmax`), or with an
@@ -799,6 +792,33 @@ end
         @test DI.gradient(f, _AUDIT_R, A) == 2A
         @test DI.gradient(f, _AUDIT_F, A) == 2A
     end
+end
+
+# A rule that receives a broadcast whose function holds a number
+struct _Scaled{T} <: Function
+    s::T
+end
+(f::_Scaled)(t, u) = f.s * t * u
+_reduced(bc) = sum(copy(bc))
+const _ReducedArgs = Tuple{Base.Broadcast.Broadcasted}
+SIRGrad.is_opaque(::typeof(_reduced), ::Type{<:_ReducedArgs}) = true
+function SIRGrad.augmented_rule(
+        ::SIRGrad.ReverseConfig, ::typeof(_reduced), (bc,)::_ReducedArgs, ::Tuple)
+    (
+        _reduced(bc), nothing, nothing)
+end
+function SIRGrad.reverse_rule(
+        ::SIRGrad.ReverseConfig, ::typeof(_reduced), dy, kept, (bc,)::_ReducedArgs, (dbc,)::Tuple)
+    (a, b), (da, db) = bc.args, dbc.args
+    da .+= dy * bc.f.s .* b
+    db .+= dy * bc.f.s .* a
+    df = typeof(bc.f)(dy * sum(a .* b))
+    return ((style = nothing, f = df, args = (nothing, nothing), axes = nothing),)
+end
+@testset "The numbers that a broadcast holds" begin
+    x = [0.4, 1.2, 0.7]
+    f(x) = _reduced(Base.broadcasted(_Scaled(sum(x)), x, x))
+    @test DI.gradient(f, _AUDIT_R, x) ≈ sum(abs2, x) .+ 2sum(x) .* x
 end
 
 end # module

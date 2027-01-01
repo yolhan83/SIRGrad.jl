@@ -209,7 +209,8 @@ function has_frule(f::FuncRef, argtypes::TypeRef, config::SIRGradConfig;
         TypeRef(Tuple{Tuple,FT,_raw_types(ts)...}), 3, skip_chainrules) ||
             _has_concrete_frule(
         TypeRef(Tuple{SIRGradForwardRuleConfig,Tuple,FT,_raw_types(ts)...}), 4, skip_chainrules)
-    return found && !_frule_declines(f, argtypes)
+    return found && !_frule_declines(f, argtypes) &&
+           !_rule_misfits(f, argtypes, true)
 end
 # For any tangents: their types are not known here
 function _frule_declines(f::FuncRef, argtypes::TypeRef)::Bool
@@ -255,7 +256,10 @@ end
     ds = (_to_frule_tangent(f, df), map(_to_frule_tangent, xs, _entry_tangents(f, dxs))...)
     res = ChainRulesCore.frule(rcfg, ds, f, xs...)
     res === nothing && _throw_unsupported_forward("`$f` (its `frule` returned `nothing`)")
-    return (res[1], res[2])
+    y, dy = res[1], res[2]
+    dy === nothing && !_is_fwd_inactive(typeof(y)) &&
+        _throw_unsupported_forward("`$f` (its `frule` gave `nothing` as the derivative of a `$(typeof(y))`: it must give `ZeroTangent()` or `NoTangent()` when there is none)")
+    return (y, _fit_derivative(y, dy))
 end
 
 function ChainRulesCore.frule_via_ad(rcfg::SIRGradForwardRuleConfig, ds, f, args...)

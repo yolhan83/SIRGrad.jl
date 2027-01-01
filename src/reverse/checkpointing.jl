@@ -226,7 +226,8 @@ end
 function _replay_index!(p::_Replay, block::Block, k::IRRef)::SSAValue
     b = p.r.b
     offset = emit!(b, block, Expr(:call, Base.mul_int, k, _raw(p.step)), TypeRef(Int))
-    return emit!(b, block, Expr(:call, Base.add_int, _raw(p.lo), offset), TypeRef(Int))
+    i = emit!(b, block, Expr(:call, Base.add_int, _raw(p.lo), offset), TypeRef(Int))
+    return _index!(b, block, p.op, i)
 end
 # The original loop at the step `k`, with the values `variables`
 function _replay_region(p::_Replay, block::Block, k::SSAValue, variables::Vector{Operand},

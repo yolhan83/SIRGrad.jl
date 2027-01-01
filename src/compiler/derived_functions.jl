@@ -211,6 +211,8 @@ function _replace_functions!(c::_CallSite)::Bool
     at, from, fn = _reduction(c)
     at == 0 && return changed
     on_gpu = any(_type_contains_gpu, c.types)
+    # No rule of reverse mode takes the function of a reduction over a device
+    on_gpu && !c.config.forward && return changed
     on_gpu || _follows_reduction_rule(c, fn, at, from) || return changed
     k = _kernel_function(c.types[at], _array_elements(c, from), c.config, on_gpu)
     # The numbers that it captures: see `_rewritten_gpu_reduction`
@@ -331,9 +333,9 @@ function _reduction(c::_CallSite)::Tuple{Int,Int,FuncRef}
         return other
     return at, from, fn
 end
-# In two steps, the values then their reduction: when the function captures numbers, or without a rule for the whole call
+# In forward mode, in two steps, the values then their reduction, when the function captures numbers
 function _rewritten_gpu_reduction(c::_CallSite)::Union{Nothing,Expr}
-    any(_type_contains_gpu, c.types) || return nothing
+    c.config.forward && any(_type_contains_gpu, c.types) || return nothing
     at, from, fn = _reduction(c)
     at == 0 && return nothing
     F, arrays = c.types[at], c.args[from:end]
@@ -349,11 +351,10 @@ function _rewritten_gpu_reduction(c::_CallSite)::Union{Nothing,Expr}
     reduction = fn.f === Base.mapreduce ? _named_reduction(c.types[at + 1]) : fn
     reduction.f === nothing && return nothing
     if at == 1
-        captures || !c.config.forward && _among(fn.f, (Base.maximum, Base.minimum)) ||
-            return nothing
+        captures || return nothing
         return Expr(:call, _reduced_values, reduction.f, _raw(c.args[at]), _raws(arrays)...)
     end
-    captures || !c.config.forward && c.types[1].type <: _DimsKw || return nothing
+    captures || return nothing
     return Expr(:call, _reduced_values_along, _raw(c.args[1]), reduction.f,
         _raw(c.args[at]), _raws(arrays)...)
 end

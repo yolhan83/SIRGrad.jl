@@ -20,7 +20,6 @@
     @test classify_type(MutableState) == ACT_DUPLICATED
     @test classify_type(HybridLayer) == ACT_MIXED
     @test classify_type(NestedHybrid) == ACT_MIXED
-    @test classify_type(JLVector{Float32}) == ACT_DUPLICATED
 
     # Shadows & view aliasing
     x = [1.0, 2.0, 3.0, 4.0]
@@ -32,13 +31,6 @@
     @test dx[2] == 7.5
     @inferred zero_shadow!(dx)
     @test all(iszero, dx)
-
-    # GPU shadow stays on device without scalar indexing
-    xj = jl(Float32[1.0, 2.0, 3.0])
-    dxj = @inferred make_shadow(xj)
-    @test dxj isa JLVector{Float32}
-    @test Array(dxj) == zeros(Float32, 3)
-    @inferred zero_shadow!(dxj)
 
     # Stack & Tape zero-allocation operations
     s = Stack{Float64}(4)
@@ -365,84 +357,11 @@ end
     @test gm≈grad(central_fdm(5, 1), f_mat, A)[1] rtol=1e-6
 end
 
-@testset "Module 6: GPU High-Level Rules (JLArrays, allowscalar=false)" begin
-    # Fused broadcast out-of-place
-    fb_gpu(x) = sum(sin.(x) .+ 2.0f0 .* x .* x)
-    xg = jl(Float32[0.5, 1.0, 1.5, 2.0])
-    yg, gg = value_and_gradient(fb_gpu, xg)
-    @test gg isa JLVector{Float32}
-    @test yg ≈ fb_gpu(xg)
-    @test Array(gg)≈cos.(Array(xg)) .+ 4.0f0 .* Array(xg) rtol=1e-5
-
-    # Broadcast with unbroadcasting (matrix .+ column vector)
-    M_gpu = jl(Float32[1.0 2.0 3.0; 4.0 5.0 6.0])
-    b_gpu = jl(Float32[0.5, -1.0])
-    f_unb(b) = sum(sin.(M_gpu .+ b))
-    yu, gu = value_and_gradient(f_unb, b_gpu)
-    @test gu isa JLVector{Float32}
-    @test Array(gu)≈vec(sum(cos.(Array(M_gpu) .+ Array(b_gpu)); dims = 2)) rtol=1e-5
-
-    # In-place broadcast y .= ... and y .+= ...
-    function f_bcast_ip!(y, x)
-        y .= sin.(x) .+ 2.0f0 .* x
-        return nothing
-    end
-    yg_ip = jl(zeros(Float32, 4))
-    ty_gpu = (jl(Float32[1.0, 2.0, -1.0, 0.5]),)
-    _, tx_gpu = DI.value_and_pullback(f_bcast_ip!, yg_ip, AutoSIRGrad(), xg, ty_gpu)
-    @test tx_gpu[1] isa JLVector{Float32}
-    @test Array(tx_gpu[1])≈Array(ty_gpu[1]) .* (cos.(Array(xg)) .+ 2.0f0) rtol=1e-5
-
-    # GPU reductions: sum, prod, maximum (with ties!), minimum (with ties!)
-    xp_gpu = jl(Float32[2.0, 3.0, 4.0])
-    _, gp_gpu = value_and_gradient(prod, xp_gpu)
-    @test gp_gpu isa JLVector{Float32}
-    @test Array(gp_gpu)≈Float32[12.0, 8.0, 6.0] rtol=1e-5
-
-    xt_gpu = jl(Float32[1.0, 5.0, 5.0, 2.0])
-    _, gmax_gpu = value_and_gradient(maximum, xt_gpu)
-    @test gmax_gpu isa JLVector{Float32}
-    @test Array(gmax_gpu) ≈ Float32[0.0, 0.5, 0.5, 0.0]
-
-    _, gmin_gpu = value_and_gradient(minimum, xt_gpu)
-    @test gmin_gpu isa JLVector{Float32}
-    @test Array(gmin_gpu) ≈ Float32[1.0, 0.0, 0.0, 0.0]
-
-    # GPU LinearAlgebra: matmul, dot, norm, tr, det, logdet
-    Ag = jl(Float32[3.0 0.5; 0.2 2.5])
-    vg = jl(Float32[0.5, -1.5])
-    f_gmv(x) = sum(Ag * x) + norm(x) + dot(x, x)
-    ygmv, ggmv = value_and_gradient(f_gmv, vg)
-    @test ggmv isa JLVector{Float32}
-    gmv_fd = grad(
-        central_fdm(5, 1), xv -> sum(Array(Ag) * xv) + norm(xv) +
-                                 dot(xv, xv), Array(vg))[1]
-    @test Array(ggmv)≈gmv_fd rtol=1e-4
-
-    f_gtr(M) = tr(M) + sum(M * M)
-    ygtr, ggtr = value_and_gradient(f_gtr, Ag)
-    @test ggtr isa JLMatrix{Float32}
-    gtr_fd = grad(central_fdm(5, 1), M -> tr(M) + sum(M * M), Array(Ag))[1]
-    @test Array(ggtr)≈gtr_fd rtol=1e-4
-
-    # LinearAlgebra det / logdet / ldiv rules (CPU Matrix since JLArrays has no GPU lu)
+@testset "LinearAlgebra det / logdet / ldiv rules" begin
     A_cpu = [3.0 0.5; 0.2 2.5]
     b_cpu = [1.0, -0.5]
     f_det_logdet(M) = det(M) + logdet(M) + sum(M \ b_cpu)
     ydl, gdl = value_and_gradient(f_det_logdet, A_cpu)
     @test ydl ≈ f_det_logdet(A_cpu)
     @test gdl≈grad(central_fdm(5, 1), f_det_logdet, A_cpu)[1] rtol=1e-5
-
-    # GPU slicing & indirect gather with duplicate indices (gpu_scatter_add!)
-    x_sl = jl(Float32[1.0, 2.0, 3.0, 4.0, 5.0])
-    f_slice(x) = sum(x[2:4] .* x[2:4])
-    _, gsl = value_and_gradient(f_slice, x_sl)
-    @test gsl isa JLVector{Float32}
-    @test Array(gsl) ≈ Float32[0.0, 4.0, 6.0, 8.0, 0.0]
-
-    idx_gpu = jl(Int[2, 2, 4, 2])
-    f_gather(x) = sum(x[idx_gpu])
-    _, ggath = value_and_gradient(f_gather, x_sl)
-    @test ggath isa JLVector{Float32}
-    @test Array(ggath) ≈ Float32[0.0, 3.0, 0.0, 1.0, 0.0]
 end

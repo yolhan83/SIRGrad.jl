@@ -11,7 +11,6 @@ using SIRGrad: SIRGradConfig, ReverseConfig, @kernel_rules, ACT_CONST, ACT_DUPLI
                new_tangents,
                KernelWithMemory, wrapped_tangent, call_with_memory, with_launch
 
-# Before this version, a kernel is not launched by KernelInterface: it is left as it is
-pkgversion(KA) >= v"0.10.9" && include("launches.jl")
+include("launches.jl")
 
 end

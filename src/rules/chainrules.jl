@@ -34,8 +34,27 @@ function _skips_chainrules(f::FuncRef, argtypes::TypeRef)::Bool
     # become active through later writes. Keep the allocation visible to AD.
     _is_type_below(f, Array) && argtypes.type <: Tuple{UndefInitializer,Vararg{Any}} &&
         return true
+    _fails_on_device(f, _type_list(argtypes.type)) && return true
     return _has_known_targets(f) || f.f === filter ||
            f.f === task_local_storage && length(_type_list(argtypes.type)) <= 2
+end
+
+# The `rrule`s of ChainRules.jl with a bug on the arrays of a GPU, where the processor must not read the elements one by one. Each of
+# them fails without SIRGrad too, in ChainRules 1.74.17: remove its line here when it is fixed there.
+function _fails_on_device(f::FuncRef, ts::TypeList)::Bool
+    any(has_device_type, ts) || return false
+    n = length(ts)
+    # `sum(f, x)`: `[rrule_via_ad(config, f, xᵢ) for xᵢ in xs]` reads each element (`rulesets/Base/mapreduce.jl`). `sum(abs2, x)` has a
+    # rule of its own, which is right.
+    f.f === sum && n == 2 && ts[1].type !== typeof(abs2) && return true
+    # `v * w'`: the cotangent of `w'` is added in place by `mul!(X̄, A', Ȳ, true, true)` (`rulesets/Base/arraymath.jl`). `X̄` is a row,
+    # for which LinearAlgebra only has a loop over the elements.
+    f.f === (*) && n == 2 && ts[1].type <: AbstractVector &&
+        ts[2].type <: AbstractMatrix && return true
+    # `prod(x)` with one zero: `∇prod_one_zero!` is a loop over the elements (`rulesets/Base/mapreduce.jl`)
+    f.f === prod && n == 1 && return true
+    # `cumprod(x)`: so is `∇cumprod!` (`rulesets/Base/mapreduce.jl`)
+    return f.f === cumprod
 end
 
 _is_from_chainrules(m::Method) = nameof(Base.moduleroot(m.module)) === :ChainRules
@@ -89,7 +108,7 @@ while explicit user-defined rules are always respected. A rule that always retur
 function has_chainrule(f::FuncRef, argtypes::TypeRef, config::SIRGradConfig;
         user_only::Bool = false)::Bool
     _structural_constructor(f) && return false
-    is_imported_chainrule(f, argtypes) && return true
+    is_imported_chainrule(f, argtypes) && return !_rule_misfits(f, argtypes, false)
     config.chainrules_fallback || return false
     skip_chainrules = user_only || _skips_chainrules(f, argtypes)
 
@@ -99,9 +118,9 @@ function has_chainrule(f::FuncRef, argtypes::TypeRef, config::SIRGradConfig;
         TypeRef(Tuple{FT,_raw_types(ts)...}), 2, skip_chainrules) ||
             _has_concrete_rrule(
         TypeRef(Tuple{SIRGradRuleConfig,FT,_raw_types(ts)...}), 3, skip_chainrules)
-    return found && !_rrule_declines(f, argtypes)
+    return found && !_rrule_declines(f, argtypes) &&
+           !_rule_misfits(f, argtypes, false)
 end
-
 """
     chainrule_fwd(rcfg::SIRGradRuleConfig, f, args...)
 
@@ -241,11 +260,11 @@ end
 end
 @inline function chainrule_apply_tangent!(
         ::Val{ACT_DUPLICATED}, shadow, tang::ChainRulesCore.AbstractThunk, x)
-    accumulate_natural!(shadow, ChainRulesCore.unthunk(tang))
+    accumulate_natural!(shadow, _fit_derivative(x, ChainRulesCore.unthunk(tang)))
     return nothing
 end
 @inline function chainrule_apply_tangent!(::Val{ACT_DUPLICATED}, shadow, tang, x)
-    accumulate_natural!(shadow, tang)
+    accumulate_natural!(shadow, _fit_derivative(x, tang))
     return nothing
 end
 

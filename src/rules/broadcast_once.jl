@@ -120,12 +120,6 @@ end
     return _BC{S}(identity, (records,), records.axes)
 end
 
-# Reductions of such a function over an array of a GPU
-_sum_of_values(f::F, x::AbstractArray) where {F} = sum(f.(x))
-function _reduce_of_values(f::F, op::O, x::AbstractArray) where {F,O}
-    mapreduce(identity, op, f.(x))
-end
-
 # Reverse mode
 @inline function augmented_rule(
         ::ReverseConfig, ::typeof(_broadcast_once), (dest, bc)::Tuple{Any,_BC}, ::Tuple)

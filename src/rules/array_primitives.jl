@@ -60,7 +60,10 @@ end
 @inline _getindex_inbounds(A, idx...) = @inbounds A[idx...]
 @inline function prim_getindex_rev!(dA::AbstractArray, dy, idx...)
     dy === nothing && return nothing
-    if _all_scalar_indices(idx...)
+    if _all_scalar_indices(idx...) && is_device_array(dA)
+        # By the device, which refuses the access of the host to one element
+        view(dA, map(i -> i:i, Tuple(CartesianIndex(idx...)))...) .+= dy
+    elseif _all_scalar_indices(idx...)
         @inbounds dA[idx...] = _accumulate_element(dA[idx...], dy)
     else
         v = view(dA, idx...)
@@ -708,6 +711,16 @@ function _det_adjugate_t(A::AbstractMatrix)
     return conj(LinearAlgebra.det(U) * LinearAlgebra.det(Vt)) .*
            (U * LinearAlgebra.Diagonal(c) * Vt)
 end
+
+function _gpu_identity_like(A::AbstractMatrix{T}) where {T}
+    n = size(A, 1)
+    rows = copyto!(similar(A, Int, n), collect(1:n))
+    cols = copyto!(similar(A, Int, n), collect(1:n))
+    return ifelse.(rows .== permutedims(cols), one(T), zero(T))
+end
+
+@inline _gpu_inv(A::AbstractMatrix) = is_device_array(A) ? (A \ _gpu_identity_like(A)) :
+                                      inv(A)
 
 function _det_grad_matrix(A::AbstractMatrix, yv)
     if is_gpu_array(A)

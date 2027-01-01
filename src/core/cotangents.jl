@@ -199,6 +199,13 @@ end
         dst::AbstractArray, src::AbstractArray)
     return accumulate_tangent!(dst, Array(src))
 end
+# The other way: a rule gave an array of the CPU for one of a device
+@inline function _accumulate_array_tangent!(
+        ::DeviceArray, ::Union{HostStrided,HostArray},
+        dst::AbstractArray{T}, src::AbstractArray) where {T<:Number}
+    dst .+= copyto!(similar(dst, T, size(src)), convert(Array{T}, collect(src)))
+    return dst
+end
 @inline function _accumulate_array_tangent!(
         ::StorageKind, ::StorageKind, dst::AbstractArray{T}, src::AbstractArray) where {T}
     if T <: AbstractArray && !isbitstype(T)

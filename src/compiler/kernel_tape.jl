@@ -570,22 +570,22 @@ end
 _tape_of(::_KernelPasses{F,R,T}) where {F,R,T} = T
 
 """
-    kernel_passes(config, table, unsupported, signature, activities)
+    kernel_passes(config, methods, unsupported, signature, activities)
 
 The two passes of a kernel, as ordinary functions. The arguments are those of [`kernel_derivative`](@ref), with an activity for the
 function and for each argument.
 """
 function kernel_passes(
-        config::ReverseConfig, table::Core.MethodTable, unsupported::Function,
+        config::ReverseConfig, methods::KernelMethods, unsupported::Function,
         signature::Type{<:Tuple}, activities::Tuple; aliased::Bool = true)::_KernelPasses
-    return _cached_code((:reverse, signature, activities, config, table, aliased)) do
-        _kernel_passes(config, table, unsupported, signature, activities, aliased)
+    return _cached_code((:reverse, signature, activities, config, methods, aliased)) do
+        _kernel_passes(config, methods, unsupported, signature, activities, aliased)
     end
 end
 function _kernel_passes(
-        config::ReverseConfig, table::Core.MethodTable, unsupported::Function,
+        config::ReverseConfig, methods::KernelMethods, unsupported::Function,
         signature::Type{<:Tuple}, activities::Tuple, aliased::Bool)
-    ad = _derived_config(_child_config(config.ad, aliased, false); overlay = table)
+    ad = _derived_config(_child_config(config.ad, aliased, false); overlay = methods)
     signature, target = _host_signature(signature)
     _check_kernel(ad, unsupported, signature)
     for (T, act) in zip(fieldtypes(signature), activities)

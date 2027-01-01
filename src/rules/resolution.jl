@@ -87,7 +87,7 @@ end
 function _structural_rule(f::FuncRef, tt::TypeRef, config::SIRGradConfig;
         forward::Bool, ignored::Bool = ignores_rules(f, tt), chainrules::Bool = true)::Symbol
     ignored && return :recurse
-    imported = chainrules && is_imported_chainrule(f, tt)
+    imported = chainrules && _takes_imported_chainrule(f, tt, forward)
     imported && (!forward || has_frule(f, tt, config)) && return :chainrule
     enzyme = forward ? _uses_enzyme_forward(f, tt, config) :
              config.enzyme_rules && has_enzyme_rule(f, tt)
@@ -118,7 +118,8 @@ function resolve_call_rule(
         f::FuncRef, argtypes::TypeRef, config::SIRGradConfig)::Symbol
     is_enzyme_inactive(f, argtypes) && return :inactive
     if has_rule(f, argtypes)
-        return !_is_supported_gpu_op(f) && is_imported_chainrule(f, argtypes) ? :chainrule :
+        return !_is_broadcast_rule(f) && _takes_imported_chainrule(f, argtypes, false) ?
+               :chainrule :
                :rule
     end
     _kw_enzyme_rule(f, argtypes, config, false) === :enzyme && return :enzyme
@@ -134,7 +135,7 @@ function resolve_call_rule(
     has_primitive_rule(f, argtypes.type) && return :primitive
     ignored && return :recurse
     # A rule named with `@import_chainrule` comes before those of `EnzymeRules`
-    chainrules && is_imported_chainrule(f, argtypes) && return :chainrule
+    chainrules && _takes_imported_chainrule(f, argtypes, false) && return :chainrule
     config.enzyme_rules && has_enzyme_rule(f, argtypes) && return :enzyme
     chainrules && has_chainrule(f, argtypes, config) && return :chainrule
     return :recurse

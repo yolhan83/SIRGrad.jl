@@ -105,16 +105,18 @@ function _need_operands!(u::_NeedSite, inst::Instruction)
         _need!(u.needs, u.idx, u.pos)
     _is_varied(u, Operand(SSAValue(u.idx))) || _modifies_memory(ctx, u.idx, fn) ||
         return nothing
-    if _among(fn.f, _LINEAR_FUNCTIONS)
+    own = fn.f !== nothing && _is_own_primitive(fn,
+        _map_types(a -> _orig_type(a, ctx.arg_types, ctx.ssa_types).type, args), ctx.config)
+    if own && _among(fn.f, _LINEAR_FUNCTIONS)
         # Of numbers, the derivative depends on nothing
         _need_shadowed!(u, args)
-    elseif _among(fn.f, _PRODUCTS) && length(args) == 2 &&
-           !any(a -> _has_shadow(u, a), args) ||
-           _among(fn.f, _MULTIPLY_ADDS) && length(args) == 3
+    elseif own && (_among(fn.f, _PRODUCTS) && length(args) == 2 &&
+            !any(a -> _has_shadow(u, a), args) ||
+            _among(fn.f, _MULTIPLY_ADDS) && length(args) == 3)
         # Each factor is needed only for the derivative with respect to the other
         _is_varied(u, args[2]) && _need!(u, args[1])
         _is_varied(u, args[1]) && _need!(u, args[2])
-    elseif !_with_function(_need_arguments!, fn, _PARTIAL_NEEDS, false, u, args) &&
+    elseif !(own && _with_function(_need_arguments!, fn, _PARTIAL_NEEDS, false, u, args)) &&
            # Broadcasted is a pure wrapper; materialize consumes the outer tree + _BCShadow
            !_is_new_broadcasted(ctx.plain_broadcasts, u.idx, stmt, _result_type(inst))
         foreach(a -> _need!(u, a), args)

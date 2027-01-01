@@ -431,10 +431,9 @@ end
         @inbounds y[i] = x[i]^3 * x[1]
     end
 end
-# The rule of `x[idx]` launches a kernel. `test/contracts.jl` checks it with the older versions of these packages.
+# Two items of the kernel add to the same element
 @testset "Reads of an array with repeated indices" begin
     X = [0.3 0.7 1.1; 0.9 0.4 1.3]
-    @test SIRGrad.has_scatter(JLArray(X), JLArray(X))
     for inds in (
         ([6, 1, 1],), (:, [3, 3]), ([1, 1], :), ([1, 1], [3, 3, 1]), (2:-1:1, [1, 1]))
         on = map(i -> i isa Vector ? JLArray(i) : i, inds)
@@ -447,11 +446,30 @@ end
         foreach(p -> expected[p] += 6X[p], LinearIndices(X)[inds...])
         @test Array(DI.hvp(cubes, DI.SecondOrder(FWD, REV), JLArray(X), (t,))[1]) ≈
               expected
-        dZ, dW = JLArray(zeros(ComplexF64, 2, 3)), zeros(ComplexF64, 2, 3)
-        dy = (1 + 2im) .* X[inds...]
-        SIRGrad.gpu_getindex_gather_rev!(dZ, JLArray(dy), on...)
-        SIRGrad.gpu_getindex_gather_rev!(dW, dy, inds...)
-        @test Array(dZ) ≈ dW
+        Z = (1 + 2im) .* X
+        @test Array(DI.gradient(z -> sum(abs2, z[on...]), REV, JLArray(Z))) ≈
+              DI.gradient(z -> sum(abs2, z[inds...]), REV, Z)
+    end
+end
+
+# A device has its own versions of some functions: the host's have a division on 128 bits, and random numbers of a task
+@kernel function read_places!(y, @Const(r), x)
+    i = @index(Global, Linear)
+    @inbounds y[i] = x[r[i]]^2
+end
+@kernel function with_random!(y, x)
+    i = @index(Global, Linear)
+    u = rand()
+    @inbounds y[i] = x[i]^2 + (u - u)
+end
+@testset "Functions of the device" begin
+    places = reshape(CartesianIndices((2, 3)), :)
+    for (kernel, args) in ((read_places!, (places,)), (with_random!, ()))
+        @test check(
+            x -> (y = zeros_like(x);
+            kernel(KI.get_backend(x))(y, args..., args === () ? x : reshape(x, 2, 3);
+                ndrange = length(x));
+            sum(y)); x = X[1:6])
     end
 end
 
@@ -977,9 +995,10 @@ include("../jet/extensions.jl")
                                        SIRGrad.is_inactive_type; SIRGrad.KernelArray],
         :SIRGradKernelAbstractionsExt => [rules; SIRGrad._is_ignored_rule;
                                           SIRGrad.is_inactive_type],
-        :SIRGradScatterExt => [SIRGrad.scatter!, SIRGrad.has_scatter],
+        :SIRGradGPUCompilerExt => [SIRGrad.device_tables],
         :SIRGradAcceleratedKernelsExt => [rules; SIRGrad.is_inactive_type;
-                                          SIRGrad._is_summable; SIRGrad.atomic_add!])
+                                          SIRGrad._is_summable; SIRGrad.atomic_add!;
+                                          SIRGrad.KernelArray])
         ext = Base.get_extension(SIRGrad, name)
         Aqua.test_piracies(ext; treat_as_own = own)
         Aqua.test_ambiguities(ext)
@@ -987,7 +1006,8 @@ include("../jet/extensions.jl")
         # Functions that only have a method on a device
         filter!(r -> !occursin("get_sub_group_", string(r)), reports)
         foreach(r -> println(name, ": ", r), reports)
-        @test checked > 5
+        # That of GPUCompiler only reads the tables of a device
+        @test checked > (name === :SIRGradGPUCompilerExt ? 2 : 5)
         @test isempty(reports)
     end
 end

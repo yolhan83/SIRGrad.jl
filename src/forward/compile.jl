@@ -165,7 +165,8 @@ function _compile_forward_plan(
     mc = make_misty_closure(
         lower_to_ir(_reorder_sums(sci_fwd, b.tangent_sums), config.verify_ir);
         verify = config.verify_ir,
-        narrow_return = narrow, world = world, rettype = Tuple{
+        narrow_return = narrow, world = world, do_compile = _runs_on_host(b.config),
+        rettype = Tuple{
             R.type,D.type})
     register_closure_source!(mc.oc, sci_fwd)
     _check_strict(mc, "forward plan", tt)

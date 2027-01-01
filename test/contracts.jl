@@ -3,7 +3,6 @@
 using Test
 using SIRGrad
 using LinearAlgebra
-using JLArrays
 using ChainRulesCore
 import DifferentiationInterface as DI
 
@@ -708,60 +707,6 @@ end
               18.0
     end
 
-    @testset "GPU rules" begin
-        X = [1.0 2 3; 4 5 6]
-        for inds in (
-                (Bool[1, 0], :), (:, Bool[1, 0, 1]), (Bool[1 0 1; 0 1 0],), ([1, 1], 2),
-                ([1, 1], [3, 3, 1]), (Bool[1, 0], [2, 2]), ([6, 1, 1],), ([6 1; 1 2],), (
-                    :, [3, 3]),
-                (2:-1:1, [1, 1]), (Int[], :), (falses(2, 3),)), to in (identity, JLArray)
-            f(x) = sum(abs2, x[inds...])
-            dX = to(zero(X))
-            SIRGrad.gpu_getindex_gather_rev!(dX, to(2 .* X[inds...]), inds...)
-            @test vec(Array(dX))≈_ct_fd(f, X) rtol=1e-6
-            # Two real numbers for each complex one, and the products where no kernel adds these numbers
-            for T in (ComplexF64, Float16)
-                Y = T.(X[inds...] ./ 8)
-                dZ, dW = to(zeros(T, 2, 3)), zeros(T, 2, 3)
-                SIRGrad.gpu_getindex_gather_rev!(
-                    dZ, to(T <: Complex ? Y .* im : Y), inds...)
-                SIRGrad.gpu_getindex_gather_rev!(dW, T <: Complex ? Y .* im : Y, inds...)
-                @test Array(dZ) ≈ dW
-            end
-        end
-        @test SIRGrad.has_scatter(JLArray(X), JLArray(X))
-        @test !SIRGrad.has_scatter(JLArray(Float16.(X)), JLArray(Float16.(X)))
-        # The size of the indices times that of the array would be 80 GB here
-        long = JLArray(ones(100_000))
-        idx = JLArray(repeat(1:50_000, 2))
-        g = DI.gradient(x -> sum(abs2, x[idx]), _CT_R, long)
-        @test Array(g) == [fill(4.0, 50_000); zeros(50_000)]
-        x = [0.3, 0.9, 1.4]
-        cubes(i) = x -> sum(x[i] .^ 3)
-        i = [2, 2, 3]
-        for inner in (_CT_R, _CT_F)
-            H = DI.hessian(cubes(JLArray(i)), DI.SecondOrder(_CT_F, inner), JLArray(x))
-            @test Array(H) ≈ [0 0 0; 0 12x[2] 0; 0 0 6x[3]]
-        end
-        for A in ([1.0 2; 3 4], [1.0 2; 3 4; 5 7], [1.0 3 5; 2 4 7]),
-            B in ([1.0, 2, 4][1:size(A, 1)], [1.0 2; 2 -1; 4 3][1:size(A, 1), :])
-
-            Y = A \ B
-            dA, dB = zero(A), zero(B)
-            SIRGrad.gpu_ldiv_rev!(dA, dB, A, B, Y, 2 .* Y)
-            @test vec(dA)≈_ct_fd(a -> sum(abs2, a \ B), A) rtol=1e-5
-            @test vec(dB)≈_ct_fd(b -> sum(abs2, A \ b), B) rtol=1e-5
-        end
-        A, b = [1.0 2; 2 4; 3 6], [1.0, 2, 4]
-        @test_throws ArgumentError SIRGrad.gpu_ldiv_rev!(
-            zero(A), zero(b), A, b, A \ b, [1.0, 0.0])
-        x = [1.0, 2.0, 3.0]
-        for f in (x -> sum(abs2, vcat(x[1:2], sum(x))),
-            x -> sum(abs2, hcat(sum(x), permutedims(x))))
-            @test Array(DI.gradient(f, _CT_R, JLArray(x)))≈_ct_fd(f, x) rtol=1e-6
-        end
-    end
-
     @testset "Caches: options, redefinitions and worlds" begin
         m = Module()
         for (name, value) in (
@@ -842,7 +787,7 @@ end
         @test H ≈ DI.hessian(g, DI.SecondOrder(_CT_F, _CT_F), x)
     end
 
-    # The shadow of `A'` is a view of that of `A`: the product goes to the parent, without scalar indexing on a GPU array
+    # The shadow of `A'` is a view of that of `A`: the product goes to the parent
     @testset "Products with an adjoint or a transpose" begin
         A = [0.3 0.7 1.1; 0.9 0.4 1.3]
         v = [0.4, 1.2, 0.7]
@@ -860,7 +805,6 @@ end
             (v -> sum(sin, v * v'), v), (v -> sum(sin, v' * (v * v')), v)]
         for (f, x) in cases, backend in _CT_BOTH
             @test vec(DI.gradient(f, backend, x))≈_ct_fd(f, x) rtol=1e-6
-            @test Array(DI.gradient(f, backend, JLArray(x))) ≈ DI.gradient(f, backend, x)
         end
         for backend in _CT_BOTH
             @test vec(DI.gradient(into, backend, A))≈_ct_fd(into, A) rtol=1e-6

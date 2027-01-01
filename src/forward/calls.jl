@@ -617,8 +617,9 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
         rcfg = Operand(SIRGradForwardRuleConfig(b.config))
         modified = _modified_arguments(c.fn, argts, b.config, b.world)
         if isempty(modified)
+            callee = _rule_callee(c.fn, argts, c.typ, true)
             _emit_rule!(c, chainrule_forward, chainrule_forward_batch, Operand[],
-                Operand[rcfg, c.f, c.df])
+                Operand[rcfg, callee === c.fn ? c.f : Operand(callee.f), c.df])
         else
             _emit_rule!(c, chainrule_forward_modifying, chainrule_forward_restored,
                 Operand[], Operand[rcfg, Operand(Tuple(modified)), c.f, c.df])
@@ -772,7 +773,9 @@ function _forward_plan!(c::_FwdCall, precision::Operand)
     m = _method_instance(c.mi)
     tt = TypeRef(Tuple{c.F.type,_raw_types(types)...})
     if m isa MethodInstance
-        m.def !== resolve_method_instance(tt.type, b.world).def &&
+        # With a derivative, the code of Julia stands for what the device replaces
+        !_is_of_device(m.def, b.config.overlay) &&
+            m.def !== resolve_method_instance(tt.type, b.world).def &&
             _emit_unsupported!(c, "`invoke` of `$(_show_string(m.def))`")
         any(T -> T.type === BigFloat, types) && m.def.module === Base.MPFR &&
             _calls_foreign_code(m.def) &&

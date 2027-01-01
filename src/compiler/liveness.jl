@@ -319,7 +319,8 @@ function _derivative_closure(sci::StructuredIRCode, mc::FuncRef, R::TypeRef,
     rt = TypeRef(_params(typeof(oc.f))[2])
     variant = FuncRef(make_misty_closure(
         lower_to_ir(_reorder_sums(alt, tangent_sums), config.verify_ir);
-        verify = config.verify_ir, world = world, rettype = rt.type))
+        verify = config.verify_ir, world = world, rettype = rt.type,
+        do_compile = _runs_on_host(config)))
     if !forward
         variant, alt = _avoid_hoisted_zero_capture(
             alt, variant, zero_result, rt, config, world)
@@ -406,13 +407,16 @@ end
 # …) instead of the open Tuple{Any} a single union-typed call would produce.
 function _zero_env_misty_closure(
         ir2::IRCode, z::Float64, config::SIRGradConfig, rt::TypeRef, world::UInt)
-    make_misty_closure(ir2, z; verify = config.verify_ir, world = world, rettype = rt.type)
+    make_misty_closure(ir2, z; verify = config.verify_ir, world = world, rettype = rt.type,
+        do_compile = _runs_on_host(config))
 end
 function _zero_env_misty_closure(
         ir2::IRCode, z::Float32, config::SIRGradConfig, rt::TypeRef, world::UInt)
-    make_misty_closure(ir2, z; verify = config.verify_ir, world = world, rettype = rt.type)
+    make_misty_closure(ir2, z; verify = config.verify_ir, world = world, rettype = rt.type,
+        do_compile = _runs_on_host(config))
 end
 function _zero_env_misty_closure(
         ir2::IRCode, z::Float16, config::SIRGradConfig, rt::TypeRef, world::UInt)
-    make_misty_closure(ir2, z; verify = config.verify_ir, world = world, rettype = rt.type)
+    make_misty_closure(ir2, z; verify = config.verify_ir, world = world, rettype = rt.type,
+        do_compile = _runs_on_host(config))
 end

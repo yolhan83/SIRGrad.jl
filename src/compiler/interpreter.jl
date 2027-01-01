@@ -27,18 +27,63 @@ struct SIRGradCacheOwner
     rule_world::UInt
     boxes::TypeRef
     search::Union{Nothing,_BoxSearch}
-    overlay::Union{Nothing,Core.MethodTable}
+    overlay::Union{Nothing,KernelMethods}
 end
 
 # Julia 1.14 keeps the local inference results in an `InferenceCache`, 1.13 in a vector
 const _InferenceCache = isdefined(CC, :InferenceCache) ? CC.InferenceCache :
                         Vector{CC.InferenceResult}
 
+# The methods of a kernel, then those of Julia. As for the compiler of the device, a method of a table wins over those of the next ones.
+struct _KernelMethodView <: CC.MethodTableView
+    world::UInt
+    methods::KernelMethods
+end
+CC.isoverlayed(::_KernelMethodView) = true
+function _merge_matches(a::CC.MethodLookupResult, b::CC.MethodLookupResult)
+    return CC.MethodLookupResult(vcat(a.matches, b.matches),
+        CC.WorldRange(max(a.valid_worlds.min_world, b.valid_worlds.min_world),
+            min(a.valid_worlds.max_world, b.valid_worlds.max_world)),
+        a.ambig | b.ambig)
+end
+function _kernel_matches(
+        @nospecialize(sig::Type), t::_KernelMethodView, limit::Int, more...)
+    found = nothing
+    for table in Any[t.methods.tables..., nothing]
+        result = CC._findall(sig, table, t.world, limit, more...)
+        result === nothing && return nothing
+        found = found === nothing ? result : _merge_matches(found, result)
+        n = length(result)
+        n >= 1 && result[n].fully_covers && return found
+    end
+    return found
+end
+@static if hasmethod(CC._findall, Tuple{Type,Nothing,UInt,Int,Bool})
+    function CC.findall(@nospecialize(sig::Type), t::_KernelMethodView; limit::Int = -1,
+            include_ambiguous::Bool = false)
+        _kernel_matches(sig, t, limit, include_ambiguous)
+    end
+else
+    function CC.findall(@nospecialize(sig::Type), t::_KernelMethodView; limit::Int = -1)
+        _kernel_matches(
+            sig, t, limit)
+    end
+end
+function CC.findsup(@nospecialize(sig::Type), t::_KernelMethodView)
+    worlds = CC.WorldRange(0, typemax(UInt))
+    for table in Any[t.methods.tables..., nothing]
+        match, valid = CC._findsup(sig, table, t.world)
+        worlds = CC.WorldRange(max(worlds.min_world, valid.min_world),
+            min(worlds.max_world, valid.max_world))
+        match === nothing || return match, worlds
+    end
+    return nothing, worlds
+end
 struct SIRGradInterpreter <: CC.AbstractInterpreter
     world::UInt
     rule_world::UInt
     method_table::Union{CC.CachedMethodTable{CC.InternalMethodTable},
-        CC.CachedMethodTable{CC.OverlayMethodTable}}
+        CC.CachedMethodTable{_KernelMethodView}}
     inf_cache::_InferenceCache
     inlining::IdDict{MethodInstance,Bool}
     inf_params::CC.InferenceParams
@@ -52,7 +97,7 @@ function SIRGradInterpreter(
         search::Union{Nothing,_BoxSearch} = nothing)
     overlay = config.overlay
     mt = overlay === nothing ? CC.CachedMethodTable(CC.InternalMethodTable(world)) :
-         CC.CachedMethodTable(CC.OverlayMethodTable(world, overlay))
+         CC.CachedMethodTable(_KernelMethodView(world, overlay))
     inf_cache = _InferenceCache()
     inf_params = CC.InferenceParams()
     # Blocking inlining on array primitives (`getindex`, `view`, ...) inflates the
@@ -86,7 +131,9 @@ function CC.src_inlining_policy(
         @nospecialize(info::CC.CallInfo),
         stmt_flag::UInt32
 )
-    should_block_inlining(interp, mi) && return false
+    # What the device replaces stays a call: without a derivative, the compiler of the device takes its own version
+    (_is_of_device(mi.def, interp.config.overlay) || should_block_inlining(interp, mi)) &&
+        return false
     return invoke(
         CC.src_inlining_policy,
         Tuple{CC.AbstractInterpreter,Core.MethodInstance,Any,CC.CallInfo,UInt32},
@@ -447,6 +494,8 @@ function _is_array_operation(
     _among(f.f, (Base.Broadcast.materialize, Base.Broadcast.materialize!)) && return true
     # Never enter GPUArrays.gpu_call / kernels!
     has_gpu = any(_type_contains_gpu, args)
+    # Whether two arrays share memory: a device may ask its system
+    has_gpu && _among(f.f, (Base.mightalias, Base.dataids)) && return true
     has_gpu && (f.f === (+) || f.f === (-)) && return true
     # The shadow of a new array starts at zero, which the code of an allocation does not do
     (has_gpu && f.f === Base.similar || _is_new_gpu_array(f, args)) && return true
@@ -497,7 +546,7 @@ function _has_reverse_rule(
     if target !== f
         return !ignores_rules(target, tt) && has_chainrule(target, tt, config)
     end
-    is_imported_chainrule(f, tt) && return true
+    _takes_imported_chainrule(f, tt, false) && return true
     # The rules of ChainRules.jl for Base functions are slower than differentiating their body
     in_linalg = mi.def isa Method && mi.def.module === LinearAlgebra
     return config.chainrules_fallback &&

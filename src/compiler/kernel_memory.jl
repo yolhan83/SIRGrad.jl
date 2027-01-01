@@ -126,13 +126,13 @@ function _needs_the_kernel(ir::IRCode)::Bool
 end
 
 """
-    kernel_memory(config, table, signature) -> (sites, uses_groups)
+    kernel_memory(config, methods, signature) -> (sites, uses_groups)
 
 The calls of a kernel that make memory, and whether its result depends on its groups (see [`depends_on_groups`](@ref)).
 """
-function kernel_memory(config::SIRGradConfig, table::Core.MethodTable,
+function kernel_memory(config::SIRGradConfig, methods::KernelMethods,
         signature::Type{<:Tuple})::Tuple{Vector{_MemorySite},Bool}
-    config = _derived_config(config; overlay = table)
+    config = _derived_config(config; overlay = methods)
     world = get_world_counter()
     key = _Key((signature, config, world))
     found = lock(() -> get(_KERNEL_MEMORY, key, nothing), _PLAN_CACHE_LOCK)
@@ -150,10 +150,10 @@ end
 
 Whether a kernel calls a function `f` for which `is_one(f)`.
 """
-function calls_any(config::SIRGradConfig, table::Core.MethodTable, is_one::Function,
+function calls_any(config::SIRGradConfig, methods::KernelMethods, is_one::Function,
         signature::Type{<:Tuple})::Bool
     return _calls_any(
-        FuncRef(is_one), signature, _derived_config(config; overlay = table))
+        FuncRef(is_one), signature, _derived_config(config; overlay = methods))
 end
 function _calls_any(
         is_one::FuncRef, signature::Type{<:Tuple}, config::SIRGradConfig)::Bool

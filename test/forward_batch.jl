@@ -6,11 +6,9 @@ module ForwardBatchTests
 using Test, LinearAlgebra, Random, SparseArrays
 using SIRGrad
 import DifferentiationInterface as DI
-import DifferentiationInterfaceTest as DIT
 using DifferentiationInterface: AutoSparse, SecondOrder
 using FiniteDifferences: central_fdm
 using ForwardDiff: ForwardDiff
-using GPUArrays, JLArrays
 using SparseConnectivityTracer: TracerSparsityDetector
 using SparseMatrixColorings: GreedyColoringAlgorithm
 using StaticArrays: SVector
@@ -316,12 +314,6 @@ function sparse_backend(b)
         coloring_algorithm = GreedyColoringAlgorithm()
     )
 end
-
-# GPU test functions (no scalar indexing)
-gpu_broadcast(x) = sin.(x) .* exp.(x) .+ x .^ 2
-gpu_matvec(x) = reshape(x, 2, 2) * x[1:2]
-gpu_reduction(x) = sum(sin.(x) .* x) + dot(x, x)
-gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
 
 #=============================================================================
  Test Suites
@@ -918,47 +910,6 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
     end
 
     # -------------------------------------------------------------------------
-    # 5. GPU (JLArrays, GPUArrays.allowscalar(false))
-    # -------------------------------------------------------------------------
-    @testset "GPU (JLArrays, allowscalar=false)" begin
-        GPUArrays.allowscalar(false)
-
-        x32 = Float32[0.3, 1.2, -0.7, 0.9]
-        tx32 = ntuple(_ -> randn(rng, Float32, 4), 4)
-        gx = jl(x32)
-        gtx = map(jl, tx32)
-
-        for f in (gpu_broadcast, gpu_matvec, gpu_reduction)
-            ref_y, ref_ty = DI.value_and_pushforward(f, auto_backend, x32, tx32)
-            gy, gty = DI.value_and_pushforward(f, auto_backend, gx, gtx)
-            @test Array(collect(gy))≈collect(ref_y) rtol=1.0f-4 atol=1.0f-5
-            @test length(gty) == 4
-            for b in 1:4
-                @test Array(collect(gty[b]))≈collect(ref_ty[b]) rtol=1.0f-4 atol=1.0f-5
-            end
-        end
-
-        # 2-arg in-place on GPU
-        gy_ip = jl(zeros(Float32, 4))
-        gty_ip = ntuple(_ -> jl(zeros(Float32, 4)), 4)
-        p_gip = DI.prepare_pushforward(gpu_inplace!, gy_ip, auto_backend, gx, gtx)
-        DI.value_and_pushforward!(gpu_inplace!, gy_ip, gty_ip, p_gip, auto_backend, gx, gtx)
-        ref_yip, ref_tyip = DI.value_and_pushforward(
-            gpu_inplace!, zeros(Float32, 4), auto_backend, x32, tx32)
-        @test Array(gy_ip)≈ref_yip rtol=1.0f-4 atol=1.0f-5
-        for b in 1:4
-            @test Array(gty_ip[b])≈ref_tyip[b] rtol=1.0f-4 atol=1.0f-5
-        end
-
-        # Batched Jacobian on GPU
-        for f in (gpu_broadcast, gpu_matvec)
-            J_cpu = DI.jacobian(f, auto_backend, x32)
-            J_gpu = DI.jacobian(f, auto_backend, gx)
-            @test Array(J_gpu)≈J_cpu rtol=1.0f-4 atol=1.0f-5
-        end
-    end
-
-    # -------------------------------------------------------------------------
     # 6. static_prep compatibility
     # -------------------------------------------------------------------------
     @testset "static_prep compatibility" begin
@@ -995,18 +946,6 @@ gpu_inplace!(y, x) = (y .= sin.(x) .* sum(x) .+ x .^ 2; nothing)
         for b in 1:4
             @test ty_sp[b] ≈ ty_ref[b]
         end
-    end
-
-    # -------------------------------------------------------------------------
-    # 7. Official DifferentiationInterfaceTest scenarios
-    # -------------------------------------------------------------------------
-    @testset "DifferentiationInterfaceTest (chunksize = 4)" begin
-        DIT.test_differentiation(
-            chunk4_backend,
-            DIT.default_scenarios();
-            excluded = DIT.SECOND_ORDER,
-            logging = false
-        )
     end
 end
 

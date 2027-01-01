@@ -12,7 +12,8 @@ function analyze_structured_ir(
         returned_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(),
         closed_args::Dict{Int,Vector{Operand}} = Dict{Int,Vector{Operand}}(),
         aliased::Bool = false, restore_inputs::Bool = false,
-        index::_AnalysisIndex = _analysis_index(sci)
+        index::_AnalysisIndex = _analysis_index(sci),
+        config::SIRGradConfig = SIRGradConfig()
 )::AnalysisResult
     _check_index(index, sci)
     arg_acts = copy(arg_activities)
@@ -36,7 +37,7 @@ function analyze_structured_ir(
     _solve!(useful, sci.entry)
     _downgrade_unuseful!(useful)
 
-    recorded = _RecordedValues(acts)
+    recorded = _RecordedValues(acts, config)
     _visit!(recorded, sci.entry)
 
     overwrites = _overwrites(sci, acts, recorded.ssas; aliased, restore_inputs)

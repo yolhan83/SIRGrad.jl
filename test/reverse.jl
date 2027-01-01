@@ -4,7 +4,6 @@ module ReverseTests
 
 using SIRGrad, ForwardDiff, LinearAlgebra, StaticArrays, Test
 import DifferentiationInterface as DI, ChainRulesCore
-import JLArrays
 
 struct Affine{T}
     a::T
@@ -1171,8 +1170,7 @@ end
         @test d == 129.0
     end
 
-    # --- Not replaced: GPU arrays, numbers, tuples and named tuples ---
-    @test !SIRGrad._is_mapreduce_redirectable(SIRGrad.TypeRef(JLArrays.JLArray{Float64,1}))
+    # --- Not replaced: numbers, tuples and named tuples ---
     @test !SIRGrad._is_mapreduce_redirectable(SIRGrad.TypeRef(Float64))
     @test !SIRGrad._is_mapreduce_redirectable(SIRGrad.TypeRef(Tuple{Float64,Float64}))
     @test !SIRGrad._is_mapreduce_redirectable(SIRGrad.TypeRef(NamedTuple{

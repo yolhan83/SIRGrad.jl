@@ -61,8 +61,7 @@ barriers in the reverse pass, in the opposite order.
 Items that read the same entry of an array add to the same derivative. These sums are atomic, and their order is not fixed: the last
 digits of a gradient may change from one run to the next.
 
-KernelAbstractions 0.10.9 or later is needed: before, its kernels did not go through KernelInterface. The rest of SIRGrad works with
-KernelAbstractions 0.9 too.
+KernelAbstractions 0.10.9 or later is needed: before, its kernels did not go through KernelInterface.
 
 ## What works
 

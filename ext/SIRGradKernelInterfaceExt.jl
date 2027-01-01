@@ -22,6 +22,11 @@ using SIRGrad: SIRGradConfig, ReverseConfig, @kernel_rules, KernelArray, by_valu
 
 # What the host knows of the functions of the device
 @kernel_table DEVICE
+# The methods that a kernel of `backend` has: those of this table, then those of its device
+function _methods(backend)
+    SIRGrad.kernel_methods(
+        Core.MethodTable[DEVICE, SIRGrad.device_tables(backend)...])
+end
 for f in (:get_local_id, :get_local_size, :get_group_id, :get_num_groups)
     @eval Base.Experimental.@overlay DEVICE @noinline KI.$f(::Type{T}) where {T} = _unknown(@NamedTuple{
         x::T, y::T, z::T})
@@ -246,8 +251,8 @@ function _is_unsupported(@nospecialize(call))
 end
 
 function SIRGrad.device_derivative(
-        config::SIRGradConfig, signature::Type{<:Tuple}, active::Tuple)
-    return kernel_derivative(config, DEVICE, _is_unsupported, signature, active)
+        config::SIRGradConfig, backend, signature::Type{<:Tuple}, active::Tuple)
+    return kernel_derivative(config, _methods(backend), _is_unsupported, signature, active)
 end
 
 #=
@@ -328,7 +333,8 @@ function _options(config::SIRGradConfig, kernel::KI.Kernel, args::Tuple)
     backend, f = kernel.backend, _callable(kernel)
     held, _, xs = hold_types(f, nothing, args)
     SIRGrad.calls_any(
-        config, DEVICE, _is_of_sub_group, _signature(backend, (held, xs...))) || return (;)
+        config, _methods(backend), _is_of_sub_group, _signature(backend, (held, xs...))) ||
+        return (;)
     types = Tuple{map(x -> Core.Typeof(KI.argconvert(backend, x)), args)...}
     KI.kernel_function(backend, f, types) === kernel && return (;)
     for sub_group_size in _WIDTHS(backend)
@@ -359,10 +365,10 @@ SIRGrad.modifies(::typeof(_start)) = (4, 5)
 SIRGrad.is_opaque(::typeof(_start), ::Type{<:Tuple}) = true
 function _derivative(config::SIRGradConfig, backend, xs::Tuple, dxs::Tuple)
     return SIRGrad.device_derivative(
-        config, _signature(backend, xs), map(!isnothing, dxs))
+        config, backend, _signature(backend, xs), map(!isnothing, dxs))
 end
 function _memory(config::SIRGradConfig, backend, xs::Tuple)
-    return kernel_memory(config, DEVICE, _signature(backend, xs))
+    return kernel_memory(config, _methods(backend), _signature(backend, xs))
 end
 function _signature(backend, xs::Tuple)
     Tuple{map(
@@ -456,10 +462,10 @@ function SIRGrad.reverse_rule(::ReverseConfig, ::typeof(Core.kwcall), dy, kept,
     return map(_ -> nothing, xs)
 end
 
-function SIRGrad.device_passes(config::ReverseConfig, signature::Type{<:Tuple},
+function SIRGrad.device_passes(config::ReverseConfig, backend, signature::Type{<:Tuple},
         activities::Tuple; aliased::Bool = true)
     return SIRGrad.kernel_passes(
-        config, DEVICE, _is_unsupported, signature, activities; aliased)
+        config, _methods(backend), _is_unsupported, signature, activities; aliased)
 end
 @inline function SIRGrad.device_overflow!(counts, i::Int)
     Atomix.set!(Atomix.IndexableRef(counts, (i,)), Int32(1), Atomix.monotonic)
@@ -528,7 +534,7 @@ function _record(config::ReverseConfig, args::Tuple, call)
     call = call_with_memory(call, sites, prod(groups) * prod(items), prod(groups))
     xs = (call.f, call.xs...)
     passes = SIRGrad.device_passes(
-        config, _signature(kernel.backend, xs),
+        config, kernel.backend, _signature(kernel.backend, xs),
         (
             call.df === nothing ? ACT_CONST : ACT_DUPLICATED, call.activities...);
         aliased = SIRGrad._may_alias(xs))

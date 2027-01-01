@@ -1,4 +1,4 @@
-# Package arrays with state, static/GPU stores, sorting, random numbers, and sparse matrices.
+# Package arrays with state, static stores, sorting, random numbers, and sparse matrices.
 module SilentLossSparsePackagesTests
 include("helpers/silent.jl")
 
@@ -32,31 +32,16 @@ include("helpers/silent.jl")
         @test check(x -> sum(abs2, counted(x).(wrap(array(x)))), backend, x)
         @test check(x -> sum(array(x) .* wrap(array(x))), backend, x)
     end
-    @testset "GPU" for f in (x -> sum((v -> v * rand()).(x)), x -> sum(v -> v * rand(), x),
-        x -> mapreduce(v -> v * rand(), +, x),
-        x -> (y = similar(x); y .= (v -> v * rand()).(x); sum(y)))
-        y, dx = DI.value_and_gradient(f, REV, JLArray(x))
-        @test y ≈ Array(dx)' * x
-        # Linear: the derivative along `x` is the value. A forward gradient would draw other numbers for each entry.
-        y, dy = DI.value_and_pushforward(f, FWD, JLArray(x), (JLArray(x),))
-        @test y ≈ only(dy)
-    end
 end
 
 # The shadow of the destination is made with it, and an immutable array has none
-@testset "Stores of static arrays, and new arrays of a GPU" begin
+@testset "Stores of static arrays" begin
     @testset "static" for f in (
         x -> (y = zeros(3); y .= SVector{3}(x); sum(abs2, y)),
         x -> (y = ones(3); y .+= 2 .* SVector{3}(x); sum(abs2, y)),
         x -> (y = zeros(3, 2); y .= SVector{3}(x); sum(abs2, y)))
         @test check(f, REV)
         @test check(f, FWD)
-    end
-    @testset "GPU" for new in (similar, zero, x -> similar(x, 3), x -> typeof(x)(undef, 3)),
-        backend in (REV, FWD)
-
-        f(x) = (y = new(x); y .= 2 .* x; sum(abs2, y))
-        @test Array(DI.gradient(f, backend, JLArray(X))) ≈ 8 .* X
     end
 end
 

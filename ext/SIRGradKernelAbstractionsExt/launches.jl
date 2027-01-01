@@ -24,7 +24,8 @@ Base.Experimental.@overlay _KernelInterfaceExt.DEVICE @inline function KA.Scratc
 end
 function _memory(config::SIRGradConfig, kernel::KA.Kernel, context, args::Tuple)
     return kernel_memory(
-        config, _KernelInterfaceExt.DEVICE, _signature(kernel, context, args))
+        config, _KernelInterfaceExt._methods(KA.backend(kernel)),
+        _signature(kernel, context, args))
 end
 # The keyword arguments of a launch with the groups of the kernel itself: those of its derivative must be the same when its
 # items wait for each other. KernelAbstractions gives to a kernel without a size of groups the size that it finds the best.
@@ -102,7 +103,7 @@ function _derivative(
     context = _context(kernel, kw)
     context === nothing && return nothing
     return SIRGrad.device_derivative(
-        config, _signature(kernel, context, args), map(!isnothing, dxs))
+        config, KA.backend(kernel), _signature(kernel, context, args), map(!isnothing, dxs))
 end
 # The context of a launch, `nothing` when no item is asked
 function _context(kernel::KA.Kernel, kw::NamedTuple)
@@ -185,7 +186,7 @@ function _record(config::ReverseConfig, args::Tuple, call)
     call = call_with_memory(
         with_launch(call, _launcher(kernel, kw)), sites, items, groups)
     passes = SIRGrad.device_passes(
-        config, _signature(similar(kernel, call.f), context, call.xs),
+        config, KA.backend(kernel), _signature(similar(kernel, call.f), context, call.xs),
         (call.df === nothing ? ACT_CONST : ACT_DUPLICATED, ACT_CONST, call.activities...);
         aliased = SIRGrad._may_alias((call.f, call.xs...)))
     return record_kernel(call, config, passes, items, 1)

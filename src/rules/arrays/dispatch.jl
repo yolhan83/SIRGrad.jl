@@ -1,5 +1,5 @@
 #=============================================================================
- Reverse rules of broadcasts, and of the functions of Base and LinearAlgebra over arrays of a GPU
+ Reverse rules of broadcasts
 =============================================================================#
 
 """
@@ -84,23 +84,7 @@ end
     return (copyto!(_broadcast_buffer(s, ibc), ibc), nothing)
 end
 
-# What the reverse of these functions needs, and the calls that write in their first argument
-function keep(::ReverseConfig, ::Union{typeof(prod),typeof(maximum),typeof(minimum)},
-        y, ::Tuple{Any})
-    y
-end
-function keep(
-        ::ReverseConfig, ::Union{typeof(LinearAlgebra.norm),typeof(LinearAlgebra.det)},
-        y, ::Tuple{Any})
-    y
-end
-keep(::ReverseConfig, ::typeof(mapreduce), y, ::Tuple{Any,Any,Any}) = y
-keep(::ReverseConfig, ::typeof(\), X, ::Tuple{Any,Any}) = X
-
-const _ArrayRuleWrite = Union{
-    typeof(Base.Broadcast.materialize!),typeof(LinearAlgebra.mul!),
-    typeof(copyto!),typeof(fill!),typeof(setindex!)}
-modifies(::_ArrayRuleWrite) = (1,)
+modifies(::typeof(Base.Broadcast.materialize!)) = (1,)
 @inline function augmented_rule(
         config::ReverseConfig, ::typeof(Base.Broadcast.materialize!),
         (dest, bc)::Tuple{Any,Base.Broadcast.Broadcasted}, shadows::Tuple)
@@ -116,36 +100,6 @@ end
     Base.Broadcast.materialize!(dest, src)
     return (dest, shadows[1], saved)
 end
-@inline function augmented_rule(config::ReverseConfig, ::typeof(LinearAlgebra.mul!),
-        (C, A, B)::Tuple{Any,Any,Any}, shadows::Tuple)
-    y, saved = must_restore(config) ? gpu_mul_fwd!(C, A, B, Val(true)) :
-               gpu_mul_fwd!(C, A, B, Val(false))
-    return (y, shadows[1], saved)
-end
-@inline function augmented_rule(::ReverseConfig, ::typeof(LinearAlgebra.mul!),
-        (C, A, B, α, β)::Tuple{Any,Any,Any,Any,Any}, shadows::Tuple)
-    y, saved = gpu_mul5_fwd!(C, A, B, α, β, Val(true))
-    return (y, shadows[1], saved)
-end
-@inline function augmented_rule(
-        config::ReverseConfig, ::typeof(copyto!), (dst, src)::Tuple{Any,Any}, shadows::Tuple)
-    y, saved = must_restore(config) ? gpu_copyto_fwd!(dst, src, Val(true)) :
-               gpu_copyto_fwd!(dst, src, Val(false))
-    return (y, shadows[1], saved)
-end
-@inline function augmented_rule(
-        config::ReverseConfig, ::typeof(fill!), (A, v)::Tuple{Any,Any}, shadows::Tuple)
-    saved = must_restore(config) ? copy(A) : nothing
-    fill!(A, v)
-    return (A, shadows[1], saved)
-end
-@inline function augmented_rule(config::ReverseConfig, ::typeof(setindex!),
-        (A, v, idx...)::Tuple{Any,Any,Vararg{Any}}, shadows::Tuple)
-    y, saved = must_restore(config) ? gpu_setindex_fwd!(A, v, Val(true), idx...) :
-               gpu_setindex_fwd!(A, v, Val(false), idx...)
-    return (y, shadows[1], saved)
-end
-
 @noinline _throw_no_gpu_rule(f, args::Tuple) = throw(ArgumentError(
     "SIRGrad reverse mode has no rule for `$f` over GPU arrays with arguments of types $(map(typeof, args))"))
 
@@ -185,174 +139,4 @@ end
         prim_copyto!_rev!(ddest, sh_bc, dest, rtape, Val(rtape !== nothing))
     end
     return (nothing, nothing)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.sum), dy, rtape,
-        args::Tuple{Any}, shadows::Tuple)
-    prim_sum_rev!(shadows[1], args[1], dy)
-    return (nothing,)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.sum), dy, rtape,
-        args::Tuple{Any,Any}, shadows::Tuple)
-    gpu_mapreduce_rev!(shadows[2], args[1], Base.:+, args[2], rtape, dy)
-    return (nothing, nothing)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.prod), dy, rtape,
-        args::Tuple{Any}, shadows::Tuple)
-    gpu_prod_rev!(shadows[1], args[1], rtape, dy)
-    return (nothing,)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.maximum), dy, rtape,
-        args::Tuple{Any}, shadows::Tuple)
-    prim_extrema_rev!(shadows[1], args[1], rtape, dy)
-    return (nothing,)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.minimum), dy, rtape,
-        args::Tuple{Any}, shadows::Tuple)
-    prim_extrema_rev!(shadows[1], args[1], rtape, dy)
-    return (nothing,)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.mapreduce), dy, rtape,
-        args::Tuple{Any,Any,Any}, shadows::Tuple)
-    gpu_mapreduce_rev!(shadows[3], args[1], args[2], args[3], rtape, dy)
-    return (nothing, nothing, nothing)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.:*), dy, rtape,
-        args::Tuple{Any,Any}, shadows::Tuple)
-    A, B = args[1], args[2]
-    dA, dB = shadows[1], shadows[2]
-    if A isa Number && B isa AbstractArray
-        gA = LinearAlgebra.dot(B, dy)
-        dB !== nothing && (dB .+= conj(A) .* dy)
-        return (gA, nothing)
-    elseif A isa AbstractArray && B isa Number
-        dA !== nothing && (dA .+= conj(B) .* dy)
-        gB = LinearAlgebra.dot(A, dy)
-        return (nothing, gB)
-    else
-        prim_matmul_rev!(dA, dB, A, B, dy)
-        return (nothing, nothing)
-    end
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(LinearAlgebra.mul!), dy, rtape,
-        args::Tuple{Any,Any,Any}, shadows::Tuple)
-    prim_mul!_rev!(shadows[1], shadows[2], shadows[3], args[1],
-        args[2], args[3], rtape, Val(rtape !== nothing))
-    return (nothing, nothing, nothing)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(LinearAlgebra.mul!), dy, rtape,
-        args::Tuple{Any,Any,Any,Any,Any}, shadows::Tuple)
-    gα, gβ = prim_mul!_rev!(
-        shadows[1], shadows[2], shadows[3], args[1],
-        args[2], args[3], args[4], args[5], rtape, Val(rtape !== nothing))
-    return (nothing, nothing, nothing, gα, gβ)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(LinearAlgebra.dot), dy, rtape,
-        args::Tuple{Any,Any}, shadows::Tuple)
-    prim_dot_rev!(shadows[1], shadows[2], args[1], args[2], dy)
-    return (nothing, nothing)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(LinearAlgebra.norm), dy, rtape,
-        args::Tuple{Any}, shadows::Tuple)
-    gpu_norm_rev!(shadows[1], args[1], rtape, dy)
-    return (nothing,)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(LinearAlgebra.tr), dy, rtape,
-        args::Tuple{Any}, shadows::Tuple)
-    gpu_tr_rev!(shadows[1], args[1], dy)
-    return (nothing,)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.:\), dy, rtape,
-        args::Tuple{Any,Any}, shadows::Tuple)
-    gpu_ldiv_rev!(shadows[1], shadows[2], args[1], args[2], rtape, dy)
-    return (nothing, nothing)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(LinearAlgebra.det), dy, rtape,
-        args::Tuple{Any}, shadows::Tuple)
-    prim_det_rev!(shadows[1], args[1], rtape, dy)
-    return (nothing,)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(LinearAlgebra.logdet), dy, rtape,
-        args::Tuple{Any}, shadows::Tuple)
-    gpu_logdet_rev!(shadows[1], args[1], dy)
-    return (nothing,)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.permutedims), dy, rtape,
-        args::Tuple{Any,Any}, shadows::Tuple)
-    gpu_permutedims_rev!(shadows[1], dy, args[2])
-    return (nothing, nothing)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.permutedims), dy, rtape,
-        args::Tuple{Any}, shadows::Tuple)
-    gpu_permutedims_rev!(shadows[1], dy)
-    return (nothing,)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.copy), dy, rtape,
-        args::Tuple{Any}, shadows::Tuple)
-    shadows[1] === nothing || dy === nothing || accumulate_tangent!(shadows[1], dy)
-    return (nothing,)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.copyto!), dy, rtape,
-        args::Tuple{Any,Any}, shadows::Tuple)
-    prim_copyto!_rev!(
-        shadows[1], shadows[2], args[1], rtape, Val(rtape !== nothing), length(args[2]))
-    return (nothing, nothing)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.vcat), dy, rtape,
-        args::Tuple, shadows::Tuple)
-    gpu_vcat_rev!(shadows, dy, args)
-    return _cat_number_cotangents(args, dy, 1, 1)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.hcat), dy, rtape,
-        args::Tuple, shadows::Tuple)
-    gpu_hcat_rev!(shadows, dy, args)
-    return _cat_number_cotangents(args, dy, 1, 2)
-end
-
-@inline function reverse_rule(config::ReverseConfig, ::typeof(Base.fill!), dy, rtape,
-        args::Tuple{Any,Any}, shadows::Tuple)
-    if !by_value(config, 2)
-        rtape === nothing || copyto!(args[1], rtape)
-        shadows[1] === nothing || fill!(shadows[1], zero(eltype(shadows[1])))
-        return (nothing, nothing)
-    end
-    dv = prim_fill!_rev!(shadows[1], args[1], rtape, Val(rtape !== nothing))
-    return (nothing, dv === nothing ? zero(args[2]) : dv)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.getindex), dy, rtape,
-        args::Tuple, shadows::Tuple)
-    gpu_getindex_gather_rev!(shadows[1], dy, Base.tail(args)...)
-    return map(_ -> nothing, args)
-end
-
-@inline function reverse_rule(::ReverseConfig, ::typeof(Base.setindex!), dy, rtape,
-        args::Tuple, shadows::Tuple)
-    A, v = args[1], args[2]
-    idxs = Base.tail(Base.tail(args))
-    dA, dv_sh = shadows[1], shadows[2]
-    dv = gpu_setindex_rev!(
-        dA, dv_sh === nothing ? (v isa Number ? zero(v) : nothing) : dv_sh,
-        A, rtape, Val(rtape !== nothing), idxs...)
-    return (nothing, v isa Number ? dv : nothing, map(_ -> nothing, idxs)...)
 end

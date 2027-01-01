@@ -119,8 +119,14 @@ function _accepts(::typeof(LinearAlgebra.axpby!), ts::TypeList)
            _is_number_type(ts[3]) && _is_array_type(ts[4])
 end
 _has_array_shadow(T::TypeRef) = _is_array_type(T) && !_mixed_storage(T)
+# Two elements of the result may come from the same one: a device would add them at the same time, and lose one. There, this is the rule
+# of a single element.
+_reads_one_element(ts::TypeList)::Bool = length(ts) >= 2 &&
+                                         all(
+    t -> t.type <: Union{Integer,CartesianIndex}, ts[2:end])
 function _accepts(::typeof(getindex), ts::TypeList)
-    length(ts) >= 1 && _has_array_shadow(ts[1]) &&
+    length(ts) >= 1 && (!has_device_type(ts[1]) || _reads_one_element(ts)) &&
+        _has_array_shadow(ts[1]) &&
         _writable_shadow(ts[1], get_world_counter())
 end
 _accepts(::typeof(setindex!), ts::TypeList) = length(ts) >= 3 && _has_array_shadow(ts[1])

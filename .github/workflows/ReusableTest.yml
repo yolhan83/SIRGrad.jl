@@ -111,3 +111,41 @@ jobs:
         run: |
           julia --project=test/kernels -e 'using Pkg; Pkg.instantiate()'
           julia --project=test/kernels test/kernels/runtests.jl
+
+  dit:
+    name: "DifferentiationInterfaceTest - Julia ${{ inputs.version }}"
+    runs-on: ${{ inputs.os }}
+    continue-on-error: ${{ inputs.allow_failure }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ inputs.version }}
+          arch: ${{ inputs.arch }}
+      - name: Use Julia cache
+        uses: julia-actions/cache@v3
+      # An environment of its own: DifferentiationInterfaceTest refuses recent versions of JLArrays (see the file).
+      - name: Run the scenarios of DifferentiationInterfaceTest
+        run: |
+          julia --project=test/dit -e 'using Pkg; Pkg.instantiate()'
+          julia --project=test/dit test/dit/runtests.jl
+
+  gpu:
+    name: "GPU arrays - Julia ${{ inputs.version }}"
+    runs-on: ${{ inputs.os }}
+    continue-on-error: ${{ inputs.allow_failure }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ inputs.version }}
+          arch: ${{ inputs.arch }}
+      - name: Use Julia cache
+        uses: julia-actions/cache@v3
+      # No GPU is needed: JLArrays runs the kernels on the processor.
+      - name: Run the tests of the arrays of a GPU
+        run: |
+          julia --project=test/gpu -e 'using Pkg; Pkg.instantiate()'
+          julia --project=test/gpu test/gpu/runtests.jl

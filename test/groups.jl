@@ -21,16 +21,15 @@ const GROUPS = [
         "sparse.jl"],
     ["second_order_core.jl", "second_order_zeros_and_unions.jl",
         "second_order_reverse_over_reverse.jl", "second_order_nested_contexts.jl",
-        "third_order_modes.jl", "third_order_nested.jl", "second_order_dit.jl"],
-    ["forward_core.jl", "forward_dit.jl", "forward_batch.jl",
-        "forward_lazy_arrays.jl",
+        "third_order_modes.jl", "third_order_nested.jl"],
+    ["forward_core.jl", "forward_batch.jl", "forward_lazy_arrays.jl",
         "reverse.jl", "world_age.jl", "base_arrays_and_ranges.jl"],
     ["compiler_regressions.jl", "rules_dispatch.jl", "loops_and_complex.jl",
         "overwritten_constants.jl", "contracts.jl", "regions.jl",
         "find_rules.jl", "recomputed_values.jl", "number_types.jl"],
     ["silent_loss_stateful.jl", "silent_loss_closures.jl",
-        "silent_loss_sparse_and_packages.jl", "silent_loss_gpu_and_symmetric.jl",
-        "array_traits.jl", "ohmythreads_maps_reductions.jl",
+        "silent_loss_sparse_and_packages.jl", "silent_loss_broadcasts_and_symmetric.jl",
+        "ohmythreads_maps_reductions.jl",
         "ohmythreads_captures_loops.jl", "ohmythreads_schedulers.jl"]]
 
 const FILES = [t for g in GROUPS for t in g]

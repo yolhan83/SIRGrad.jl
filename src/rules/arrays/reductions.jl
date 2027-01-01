@@ -61,36 +61,6 @@ function reverse_rule(
     return (nothing,)
 end
 
-"""
-    gpu_mapreduce_rev!(dx, f, op, x, y, dy; dims=Colon())
-
-GPU-native reverse pass for `y = mapreduce(f, op, x; dims=dims)`.
-Supports `op === +`, `op === max`, `op === min`, and `op === *`.
-"""
-function gpu_mapreduce_rev!(dx, f::F, op, x, y, dy; dims = Colon()) where {F}
-    dx === nothing && return nothing
-    k = _flatten_derived(Base.Broadcast.broadcasted(f, x)).f
-    if op === Base.:+ || op === Base.add_sum
-        dx .+= _bc_arg_deriv(k, Val(1), dy, (x,))
-        return dx
-    elseif op === max || op === Base.max || op === min || op === Base.min
-        fx = f.(x)
-        mask = (fx .== y)
-        counts = max.(sum(mask; dims = dims), 1)
-        dfx = ifelse.(mask, dy ./ counts, zero(eltype(fx)))
-        dx .+= _bc_arg_deriv(k, Val(1), dfx, (x,))
-        return dx
-    elseif op === Base.:* || op === Base.mul_prod
-        fx = f.(x)
-        dfx = fill!(similar(fx), zero(eltype(fx)))
-        gpu_prod_rev!(dfx, fx, y, dy; dims = dims)
-        dx .+= _bc_arg_deriv(k, Val(1), dfx, (x,))
-        return dx
-    else
-        throw(ArgumentError("Unsupported GPU mapreduce operator: $op"))
-    end
-end
-
 # A sum broadcasts its seed back along the reduced axes without a full-size intermediate.
 _lazy_reduce(kw, g, op, bc) = mapreduce(_plain_function(g), op, _plain(bc); kw...)
 keep(::ReverseConfig, ::typeof(_lazy_reduce), y, ::Tuple{Any,Any,Any,Any}) = y

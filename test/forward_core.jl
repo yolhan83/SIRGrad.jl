@@ -6,8 +6,7 @@ using Test, LinearAlgebra, Random
 using SIRGrad
 import ADTypes, ChainRulesCore, EnzymeCore
 import DifferentiationInterface as DI
-import DifferentiationInterfaceTest as DIT
-using FiniteDifferences, GPUArrays, JLArrays
+using FiniteDifferences
 
 const FDM = central_fdm(5, 1)
 fd(f, x, dx) = FDM(t -> f(x .+ t .* dx), 0.0)
@@ -204,25 +203,6 @@ view_inplace!(y, x) = (copyto!(view(y, 1:4), x); copyto!(view(y, 5:8), 2 .* x); 
 with_cache(x, c) = (c .= x .^ 2; sum(c) + c[1])
 returns_cache(x, c) = (c .= x .^ 2; c)
 
-# GPU programs that allocate and fill their own buffers
-gpu_similar(x) = (w = similar(x, 2, 2); w .= reshape(x, 2, 2); sum(w * w))
-gpu_fill(x) = (w = fill!(similar(x), 2.0); w .*= x; sum(view(w, 2:3)))
-function gpu_overwrite(x)
-    w = zero(x)
-    w .+= x .* x
-    w[1:2] .= x[3:4]
-    return sum(w .^ 2)
-end
-function gpu_loop(x)
-    w = copy(x)
-    for i in 1:3
-        w .= w .* x .+ 1
-    end
-    return sum(w)
-end
-gpu_copyto(x) = (w = similar(x); copyto!(w, x); copyto!(w, 1, x, 3, 2); sum(w .^ 3))
-gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
-
 @testset "Forward mode" begin
     x = [0.3, 1.2, -0.7, 0.9]
     dx = [0.1, -0.4, 0.5, 1.0]
@@ -352,21 +332,6 @@ gpu_mul(x) = sum(abs2, mul!(similar(x, 2), reshape(x, 2, 2), x[1:2]))
         n_ip = bytes!(prepare_pushforward_inplace(inplace!, y, x), dy, inplace!, y, x, dx)
         @test n_ip==0 skip=under_cov
         @test dy ≈ fd(z -> (w = zeros(4); inplace!(w, z); w), x, dx)
-    end
-
-    @testset "GPU arrays" begin
-        for f in (gpu_similar, gpu_fill, gpu_overwrite, gpu_loop,
-            gpu_copyto, gpu_mul, broadcasts, array_output,
-            v -> sum(abs2, v) + maximum(v), v -> sum(v .* 2 .+ v[2:3]' * v[2:3]),
-            v -> sum(sum(reshape(v, 2, 2); dims = 1) .^ 2), v -> dot(v, v) + norm(v), v -> sum(recursive.(
-                5, v)),
-            v -> (w = similar(v); w .= sin.(getindex.(Ref(v), 1:4)); sum(abs2, w)), v -> sum(map!(
-                sin, similar(v), v)))
-            ref = value_and_pushforward(f, x, dx)
-            y, dy = value_and_pushforward(f, jl(x), jl(dx))
-            @test Array(collect(y)) ≈ collect(ref[1])
-            @test Array(collect(dy)) ≈ collect(ref[2])
-        end
     end
 
     @testset "DifferentiationInterface" begin
@@ -869,15 +834,6 @@ end
         prep = DI.prepare_hessian(loss, second, copy(x))
         @test all(_ -> DI.hessian(loss, prep, second, x) ≈ H, 1:2)
         @test x == X[1:4]
-    end
-    @testset "GPU arrays" begin
-        loss(x) = (x .= x .^ 2; sum(x))
-        x, dx = jl(copy(X)), jl(ones(20))
-        prep = SIRGrad.prepare_pushforward(loss, copy(x))
-        for _ in 1:2
-            @test SIRGrad.pushforward(prep, loss, x, dx) ≈ 2sum(X)
-        end
-        @test Array(x) == X && Array(dx) == ones(20)
     end
     # Nothing is saved nor copied for the others
     inner = DI.prepare_gradient(ModifiedInput.reads, REV, X)

@@ -154,8 +154,9 @@ function _augment_control_flow!(r::_FwdRegion, idx::Int, op::ForOp, typ::TypeRef
     (; ctx, b, am, block) = r
     lo, hi = resolve_val(am, Operand(op.lower)), resolve_val(am, Operand(op.upper))
     st = resolve_val(am, Operand(op.step))
+    from, to, by = map(v -> _count!(b, block, op, v), (lo, hi, st))
     n_iter = emit!(b, block,
-        Expr(:call, GlobalRef(SIRGrad, :_for_n_iter), _raw(lo), _raw(hi), _raw(st)),
+        Expr(:call, GlobalRef(SIRGrad, :_for_n_iter), _raw(from), _raw(to), _raw(by)),
         TypeRef(Int))
     # A bound or a step known from the arguments is not recorded. The compiler then knows the step of the reverse loop: without it, the
     # entries that two iterations share go through memory.
@@ -167,7 +168,7 @@ function _augment_control_flow!(r::_FwdRegion, idx::Int, op::ForOp, typ::TypeRef
     st_slot = counter!(st_known)
     ctx.for_slots[idx] = (lo_slot, n_slot, st_slot)
     if r.record
-        for (slot, v) in ((lo_slot, lo), (n_slot, Operand(n_iter)), (st_slot, st))
+        for (slot, v) in ((lo_slot, from), (n_slot, Operand(n_iter)), (st_slot, by))
             slot == 0 || emit_push!(b, block, slot, TypeRef(Int), v)
         end
     end
@@ -545,21 +546,35 @@ function _emit_reverse_loop!(r::_RevRegion, c::_CarriedAdjoints, body::_RevRegio
 end
 
 # See `_is_known!`
-function _known_bound!(r::_RevRegion, v::Operand)::Union{Int,SSAValue,Argument}
-    return _raw(_remat_val!(r.ctx, r.b, r.block, r.am, v, _RematLoads()))
+function _known_bound!(r::_RevRegion, op::ForOp, v::Operand)::Union{Int,SSAValue,Argument}
+    return _raw(_count!(
+        r.b, r.block, op, _remat_val!(r.ctx, r.b, r.block, r.am, v, _RematLoads())))
+end
+# A bound or a step of `op` in `Int`, and an index computed from them in the type of that of `op`
+_counts_in_int(op::ForOp)::Bool = widen_type(op.iv_arg.type) === Int
+function _count!(b::SCIBuilder, block::Block, op::ForOp, v::Operand)::Operand
+    _counts_in_int(op) && return v
+    return Operand(emit!(
+        b, block, Expr(:call, GlobalRef(SIRGrad, :_to_count), _raw(v)), TypeRef(Int)))
+end
+function _index!(b::SCIBuilder, block::Block, op::ForOp, i::SSAValue)::SSAValue
+    _counts_in_int(op) && return i
+    T = TypeRef(widen_type(op.iv_arg.type))
+    return emit!(b, block, Expr(:call, GlobalRef(SIRGrad, :_to_index), T.type, i), T)
 end
 
 function _reverse_control_flow!(r::_RevRegion, idx::Int, op::ForOp, ::TypeRef,
         projections::Dict{Int,Vector{Tuple{Int,Int}}})
     (; ctx, b, block) = r
     lo_slot, n_slot, st_slot = ctx.for_slots[idx]
-    st = st_slot == 0 ? _known_bound!(r, Operand(op.step)) : _pop_int!(r, st_slot)
+    st = st_slot == 0 ? _known_bound!(r, op, Operand(op.step)) : _pop_int!(r, st_slot)
     n_iter = n_slot == 0 ?
              emit!(b, block,
-        Expr(:call, GlobalRef(SIRGrad, :_for_n_iter), _known_bound!(r, Operand(op.lower)),
-            _known_bound!(r, Operand(op.upper)), st),
+        Expr(:call, GlobalRef(SIRGrad, :_for_n_iter),
+            _known_bound!(r, op, Operand(op.lower)),
+            _known_bound!(r, op, Operand(op.upper)), st),
         TypeRef(Int)) : _pop_int!(r, n_slot)
-    lo = lo_slot == 0 ? _known_bound!(r, Operand(op.lower)) : _pop_int!(r, lo_slot)
+    lo = lo_slot == 0 ? _known_bound!(r, op, Operand(op.lower)) : _pop_int!(r, lo_slot)
 
     seeds = _output_adjoints(r, idx, length(ctx.index.loops[idx]), projections)
     c = _carried_adjoints!(r, idx, seeds, op.body)
@@ -571,8 +586,9 @@ function _reverse_control_flow!(r::_RevRegion, idx::Int, op::ForOp, ::TypeRef,
     k = next_barg!(b, TypeRef(Int))
     body = _nested(r, _copy_map(r.am, IRMap{Operand}()), _new_block(block, args))
     # The index of the original loop is computed, not recorded
-    body.am.val_map[op.iv_arg] = Operand(emit!(b, body.block,
-        Expr(:call, GlobalRef(SIRGrad, :_rev_iv), lo, n_iter, st, k), TypeRef(Int)))
+    i = emit!(b, body.block,
+        Expr(:call, GlobalRef(SIRGrad, :_rev_iv), lo, n_iter, st, k), TypeRef(Int))
+    body.am.val_map[op.iv_arg] = Operand(_index!(b, body.block, op, i))
     _pop_block_args!(body, op.body.args)
     _seed_outer!(body, c, args)
     _seed_variables!(body, c, _operands((terminator(op.body)::ContinueOp).values), args)

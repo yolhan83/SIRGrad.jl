@@ -89,7 +89,7 @@ function resolve_forward_rule(
         return _structural_rule(f, tt, config; forward = true)
     ignores_rules(f, TypeRef(argtypes)) && return :recurse
     # A rule named with `@import_chainrule` comes before those of `EnzymeRules`
-    is_imported_chainrule(f, TypeRef(argtypes)) &&
+    _takes_imported_chainrule(f, TypeRef(argtypes), true) &&
         has_frule(f, TypeRef(argtypes), config) &&
         return :chainrule
     _uses_enzyme_forward(f, TypeRef(argtypes), config) && return :enzyme

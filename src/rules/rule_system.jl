@@ -163,14 +163,13 @@ end
 """
     has_rule(f, argtypes)::Bool
 
-Whether SIRGrad has a reverse rule for this call. Those of the functions of Base in `rules/arrays` are for arrays of a GPU, and
-for broadcasts.
+Whether SIRGrad has a reverse rule for this call. Those of `rules/arrays` are for broadcasts.
 """
 function has_rule(f::FuncRef, argtypes::TypeRef)::Bool
     f.f === nothing && return false
-    if _is_supported_gpu_op(f)
+    if f.f === Base.Broadcast.materialize || f.f === Base.Broadcast.materialize!
         # An extension may have a rule for types of its package
-        return !_is_immutable_array_call(f, argtypes) && has_gpu_rule(f, argtypes) ||
+        return !_is_immutable_array_call(f, argtypes) ||
                _has_reverse_method(f, argtypes, true)
     end
     f.f isa Core.Builtin && return false
