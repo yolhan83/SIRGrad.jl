@@ -13,6 +13,8 @@ const _EXTENSION_INTERFACE = (
     :_reverse_buffer,           # extra scratch memory owned by a preparation
     :_map_seeds,                 # ordered calls with explicit workspace for each seed
     :execute_multi_pullback!,    # the same with several cotangents, read by a function given by the caller
+    :_computes_elements,         # whether a result of this type computes its elements
+    :_ElementsOf,                # a function whose result is the array of these elements
     :_start_shadows!,            # sets the shadows to zero, and allocates them again when they do not suit the arguments
     :_fits,                      # whether they do
     :_call_ad,                   # runs a closure of a plan
