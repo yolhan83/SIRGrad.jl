@@ -2,7 +2,7 @@
 
 module ForwardLazyArrays
 
-using Test, LinearAlgebra, SIRGrad, ChainRulesCore
+using Test, LinearAlgebra, SIRGrad, ChainRulesCore, StaticArrays
 import DifferentiationInterface as DI, OhMyThreads as OMT
 
 # The tangent of a `Squares(x)` holds the tangent of `x`: it is not an array of the tangents `2x * dx` of the elements
@@ -127,12 +127,26 @@ end
         x -> reshape(x, 4), x -> PermutedDimsArray(x, (2, 1)), x -> transpose(view(x, :, :)))
         tt = SIRGrad.TypeRef(Tuple{typeof(wrap(s))})
         f = SIRGrad.FuncRef(sum)
-        @test SIRGrad._is_immutable_array_call(f, tt)
+        @test SIRGrad._is_computed_array_call(f, tt, Base.get_world_counter())
         @test !SIRGrad.needs_structural_read(typeof(wrap(A)))
     end
     # Reverse mode too: the parent cannot receive a derivative
     for wrap in (adjoint, transpose, x -> reshape(x, 4)), f in (sum, s -> sum(abs2, s))
         @test DI.gradient(f ∘ wrap ∘ Squares, rev, A) ≈ DI.gradient(f ∘ squares, rev, A)
+    end
+end
+
+# The tangent of a `SVector` holds those of its elements: it keeps the rules of any array
+@testset "An array stored by value" begin
+    x, M = SVector(0.4, 1.2, 0.7), [2.0 0.3 0.1; 0.2 1.5 0.4; 0.1 0.2 1.8]
+    config = SIRGrad.SIRGradConfig(forward = true)
+    for a in (x, x * x', transpose(x), Diagonal(x))
+        @test SIRGrad.resolve_forward_rule(
+            SIRGrad.FuncRef(sum), Tuple{typeof(a)}, config) === :rule
+        @test !SIRGrad.needs_structural_read(typeof(a))
+    end
+    for f in (x -> sum(abs2, M \ x), x -> sum(abs2, sum(x * x'; dims = 1)))
+        @test DI.gradient(f, fwd, x) ≈ DI.gradient(f, fwd, Vector(x))
     end
 end
 

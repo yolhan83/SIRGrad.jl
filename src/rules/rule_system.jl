@@ -238,7 +238,8 @@ function has_forward_rule(f::FuncRef, argtypes::TypeRef)::Bool
     _forward_rule_takes_config(f, argtypes) && return true
     sig = TypeRef(Tuple{Core.Typeof(f.f),argtypes.type,Tuple})
     hasmethod(forward_rule, sig.type) || return false
-    return _takes_objects(f) || !_is_immutable_array_call(f, argtypes) ||
+    return _takes_objects(f) ||
+           !_is_computed_array_call(f, argtypes, get_world_counter()) ||
            _has_matching_method(FuncRef(forward_rule), sig, true)
 end
 # The helpers of SIRGrad and `deepcopy` handle an array as any object, without reading its elements

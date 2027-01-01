@@ -31,9 +31,7 @@ end
 function _is_readonly_active_array(T::TypeRef, world::UInt)::Bool
     T = _unwrap_type(T)
     T.type isa DataType && T.type <: AbstractArray || return false
-    # Value arrays (including ranges) have no mutable backing store to scatter into.
-    return !(T.type <: AbstractRange) && !_is_value_array(T.type) &&
-           _activity(T.type) != ACT_CONST &&
+    return !(T.type <: AbstractRange) && _activity(T.type) != ACT_CONST &&
            !_is_writable_array(T, world)
 end
 # Wrappers that define `setindex!` whatever their parent: only the parent says whether the elements are in memory
@@ -49,29 +47,32 @@ function _has_readonly_array(T::TypeRef, world::UInt)::Bool
     end
     if isconcretetype(T.type) && T.type <: _ArrayWrappers
         # The first field stores the parent, including for wrappers whose eltype is an array.
-        P = TypeRef(fieldtype(T.type, 1))
-        (_has_value_array(P) || _has_readonly_array(P, world)) && return true
+        _has_readonly_array(TypeRef(fieldtype(T.type, 1)), world) && return true
     end
     return _is_readonly_active_array(T, world) ||
            (T.type <: Union{Base.Broadcast.Broadcasted,Tuple} &&
             any(P -> _has_readonly_array(P, world), _type_params(T)))
 end
 
-function _is_immutable_array_call(
-        f::FuncRef, argtypes::TypeRef, world::UInt = get_world_counter())::Bool
+# Whether a call reads an array that computes its elements, in both modes: its tangent, or its shadow, does not hold theirs
+function _is_computed_array_call(f::FuncRef, argtypes::TypeRef, world::UInt)::Bool
     types = _type_list(argtypes.type)
-    # Elements of an array of immutable arrays, or indexing a read-only `AbstractArray` (no `setindex!`)
     if f.f === getindex || f.f === setindex!
-        isempty(types) && return false
         # `b[:] = s` reads the elements of `s`
-        f.f === setindex! && length(types) >= 2 &&
-            _has_readonly_array(types[2], world) && return true
-        return _has_value_array(types[1]) ||
-               (f.f === getindex && _has_readonly_array(types[1], world))
+        k = f.f === getindex ? 1 : 2
+        return length(types) >= k && _has_readonly_array(types[k], world)
     end
-    return (any(_has_value_array, types) ||
-            any(T -> _has_readonly_array(T, world), types)) &&
+    return any(T -> _has_readonly_array(T, world), types) &&
            !any(_type_contains_gpu, types)
+end
+# For reverse mode: an array such as a `SVector` has no shadow to write in either. Its tangent holds those of its elements, so
+# that the rules of forward mode are right for it.
+function _is_immutable_array_call(f::FuncRef, argtypes::TypeRef)::Bool
+    _is_computed_array_call(f, argtypes, get_world_counter()) && return true
+    types = _type_list(argtypes.type)
+    f.f === getindex || f.f === setindex! ||
+        return any(_has_value_array, types) && !any(_type_contains_gpu, types)
+    return !isempty(types) && _has_value_array(types[1])
 end
 
 # Generic element rules require an indexable tangent in forward and a writable shadow in reverse.
@@ -133,5 +134,5 @@ function resolve_call_rule(
 end
 
 "Whether reading an element needs the derivative of the array access."
-needs_structural_read(A::Type{<:AbstractArray}) = _is_immutable_array_call(
-    FuncRef(getindex), TypeRef(Tuple{A,Int}))
+needs_structural_read(A::Type{<:AbstractArray}) = _has_readonly_array(
+    TypeRef(A), get_world_counter())

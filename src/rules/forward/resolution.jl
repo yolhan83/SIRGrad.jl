@@ -85,7 +85,7 @@ function resolve_forward_rule(
         return rule === :enzyme ? :transposed_enzyme :
                rule === :chainrule ? :transposed_chainrule : :recurse
     end
-    _is_immutable_array_call(f, tt, world) &&
+    _is_computed_array_call(f, tt, world) &&
         return _structural_rule(f, tt, config; forward = true)
     ignores_rules(f, TypeRef(argtypes)) && return :recurse
     # A rule named with `@import_chainrule` comes before those of `EnzymeRules`
