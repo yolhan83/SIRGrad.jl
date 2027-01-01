@@ -138,7 +138,7 @@ end
     @test DI.gradient(x -> 2sum(_FrVector(x); dims = 1)[1], backend, x) == [2, 2]
     for c in (find_rules(sum, _FrReadOnly(x); backend),
         find_rules(Core.kwcall, (; dims = 1), sum, _FrReadOnly(x); backend))
-        @test _fr_sources(c)[1:2] == [:EnzymeRules, :SIRGrad]
+        @test _fr_sources(c)[1] == :EnzymeRules && !(:SIRGrad in _fr_sources(c))
     end
     for f in (x -> 2sum(_FrReadOnly(x)), x -> 2sum(_FrReadOnly(x); dims = 1)[1]),
         k in (1, 2)

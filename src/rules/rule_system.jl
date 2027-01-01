@@ -228,10 +228,23 @@ function _rule_arguments(m::Method)::TypeRef
         Tuple{ps[end - 2],ps[end - 1]}, m.sig))
 end
 
+"""
+    has_forward_rule(f, argtypes)::Bool
+
+Same as [`has_rule`](@ref) in forward mode. The rules of SIRGrad for the functions of Base read the elements of the tangents:
+an array that computes its own only takes those of its package.
+"""
 function has_forward_rule(f::FuncRef, argtypes::TypeRef)::Bool
-    return hasmethod(
-        forward_rule, Tuple{Core.Typeof(f.f),argtypes.type,Tuple}) ||
-           _forward_rule_takes_config(f, argtypes)
+    _forward_rule_takes_config(f, argtypes) && return true
+    sig = TypeRef(Tuple{Core.Typeof(f.f),argtypes.type,Tuple})
+    hasmethod(forward_rule, sig.type) || return false
+    return _takes_objects(f) || !_is_immutable_array_call(f, argtypes) ||
+           _has_matching_method(FuncRef(forward_rule), sig, true)
+end
+# The helpers of SIRGrad and `deepcopy` handle an array as any object, without reading its elements
+function _takes_objects(f::FuncRef)::Bool
+    return f.f isa Core.Builtin || f.f === deepcopy ||
+           f.f isa Function && _module_of(TypeRef(typeof(f.f))) === (@__MODULE__)
 end
 function _forward_rule_takes_config(f::FuncRef, argtypes::TypeRef)::Bool
     return hasmethod(

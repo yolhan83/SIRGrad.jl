@@ -121,15 +121,18 @@ end
     @test DI.gradient(f ∘ Squares, fwd, M) ≈ DI.gradient(f ∘ squares, fwd, M)
 end
 
-@testset "Only forward reads follow the parent of a writable view" begin
+@testset "The parent of a wrapper says whether its elements are computed" begin
     s = Squares(A)
     for wrap in (adjoint, transpose, Symmetric, x -> view(x, :, :),
         x -> reshape(x, 4), x -> PermutedDimsArray(x, (2, 1)), x -> transpose(view(x, :, :)))
         tt = SIRGrad.TypeRef(Tuple{typeof(wrap(s))})
         f = SIRGrad.FuncRef(sum)
-        @test !SIRGrad._is_immutable_array_call(f, tt)
-        @test SIRGrad._is_immutable_array_call(f, tt; forward = true)
+        @test SIRGrad._is_immutable_array_call(f, tt)
         @test !SIRGrad.needs_structural_read(typeof(wrap(A)))
+    end
+    # Reverse mode too: the parent cannot receive a derivative
+    for wrap in (adjoint, transpose, x -> reshape(x, 4)), f in (sum, s -> sum(abs2, s))
+        @test DI.gradient(f ∘ wrap ∘ Squares, rev, A) ≈ DI.gradient(f ∘ squares, rev, A)
     end
 end
 

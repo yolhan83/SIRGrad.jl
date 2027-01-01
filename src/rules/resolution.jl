@@ -36,42 +36,41 @@ function _is_readonly_active_array(T::TypeRef, world::UInt)::Bool
            _activity(T.type) != ACT_CONST &&
            !_is_writable_array(T, world)
 end
-# A standard view can define setindex! even when its parent is read-only. Only forward
-# reads follow the parent here. Reverse selects its scatter strategy on the outer type.
-const _ForwardViews = Union{_Transposed,Symmetric,Hermitian,UpperTriangular,
+# Wrappers that define `setindex!` whatever their parent: only the parent says whether the elements are in memory
+const _ArrayWrappers = Union{_Transposed,Symmetric,Hermitian,UpperTriangular,
     LowerTriangular,UnitUpperTriangular,UnitLowerTriangular,
     SubArray,Base.ReshapedArray,PermutedDimsArray}
-function _has_readonly_array(T::TypeRef, world::UInt, forward::Bool = false)::Bool
+function _has_readonly_array(T::TypeRef, world::UInt)::Bool
     T = _unwrap_type(T)
     T.type isa DataType || return false
     # A reduction can read through a collection of arrays, e.g. reduce(vcat, xs).
-    if forward && T.type <: Array{<:AbstractArray} && isconcretetype(T.type)
-        return _has_readonly_array(TypeRef(_eltype(T.type)), world, true)
+    if T.type <: Array{<:AbstractArray} && isconcretetype(T.type)
+        return _has_readonly_array(TypeRef(_eltype(T.type)), world)
     end
-    if forward && isconcretetype(T.type) && T.type <: _ForwardViews
+    if isconcretetype(T.type) && T.type <: _ArrayWrappers
         # The first field stores the parent, including for wrappers whose eltype is an array.
         P = TypeRef(fieldtype(T.type, 1))
-        (_has_value_array(P) || _has_readonly_array(P, world, true)) && return true
+        (_has_value_array(P) || _has_readonly_array(P, world)) && return true
     end
     return _is_readonly_active_array(T, world) ||
            (T.type <: Union{Base.Broadcast.Broadcasted,Tuple} &&
-            any(P -> _has_readonly_array(P, world, forward), _type_params(T)))
+            any(P -> _has_readonly_array(P, world), _type_params(T)))
 end
 
 function _is_immutable_array_call(
-        f::FuncRef, argtypes::TypeRef, world::UInt = get_world_counter(); forward::Bool = false)::Bool
+        f::FuncRef, argtypes::TypeRef, world::UInt = get_world_counter())::Bool
     types = _type_list(argtypes.type)
     # Elements of an array of immutable arrays, or indexing a read-only `AbstractArray` (no `setindex!`)
     if f.f === getindex || f.f === setindex!
         isempty(types) && return false
-        # Forward slice assignment can read a structural source into an ordinary destination.
-        forward && f.f === setindex! && length(types) >= 2 &&
-            _has_readonly_array(types[2], world, true) && return true
+        # `b[:] = s` reads the elements of `s`
+        f.f === setindex! && length(types) >= 2 &&
+            _has_readonly_array(types[2], world) && return true
         return _has_value_array(types[1]) ||
-               (f.f === getindex && _has_readonly_array(types[1], world, forward))
+               (f.f === getindex && _has_readonly_array(types[1], world))
     end
     return (any(_has_value_array, types) ||
-            any(T -> _has_readonly_array(T, world, forward), types)) &&
+            any(T -> _has_readonly_array(T, world), types)) &&
            !any(_type_contains_gpu, types)
 end
 
@@ -135,4 +134,4 @@ end
 
 "Whether reading an element needs the derivative of the array access."
 needs_structural_read(A::Type{<:AbstractArray}) = _is_immutable_array_call(
-    FuncRef(getindex), TypeRef(Tuple{A,Int}); forward = true)
+    FuncRef(getindex), TypeRef(Tuple{A,Int}))

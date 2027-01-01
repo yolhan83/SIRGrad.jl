@@ -79,28 +79,14 @@ function resolve_forward_rule(
         end
     end
     _starts_from_object(f, TypeRef(argtypes)) && return :recurse
-    if !(f.f isa Core.Builtin) && _is_immutable_array_call(f, tt, world; forward = true)
-        # Configured rules control their reads. Internal helpers and deepcopy operate on
-        # whole objects, and an extension can supply a rule for its representation.
-        if own
-            (_forward_rule_takes_config(f, tt) || f.f === deepcopy ||
-             _module_of(TypeRef(Core.Typeof(f.f))) === (@__MODULE__) ||
-             _has_matching_method(FuncRef(forward_rule),
-                 TypeRef(Tuple{Core.Typeof(f.f),tt.type,Tuple}), true)) &&
-                return :rule
-            !config.reverse_rules && _kw_enzyme_rule(f, tt, config, true) === :enzyme &&
-                return :enzyme
-        end
-        config.reverse_rules ||
-            return _structural_rule(f, tt, config; forward = true)
-    elseif own
-        return :rule
-    end
+    own && return :rule
     if config.reverse_rules
         rule = resolve_call_rule(f, TypeRef(argtypes), config)
         return rule === :enzyme ? :transposed_enzyme :
                rule === :chainrule ? :transposed_chainrule : :recurse
     end
+    _is_immutable_array_call(f, tt, world) &&
+        return _structural_rule(f, tt, config; forward = true)
     ignores_rules(f, TypeRef(argtypes)) && return :recurse
     # A rule named with `@import_chainrule` comes before those of `EnzymeRules`
     is_imported_chainrule(f, TypeRef(argtypes)) &&
