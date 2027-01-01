@@ -470,14 +470,18 @@ function _outer(cfg, args, sh, dxs, mapper, dest)
     ts = IdDict{Any,Any}()
     inputs = SG.argument_tangents(cfg, args, dxs[3])
     shadows = SG.argument_tangents(cfg, sh, dxs[4])
-    if args[1] isa NamedTuple
-        _seed_kw_fwd!(cfg, ts, args[1], inputs[1])
-        sh[1] isa NamedTuple && _seed_kw_fwd!(cfg, ts, sh[1], shadows[1])
-    end
     for (xs, ds) in ((args, inputs), (sh, shadows))
         for (k, (x, d)) in enumerate(zip(xs, ds))
             if x isa AbstractArray && !(x isa IndexSource)
                 _seed_array!(ts, x, d, z -> _parent_tangent(cfg, z))
+            elseif k == 1 && x isa NamedTuple && d !== nothing
+                # Only buffers are shared with the kernels. The reverse rule checks scalar keywords.
+                for name in keys(x)
+                    a = getfield(x, name)
+                    a isa AbstractGPUArray || continue
+                    ts[a] = SG.from_directions(
+                        cfg, map(v -> getfield(v, name), SG.directions(cfg, d)))
+                end
             elseif k == mapper && x !== nothing
                 ts[x] = d
             end
