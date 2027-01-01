@@ -24,7 +24,19 @@ function _modified_arguments(
     return sort!(unique!(found))
 end
 
-# Same for a call that takes a rule of ChainRules in reverse mode. ChainRules.jl itself only has such rules for `rand!`,
+# Whether a function may write into an argument, or call code that may: what is not proven counts
+function _may_modify_arguments(
+        f::FuncRef, argtypes::TypeRef, config::SIRGradConfig, world::UInt)::Bool
+    tt = _call_signature(f, argtypes)
+    Base.isdispatchtuple(tt.type) || return true
+    summary = _memory_summary(tt, config, world)
+    summary.known && isempty(summary.dynamic) || return true
+    any(s -> s.kind == _SITE_ARG, summary.maybe) && return true
+    return any(
+        a -> (a.write || a.proven) && a.site.kind == _SITE_ARG, summary.accesses)
+end
+
+# Same as `_modified_arguments` for a call that takes a rule of ChainRules in reverse mode. ChainRules.jl itself only has such rules for `rand!`,
 # `randn!` and `randexp!`, which SIRGrad replaces before (`_random_fill!`), and for arrays without derivative.
 function _modified_by_rule(
         f::FuncRef, argtypes::TypeRef, config::SIRGradConfig, world::UInt)::Vector{Int}

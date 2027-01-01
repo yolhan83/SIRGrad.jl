@@ -8,12 +8,17 @@
 Result of `prepare_pushforward`: a compiled plan and the tangent buffers of the mutable contexts.
 Not thread-safe when contexts are mutated; use one per task.
 """
-struct ForwardADPrep{InPlace,P<:AbstractForwardADPlan,S<:Tuple}
+struct ForwardADPrep{
+    InPlace,P<:AbstractForwardADPlan,S<:Tuple,E<:Union{Nothing,SIRGradConfig}}
     plan::P
     context_tangents::S
+    elements::E               # the configuration, when the result may be an array that computes its elements
 end
-function ForwardADPrep{I}(plan::P, s::S) where {I,P<:AbstractForwardADPlan,S<:Tuple}
-    ForwardADPrep{I,P,S}(plan, s)
+function ForwardADPrep{I}(plan::P,
+        s::S,
+        elements::E = nothing) where {
+        I,P<:AbstractForwardADPlan,S<:Tuple,E<:Union{Nothing,SIRGradConfig}}
+    ForwardADPrep{I,P,S,E}(plan, s, elements)
 end
 
 # Select a cached entry point without copying the context buffers.
@@ -24,7 +29,7 @@ end
 @inline _tangent_prep(p::ForwardADPrep{true}) = p
 @inline _tangent_prep(p::ForwardADPrep{false,<:_TangentOnly}) = p
 @inline _tangent_prep(p::ForwardADPrep{false}) = ForwardADPrep{false}(
-    _TangentOnly(p.plan.tangent_closure, p.plan.modified), p.context_tangents)
+    _TangentOnly(p.plan.tangent_closure, p.plan.modified), p.context_tangents, p.elements)
 
 # Contexts are constant, but a mutable one may be used as a scratch buffer and then needs a tangent
 @inline _context_tangent(c) = isbits(c) ? nothing : zero_tangent(c)
@@ -101,7 +106,13 @@ Base.@constprop :aggressive function _prepare_forward(
     mask = (false, map(a -> !_is_fwd_inactive(typeof(a)), args)...,
         map(!isnothing, ctx_tangents)...)
     plan = _entry_forward_plan(tt, mask, config)
-    return ForwardADPrep{I}(plan, ctx_tangents)
+    return ForwardADPrep{I}(
+        plan, ctx_tangents, !I && _may_compute_elements(plan.ret_type) ? config : nothing)
+end
+# A type that is not inferred is only known with the result
+function _may_compute_elements(R::TypeRef)::Bool
+    Base.isconcretetype(widen_type(R.type)) && return _computes_elements(R)
+    return typeintersect(R.type, AbstractArray) !== Union{}
 end
 
 """
@@ -208,6 +219,16 @@ end
     return _is_value_type(D) ? d : deepcopy(d)
 end
 
+@inline _with_elements(::Nothing, result) = result
+@inline _with_elements(config::SIRGradConfig, (y, dy)::Tuple) = (
+    y, _element_tangents(config, y, dy))
+@inline _element_tangents(::SIRGradConfig, y, dy) = dy
+@inline _element_tangents(::SIRGradConfig, ::StridedArray, dy) = dy
+function _element_tangents(config::SIRGradConfig, y::AbstractArray, dy)
+    needs_structural_read(typeof(y)) || return dy
+    return forward_call(config, _elements, nothing, (y,), (dy,))[2]
+end
+
 @inline function execute_forward!(
         prep::ForwardADPrep{false}, f::F, x, dx, contexts::Vararg{Any,N}) where {F,N}
     _check_tangent(x, dx)
@@ -215,7 +236,8 @@ end
     s = map(reset_tangent, _forward_context_tangents(prep, (f, x, dx, ctx)))
     call(d) = prep.plan.closure(f, x, ctx..., nothing, d, s...)
     d = to_tangent(x, dx)
-    return _modifies(prep.plan, 2) ? _call_and_restore(call, prep.plan, x, d) : call(d)
+    return _with_elements(prep.elements,
+        _modifies(prep.plan, 2) ? _call_and_restore(call, prep.plan, x, d) : call(d))
 end
 
 # `dy` is the tangent of `y` on input and is overwritten by the result
@@ -240,7 +262,8 @@ end
         _forward_context_tangents(prep, (f, x, dx, ctx)))
     call(d) = prep.plan.closure(f, x, ctx..., nothing, d, s...)
     d = to_tangent_batch(Val(B), x, dx)
-    return _modifies(prep.plan, 2) ? _call_and_restore(call, prep.plan, x, d) : call(d)
+    return _with_elements(prep.elements,
+        _modifies(prep.plan, 2) ? _call_and_restore(call, prep.plan, x, d) : call(d))
 end
 
 @inline function execute_forward_inplace_batch!(

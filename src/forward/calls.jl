@@ -596,8 +596,10 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
     is_concrete = Base.isdispatchtuple(Tuple{FT.type,_raw_types(c.types)...})
     rule = c.fn.f === nothing ? :recurse :
            resolve_forward_rule(c.fn, argts.type, b.config, b.world)
-    # A rule of ChainRules for abstract types may hide a better one for the types met at run time
-    rule in (:chainrule, :transposed_chainrule) && !is_concrete && (rule = :recurse)
+    # An external rule can intersect an abstract signature without applying to the
+    # actual arguments. Resolve it at run time before selecting a batch width.
+    rule in (:chainrule, :transposed_chainrule, :enzyme) && !is_concrete &&
+        (rule = :recurse)
     if !_is_nothing(precision)
         is_concrete ||
             _throw_unsupported_forward("`setprecision` of a function whose type is not inferred")
@@ -743,6 +745,9 @@ function _forward_by_rule!(c::_FwdCall, argts::TypeRef)
         d -> !_is_nothing(d) && _is_unit_triangular_tangent(_emitted_type(c.b, d)), c.ds)
     if unit
         _emit_rule!(c, _entry_rule, _entry_rule_batch, Operand[], Operand[c.f])
+    elseif _is_batched(c.b) &&
+           _prefers_one_direction(c.fn, argts, c.b.config, c.b.world)
+        _emit_rule!(c, forward_rule, _rule_by_lanes, Operand[], Operand[c.f])
     else
         _emit_rule!(c, forward_rule, forward_rule, Operand[], Operand[c.f])
     end

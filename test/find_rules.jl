@@ -29,10 +29,28 @@ struct _FrVector <: AbstractVector{Float64}
 end
 Base.size(x::_FrVector) = size(x.v)
 Base.getindex(x::_FrVector, i::Int) = x.v[i]
+Base.setindex!(x::_FrVector, a, i::Int) = (x.v[i] = a)
+# A structural tangent needs a rule that knows the fields of the read-only array.
+struct _FrReadOnly <: AbstractVector{Float64}
+    v::Vector{Float64}
+end
+Base.size(x::_FrReadOnly) = size(x.v)
+Base.getindex(x::_FrReadOnly, i::Int) = x.v[i]
 function EnzymeRules.forward(
         ::EnzymeRules.FwdConfig, ::EnzymeCore.Const{typeof(sum)}, ::Type,
         x::EnzymeCore.Annotation{_FrVector}; dims = :)
     error("the rule of EnzymeRules is used")
+end
+const _fr_reads = Ref(0)
+function EnzymeRules.forward(
+        ::EnzymeRules.FwdConfig, ::EnzymeCore.Const{typeof(sum)}, ::Type,
+        x::EnzymeCore.Annotation{_FrReadOnly}; dims = :)
+    _fr_reads[] += 1
+    y = sum(x.val.v; dims)
+    tangent(d) = sum(d.v; dims)
+    return x isa EnzymeCore.BatchDuplicated ?
+           EnzymeCore.BatchDuplicated(y, map(tangent, x.dval)) :
+           EnzymeCore.Duplicated(y, tangent(x.dval))
 end
 _fr_imported(x::Float64) = _fr_both(x)
 ChainRulesCore.rrule(::typeof(_fr_imported), x::Float64) = rrule(_fr_both, x)
@@ -110,7 +128,7 @@ end
     end
 end
 
-@testset "The rules of SIRGrad come before those of EnzymeRules" begin
+@testset "Only compatible SIRGrad rules take priority over EnzymeRules" begin
     x, backend = [1.0, 2.0], AutoSIRGradForward()
     for c in (find_rules(sum, _FrVector(x); backend),
         find_rules(Core.kwcall, (; dims = 1), sum, _FrVector(x); backend))
@@ -118,6 +136,24 @@ end
     end
     @test DI.gradient(x -> 2sum(_FrVector(x)), backend, x) == [2, 2]
     @test DI.gradient(x -> 2sum(_FrVector(x); dims = 1)[1], backend, x) == [2, 2]
+    for c in (find_rules(sum, _FrReadOnly(x); backend),
+        find_rules(Core.kwcall, (; dims = 1), sum, _FrReadOnly(x); backend))
+        @test _fr_sources(c)[1] == :EnzymeRules && !(:SIRGrad in _fr_sources(c))
+    end
+    for f in (x -> 2sum(_FrReadOnly(x)), x -> 2sum(_FrReadOnly(x); dims = 1)[1]),
+        k in (1, 2)
+
+        _fr_reads[] = 0
+        @test DI.gradient(f, AutoSIRGradForward(; chunksize = k), x) == [2, 2]
+        @test _fr_reads[] == 2 ÷ k
+    end
+    # The same abstract call site can receive a different array at run time.
+    dynamic_sum(a) = sum(Any[a][1])::Float64
+    _fr_reads[] = 0
+    @test DI.gradient(dynamic_sum, backend, x) == [1, 1]
+    @test _fr_reads[] == 0
+    @test DI.gradient(dynamic_sum ∘ _FrReadOnly, backend, x) == [1, 1]
+    @test _fr_reads[] == 1
 end
 
 @testset "The rules that a derivative takes" begin
