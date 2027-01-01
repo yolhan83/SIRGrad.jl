@@ -158,7 +158,18 @@ end
         return sum(a)
     end
     splat(x) = -(Backwards(x)...)
-    for (f, y, g) in ((overwritten, 20, [36, 0]), (splat, 5, [-4, 6])),
+    # OhMyThreads goes through the array with `iterate` when one task reads all of it, and with the indices in the other cases
+    w = [1.0, 10.0]
+    serial, one_chunk = OMT.SerialScheduler(), OMT.DynamicScheduler(; nchunks = 1)
+    greedy = OMT.GreedyScheduler(; ntasks = 2)
+    mapped(x) = first(OMT.tmap(identity, Backwards(x); scheduler = serial))
+    chunked(x) = first(OMT.tmap(identity, Backwards(x); scheduler = one_chunk))
+    reduced(x) = OMT.tmapreduce(identity, (a, b) -> a, Backwards(x); scheduler = serial)
+    pairs_of(scheduler) = x -> OMT.tmapreduce(*, +, Backwards(x), w; scheduler)
+    for (f, y, g) in ((overwritten, 20, [36, 0]), (splat, 5, [-4, 6]),
+            (mapped, 9, [0, 6]), (chunked, 4, [4, 0]), (reduced, 9, [0, 6]),
+            (pairs_of(serial), 49, [40, 6]), (pairs_of(one_chunk), 49, [40, 6]),
+            (pairs_of(greedy), 49, [40, 6])),
         backend in (fwd, AutoSIRGradForward(; chunksize = 1))
 
         value, gradient = DI.value_and_gradient(f, backend, v)
