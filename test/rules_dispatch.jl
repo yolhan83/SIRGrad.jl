@@ -395,6 +395,21 @@ end
     @test _audit_copy_calls[] == 1
 end
 
+# Rules that compute in another precision, or in real numbers: their pullback only takes a number of this type
+@noinline _wider_rule(x) = x * x
+@noinline _real_rule(x) = complex(x * x, zero(x))
+function ChainRulesCore.rrule(::typeof(_wider_rule), x::Float32)
+    return Float64(x * x), (dy::Float64) -> (NoTangent(), Float32(2x * dy))
+end
+function ChainRulesCore.rrule(::typeof(_real_rule), x::Float64)
+    return x * x, (dy::Float64) -> (NoTangent(), 2x * dy)
+end
+@testset "rrule whose result is another type of number" begin
+    backend = AutoSIRGrad(; chainrules_warn = false)
+    @test DI.gradient(x -> 2.0f0 * _wider_rule(x[1]), backend, Float32[3]) == Float32[12]
+    @test DI.gradient(x -> real((2.0 + 1.0im) * _real_rule(x[1])), backend, [3.0]) == [12]
+end
+
 # The result of an `rrule` that shares the memory of an argument, and in which the code writes later: the rule does not
 # see the write. An explicit error, which names `@ignore_rules`; with it, the code of the function is differentiated.
 _audit_first2(x) = view(x, 1:2)

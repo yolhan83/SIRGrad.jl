@@ -132,6 +132,7 @@ end
 _ConvertedPullback{R}(pb::P) where {R,P} = _ConvertedPullback{R,P}(pb)
 (p::_ConvertedPullback{R})(dy) where {R} = p.pullback(_as_result(R, dy))
 @inline _as_result(::Type{R}, dy::AbstractArray) where {R<:AbstractArray} = convert(R, dy)
+@inline _as_result(::Type{R}, dy::Number) where {R<:Number} = ChainRulesCore.ProjectTo(zero(R))(dy)
 @inline _as_result(::Type, dy) = dy
 @inline function chainrule_fwd(
         rcfg::SIRGradRuleConfig, c::_ConvertedRule{Y}, args...) where {Y}
