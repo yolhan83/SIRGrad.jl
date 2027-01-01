@@ -326,12 +326,6 @@ end
 function _is_opaque(f::FuncRef, argtypes::TypeRef)::Bool
     return Base.invokelatest(is_opaque, f.f, argtypes.type)::Bool
 end
-# See `reads_elements`
-function _read_positions(f::FuncRef, argtypes::TypeRef)::Vector{Int}
-    return Int[k
-               for k in Base.invokelatest(
-        reads_elements, f.f, argtypes.type)::Tuple{Vararg{Int}}]
-end
 # See `reads_back`
 function _reads_back(f::FuncRef, argtypes::TypeRef)::Bool
     return Base.invokelatest(reads_back, f.f, argtypes.type)::Bool

@@ -25,9 +25,9 @@ using SIRGrad: ReverseConfig, SIRGradConfig, CalledRecord, ACT_CONST, ACT_ACTIVE
                ACT_DUPLICATED,
                by_value, must_restore, result_shadow, called_plan, record_call, replay_call,
                argument_activity, passed_shadow, private_shadow, add_shadow!, add_cotangent,
-               called_effects, called_derivative, full_tangents, directions,
+               called_effects, called_derivative, full_tangent, full_tangents, directions,
                from_directions,
-               make_shadow, is_inactive_type, zero_tangent, SimilarCall
+               make_shadow, is_inactive_type, computes_elements, zero_tangent, SimilarCall
 
 const OMT = OhMyThreads.Implementation
 const _Internals = OMT.ChunkSplitters.Internals
@@ -1117,24 +1117,58 @@ end
  Forward mode: OhMyThreads runs the function that gives the value and the derivative
 =#
 
-struct _WithTangent{D,A<:Tuple,DA<:Tuple}
+# How to read an element of an array and its tangent: see `_read`
+struct _Stored end
+struct _WithTangent{D,R,A<:Tuple,DA<:Tuple}
     derivative::D
+    reads::R
     values::A
     tangents::DA
 end
-@inline (w::_WithTangent)(k::Int) = w.derivative(
-    map(A -> A[k], w.values), map(d -> _entry(d, k), w.tangents))
-@inline (w::_WithTangent)(task::Int, k::Int) = w.derivative(
-    (task, map(A -> A[k], w.values)...), (nothing, map(d -> _entry(d, k), w.tangents)...))
+@inline function (w::_WithTangent)(k::Int)
+    entries = _entries(w, k)
+    return w.derivative(map(first, entries), map(last, entries))
+end
+@inline function (w::_WithTangent)(task::Int, k::Int)
+    entries = _entries(w, k)
+    return w.derivative(
+        (task, map(first, entries)...), (nothing, map(last, entries)...))
+end
+# Each element and its tangent, when the function needs them: it may have changed the memory that the array reads
+@inline _entries(w::_WithTangent, k::Int) = map(
+    (read, A, d) -> read(A, d, k), w.reads, w.values, w.tangents)
+@inline _entries(w::_WithTangent{<:Any,<:Tuple{Vararg{_Stored}}}, k::Int) = map(
+    tuple, map(A -> A[k], w.values), map(d -> _entry(d, k), w.tangents))
 _inner_tangent(::Nothing) = nothing
 _inner_tangent(df::WithTaskIndex) = df.f
 function _inner_tangent(df::SIRGrad.TangentBatch)
     SIRGrad.TangentBatch(map(_inner_tangent, df.vals))
 end
+# The tangent of most arrays holds those of their elements. One that computes its elements, as `a[i]^2`, has a tangent of another form:
+# this read is differentiated as in any code.
+@inline (::_Stored)(A, d, k::Int) = (A[k], _entry(d, k))
 @inline _entry(::Nothing, k::Int) = nothing
 @inline _entry(d, k::Int) = d[k]
 @inline _entry(d::SIRGrad.TangentBatch, k::Int) = SIRGrad.TangentBatch(map(
     A -> A[k], d.vals))
+struct _Differentiated{D}
+    config::SIRGradConfig
+    derivative::D
+end
+@inline function (r::_Differentiated)(A, d, k::Int)
+    y, dy = r.derivative((A, k), (d, nothing))
+    return (y, full_tangent(r.config, y, dy))
+end
+# Known by their type, without looking for their methods
+const _StoredArray = Union{StridedArray,Adjoint{<:Any,<:StridedArray},
+    Transpose{<:Any,<:StridedArray}}
+function _read(config::SIRGradConfig, A, d)
+    (d === nothing || A isa _StoredArray || !computes_elements(typeof(A))) &&
+        return _Stored()
+    return _Differentiated(config,
+        called_derivative(
+            config, getindex, nothing, Tuple{typeof(A),Int}, (true, false)))
+end
 
 function _with_tangent(config::SIRGradConfig, f, df, As::Tuple, dAs::Tuple)
     values = map(A -> A isa _Chunks ? collect(A) : _from_one(A), As)
@@ -1145,13 +1179,14 @@ function _with_tangent(config::SIRGradConfig, f, df, As::Tuple, dAs::Tuple)
                 x -> x isa _Chunks ? collect(x) : _from_one(x), directions(config, d)))
     end
     active = map(!isnothing, tangents)
+    reads = map((A, d) -> _read(config, A, d), values, tangents)
     f isa WithTaskIndex && return WithTaskIndex(_WithTangent(
         called_derivative(config, f.f, _inner_tangent(df),
             Tuple{Int,map(eltype, values)...}, (false, active...)),
-        values, tangents))
+        reads, values, tangents))
     return _WithTangent(
         called_derivative(config, f, df, Tuple{map(eltype, values)...}, active),
-        values, tangents)
+        reads, values, tangents)
 end
 
 _direction(config::SIRGradConfig, x, d) = d
@@ -1276,11 +1311,6 @@ function _reduce_pair(r::_Reduction, op, a, da, b, db)
 end
 
 for (G, Args, KwArgs) in _Signatures
-    # The arrays that it goes through, and not the one that `tmap!` fills
-    first_read = G === typeof(tmap) || G === typeof(tforeach) ? 2 : 3
-    @eval SIRGrad.reads_elements(::$G, ::Type{T}) where {T<:$Args} = Tuple(($first_read):fieldcount(T))
-    @eval SIRGrad.reads_elements(::typeof(Core.kwcall), ::Type{T}) where {T<:$KwArgs} = Tuple(($(first_read +
-                                                                                                 2)):fieldcount(T))
     @eval function SIRGrad.forward_rule(config::SIRGradConfig, g::$G, xs::$Args, dxs::Tuple)
         return _pushforward(
             g, config, _call(g, xs), xs, full_tangents(config, xs, dxs), nothing)

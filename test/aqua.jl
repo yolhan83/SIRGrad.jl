@@ -25,8 +25,7 @@ import DifferentiationInterface, ComponentArrays
     omt = Base.get_extension(SIRGrad, :SIRGradOhMyThreadsExt)
     Aqua.test_piracies(omt;
         treat_as_own = [
-            SIRGrad.augmented_rule, SIRGrad.reverse_rule, SIRGrad.forward_rule, SIRGrad.behaves_like,
-            SIRGrad.reads_elements])
+            SIRGrad.augmented_rule, SIRGrad.reverse_rule, SIRGrad.forward_rule, SIRGrad.behaves_like])
     Aqua.test_ambiguities(omt)
 end
 

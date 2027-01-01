@@ -29,6 +29,19 @@ function SIRGrad.forward_rule(::typeof(sum), xs::Tuple{Ruled}, dxs::Tuple)
         sum(abs2, xs[1].a), 20dot(xs[1].a, dxs[1].a))
 end
 total(r) = sum(r)
+# Every element reads the first number
+struct First <: AbstractVector{Float64}
+    a::Vector{Float64}
+end
+Base.size(f::First) = size(f.a)
+Base.getindex(f::First, i::Int) = f.a[1]^2
+# From the last element to the first one
+struct Backwards <: AbstractVector{Float64}
+    a::Vector{Float64}
+end
+Base.size(b::Backwards) = size(b.a)
+Base.getindex(b::Backwards, i::Int) = b.a[i]^2
+Base.iterate(b::Backwards, i = length(b)) = i < 1 ? nothing : (b[i], i - 1)
 # Writable, with such an array in a field that `getindex` does not read
 struct Buffer{T,A} <: AbstractVector{T}
     data::Vector{T}
@@ -133,6 +146,23 @@ end
             @test y ≈ g(v)
             @test collect(dys) ≈ DI.gradient(g, fwd, v)[1:k]
         end
+    end
+end
+
+@testset "The elements are read when the program reads them" begin
+    v = [2.0, 3.0]
+    # The first write changes what the next ones read
+    function overwritten(x)
+        a = copy(x)
+        OMT.tmap!(identity, a, First(a); scheduler = OMT.SerialScheduler())
+        return sum(a)
+    end
+    splat(x) = -(Backwards(x)...)
+    for (f, y, g) in ((overwritten, 20, [36, 0]), (splat, 5, [-4, 6])),
+        backend in (fwd, AutoSIRGradForward(; chunksize = 1))
+
+        value, gradient = DI.value_and_gradient(f, backend, v)
+        @test value ≈ y && gradient ≈ g
     end
 end
 

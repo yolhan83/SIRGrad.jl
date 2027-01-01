@@ -14,10 +14,8 @@ _clear_forward_rules!() = (empty!(_FWD_RULE_CACHE); nothing)
 
 function _forward_call_rule(config::SIRGradConfig, f, xs::Tuple, d::Tuple)
     argtypes = TypeRef(Tuple{map(Core.Typeof, xs)...})
-    if _forward_rule_takes_config(FuncRef(f), argtypes)
-        read = _elements_and_tangents(config, xs, d, _read_positions(FuncRef(f), argtypes))
-        return forward_rule(config, f, map(first, read), map(last, read))
-    end
+    _forward_rule_takes_config(FuncRef(f), argtypes) &&
+        return forward_rule(config, f, xs, d)
     config.width == 1 && return forward_rule(f, xs, _entry_tangents(f, d))
     _prefers_one_direction(FuncRef(f), argtypes, config, get_world_counter()) ?
     _rule_by_lanes(Val(config.width), f, xs, d) :
@@ -33,19 +31,17 @@ function _forward_call_enzyme(
     enzyme_forward_batch(Val(config.width), f, dfm, R, xs, d)
 end
 # See `_read_elements`
-function _elements_and_tangents(
-        config::SIRGradConfig, xs::Tuple, d::Tuple, positions = eachindex(xs))
-    return ntuple(Val(length(xs))) do k
-        x, dx = xs[k], d[k]
-        k in positions && dx !== nothing && x isa AbstractArray &&
+function _element_tangents(config::SIRGradConfig, xs::Tuple, d::Tuple)
+    return map(xs, d) do x, dx
+        dx !== nothing && x isa AbstractArray &&
             _computes_elements(TypeRef(typeof(x)), get_world_counter()) ?
-        forward_call(config, _read_elements, nothing, (x,), (dx,)) : (x, dx)
+        forward_call(config, _read_elements, nothing, (x,), (dx,))[2] : dx
     end
 end
 function _forward_call_chainrule(config::SIRGradConfig, f, dfm, xs::Tuple, d::Tuple)
     argtypes = TypeRef(Tuple{map(Core.Typeof, xs)...})
     _needs_elements(FuncRef(f), argtypes, config) &&
-        (d = map(last, _elements_and_tangents(config, xs, d)))
+        (d = _element_tangents(config, xs, d))
     rcfg = SIRGradForwardRuleConfig(config)
     modified = _modified_arguments(FuncRef(f), argtypes, config, get_world_counter())
     if !isempty(modified)
@@ -247,12 +243,24 @@ for f in (forward_call, _call_opaque)
         w, $f, args, ds)
 end
 
+# What a splat gives: an array may have its own `iterate`
+function _iterated(c::AbstractArray)
+    y = eltype(c)[]
+    for v in c
+        push!(y, v)
+    end
+    return y
+end
 # `f(conts[1]..., conts[2]..., ...)`
 function forward_apply(config::SIRGradConfig, f, df, conts::Tuple, dconts::Tuple)
     xs, dxs = (), ()
     B = config.width
-    # The elements of the tangent of an array may not be those that the function receives
-    for (c, dc) in _elements_and_tangents(config, conts, dconts)
+    for (c, dc) in zip(conts, dconts)
+        # The elements of its tangent are not those that the function receives
+        if dc !== nothing && c isa AbstractArray &&
+           _computes_elements(TypeRef(typeof(c)), get_world_counter())
+            c, dc = forward_call(config, _iterated, nothing, (c,), (dc,))
+        end
         t = Tuple(c)
         xs = (xs..., t...)
         if dc === nothing

@@ -199,16 +199,6 @@ form too.
 """
 function forward_rule end
 
-"""
-    reads_elements(f, ::Type{Args}) -> Tuple of Int
-
-Positions of the arrays whose elements, and those of their tangents, are read by the `forward_rule` with a `config` of `f`. The rule gives
-the other ones to the function that it differentiates, or writes into them. For an array that computes its elements when they are read, it
-then receives an `Array` of these elements, and one of their tangents: this is not the memory of the argument, so that an array
-that the rule modifies is never one of them.
-"""
-reads_elements(@nospecialize(f), ::Type{<:Tuple}) = ()
-
 # A rule for one direction written in another module, for more precise types than the rule of SIRGrad for several ones: it comes
 # first here too. Not for a function that may modify its arguments: it would run once for each direction.
 function _prefers_one_direction(

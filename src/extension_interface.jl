@@ -53,10 +53,11 @@ const _EXTENSION_INTERFACE = (
     :_may_alias,
     :scatter!, :has_scatter, :is_gpu_array, # `dx[idx...] .+= dy` on a GPU, see `rules/arrays/indexing.jl`
     :_is_ignored_rule,           # a function whose rules of other packages are not used
-    :modifies, :reads_back, :reads_elements, :is_opaque,
+    :modifies, :reads_back, :is_opaque,
     # Forward mode
     :zero_tangent, :zero_tangent_batch,
     :_is_fwd_inactive,           # whether a type has no derivative
+    :computes_elements,          # whether the tangent of an array has not those of its elements
     :_new_from_components,       # an object like another one, with other fields
     :_gives_value,
     :_tangent_prep,              # preparation that computes the tangent without the value

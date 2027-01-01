@@ -47,33 +47,23 @@ function _with_tangents(c::_FwdCall, df::Operand, ds::Vector{Operand})::_FwdCall
         c.types, c.f, df, c.vals, ds, c.mi)
 end
 
-# The call with the tangents that `_read_elements` gives, for the arguments at these positions that compute their elements. `whole`: with the
-# elements too, for a rule that does not need the type of the argument.
-function _with_element_tangents!(
-        c::_FwdCall, positions::AbstractVector{Int}, whole::Bool)::_FwdCall
+# The call with the tangents that `_read_elements` gives, for the arguments that compute their elements
+function _with_element_tangents!(c::_FwdCall)::_FwdCall
     _any_computes_elements(c.types, c.b.world) || return c
-    vals, ds = copy(c.vals), copy(c.ds)
-    for k in positions
-        T = c.types[k]
+    ds = copy(c.ds)
+    for (k, T) in enumerate(c.types)
         !_is_nothing(ds[k]) && T.type <: AbstractArray &&
             _computes_elements(T, c.b.world) ||
             continue
         d = _emit_materialized!(c.b, c.block, c.e, c.args[k], T, ds[k])
-        r = _emit_elements!(c, vals[k], T, d)
-        whole && (vals[k] = Operand(_emit_helper!(
-            c.b, c.block, getfield, Operand[r, Operand(1)])))
-        ds[k] = Operand(_emit_helper!(c.b, c.block, getfield, Operand[r, Operand(2)]))
+        plan = FuncRef(_child_closure(
+            c.b, Tuple{typeof(_read_elements),T.type}, (false, true)))
+        call = Expr(:call, plan.f, _read_elements, _raw(c.vals[k]), nothing, _raw(d))
+        r = _emit!(c, call, TypeRef(_closure_result_type(TypeRef(typeof(plan.f)))))
+        ds[k] = Operand(_emit_helper!(
+            c.b, c.block, getfield, Operand[Operand(r), Operand(2)]))
     end
-    return _FwdCall(c.b, c.e, c.block, c.idx, c.typ, c.ct, c.fn, c.F, c.callee, c.args,
-        c.types, c.f, c.df, vals, ds, c.mi)
-end
-# The elements, then their tangents
-function _emit_elements!(c::_FwdCall, x::Operand, T::TypeRef, d::Operand)::Operand
-    plan = FuncRef(_child_closure(
-        c.b, Tuple{typeof(_read_elements),T.type}, (false, true)))
-    call = Expr(:call, plan.f, _read_elements, _raw(x), nothing, _raw(d))
-    return Operand(_emit!(
-        c, call, TypeRef(_closure_result_type(TypeRef(typeof(plan.f))))))
+    return _with_tangents(c, c.df, ds)
 end
 
 function _emit!(c::_FwdCall, @nospecialize(stmt::Statement), T::TypeRef)
@@ -644,7 +634,7 @@ Base.@constprop :none function _forward_function!(c::_FwdCall)
         rcfg = Operand(SIRGradForwardRuleConfig(b.config))
         # Only for the rules of ChainRules.jl, which do not write into these arrays
         _needs_elements(c.fn, argts, b.config) &&
-            (c = _with_element_tangents!(c, eachindex(c.types), false))
+            (c = _with_element_tangents!(c))
         modified = _modified_arguments(c.fn, argts, b.config, b.world)
         if isempty(modified)
             _emit_rule!(c, chainrule_forward, chainrule_forward_batch, Operand[],
@@ -768,9 +758,7 @@ function _forward_by_rule!(c::_FwdCall, argts::TypeRef)
         return nothing
     end
     if _forward_rule_takes_config(c.fn, argts)
-        # Not assigned to `c`, which the function below captures
-        read = _with_element_tangents!(c, _read_positions(c.fn, argts), true)
-        _emit_rule!(read, forward_rule, Operand[Operand(c.b.config), c.f])
+        _emit_rule!(c, forward_rule, Operand[Operand(c.b.config), c.f])
         return nothing
     end
     unit = any(

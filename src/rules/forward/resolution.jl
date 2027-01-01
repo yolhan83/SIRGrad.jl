@@ -70,6 +70,9 @@ function _any_computes_elements(ts::TypeList, world::UInt)::Bool
     end
     return false
 end
+"Whether a rule that reads elements from the tangent of an array of type `A` would be wrong: see `_computes_elements`."
+computes_elements(A::Type{<:AbstractArray})::Bool = _computes_elements(
+    TypeRef(A), get_world_counter())
 # An array or a tuple that holds such arrays, as `[c, c]`
 function _holds_computed_elements(T::TypeRef, world::UInt)::Bool
     Base.isconcretetype(T.type) || return false
@@ -85,16 +88,12 @@ end
 # Whether our rule would read wrong elements. The functions of Julia have a code, which is right for any array. Those of SIRGrad may only
 # work by their rule, as `_dict_set!`: they keep it for an argument that the rule accepts whatever its type, and handles as an object. So
 # does `deepcopy`, whose code calls the runtime, and which copies the fields of the tangent.
-# A rule that takes the configuration gives the array as it is to the code that it differentiates, unless it `reads_elements`. The rules of
-# other modules are written for their types, and know the form of the tangent.
+# A rule that takes the configuration gives the array as it is to the code that it differentiates, or differentiates the reads. The rules
+# of other modules are written for their types, and know the form of the tangent.
 function _rule_misreads(f::FuncRef, argtypes::TypeRef, world::UInt)::Bool
     ts = _type_list(argtypes.type)
     _any_computes_elements(ts, world) && !(f.f isa Core.Builtin) || return false
-    if _forward_rule_takes_config(f, argtypes)
-        # The elements are read before the rule, with the types met at run time
-        return !Base.isdispatchtuple(argtypes.type) &&
-               !isempty(_read_positions(f, argtypes))
-    end
+    _forward_rule_takes_config(f, argtypes) && return false
     m = _forward_rule_method(_forward_rule_call(f, ts), world)
     m !== nothing && m.module === (@__MODULE__) || return false
     _module_of(TypeRef(Core.Typeof(f.f))) === (@__MODULE__) || return f.f !== deepcopy
