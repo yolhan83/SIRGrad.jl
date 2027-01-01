@@ -133,7 +133,7 @@ All non-exported `SIRGrad` symbols used by `ext/` must be listed in `SIRGrad._EX
 1. **Read-only reverse rule**: implement `keep(cfg::ReverseConfig, ::typeof(f), y, args)` (copy anything that may be mutated before the reverse pass) and `reverse_rule(cfg::ReverseConfig, ::typeof(f), dy, kept, args, shadows)` (accumulate into non-`nothing` `shadows[k]` and return cotangents where `by_value(cfg, k)` is true, `nothing` otherwise).
 2. **Mutating reverse rule**: declare `modifies(::typeof(f)) = (positions...)` (or `(f, argtypes)`), optionally `reads_back(f, argtypes) = false`, and implement `augmented_rule(cfg, ::typeof(f), args, shadows) -> (y, dy, kept)` plus `reverse_rule` restoring mutated arguments when `must_restore(cfg, k)` is true.
 3. **Higher-order / opaque effects**: declare `behaves_like(f, argtypes) = SimilarCall(...)` if `f` invokes a callback argument, or `is_opaque(f, argtypes) = true` if its body cannot be analyzed (the rule then owns constant-write validation).
-4. **Forward rule**: implement `forward_rule(::typeof(f), xs::Tuple{...}, dxs::Tuple) -> (y, dy)`. If `f` mutates arguments or should avoid `B` primal evaluations, **also** implement `forward_rule(::Val{B}, ::typeof(f), xs, dxs)`. Use `forward_rule(config::SIRGradConfig, ...)` with `called_derivative` for higher-order callbacks.
+4. **Forward rule**: implement `forward_rule(::typeof(f), xs::Tuple{...}, dxs::Tuple) -> (y, dy)`. If `f` mutates arguments or should avoid `B` primal evaluations, **also** implement `forward_rule(::Val{B}, ::typeof(f), xs, dxs)`. Use `forward_rule(config::SIRGradConfig, ...)` with `called_derivative` for higher-order callbacks. The tangent of an array that computes its elements when they are read (no `setindex!`, such as `a[i]^2`) has the form of its fields (`_computes_elements`). A rule of SIRGrad that would read its elements is skipped (`_rule_misreads`), a rule of ChainRules receives an `Array` of the tangents of the elements, and a rule with a `config` that declares `reads_elements` one of the elements and one of their tangents. Rules of other modules receive the tangent as it is.
 5. **Avoid altering Base dispatch globally**: when rewriting a `Base` call, route `rewrite_calls!` / `_rewrite_forward_calls!` to an internal helper (`_my_op`) and attach rules to the helper.
 
 ### Adding a cache
@@ -198,7 +198,7 @@ For extra runtime IR diagnostics on generated closures, set `SIRGRAD_STRICT=warn
 
 ### World-age and invalidation
 
-- `_scan_rule_world` tracks the maximum `primary_world` across all 19 rule/predicate functions.
+- `_scan_rule_world` tracks the maximum `primary_world` across all 20 rule/predicate functions.
 - `_entry_is_valid` checks `rule_world <= entry.world <= world`, checks `min_world <= world <= max_world` on every collected `CodeInstance`, and re-verifies `_only_method` when `world > entry.world` to catch method shadowing that does not invalidate `invoke`-callable CIs.
 
 ### Memory, aliasing, and cotangents

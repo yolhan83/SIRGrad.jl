@@ -1276,6 +1276,8 @@ function _reduce_pair(r::_Reduction, op, a, da, b, db)
 end
 
 for (G, Args, KwArgs) in _Signatures
+    @eval SIRGrad.reads_elements(::$G, ::Type{<:$Args}) = true
+    @eval SIRGrad.reads_elements(::typeof(Core.kwcall), ::Type{<:$KwArgs}) = true
     @eval function SIRGrad.forward_rule(config::SIRGradConfig, g::$G, xs::$Args, dxs::Tuple)
         return _pushforward(
             g, config, _call(g, xs), xs, full_tangents(config, xs, dxs), nothing)

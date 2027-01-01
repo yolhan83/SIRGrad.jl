@@ -13,9 +13,17 @@ _clear_forward_rules!() = (empty!(_FWD_RULE_CACHE); nothing)
     w, x, dx)
 
 function _forward_call_rule(config::SIRGradConfig, f, xs::Tuple, d::Tuple)
-    _forward_rule_takes_config(FuncRef(f), TypeRef(Tuple{map(Core.Typeof, xs)...})) &&
+    argtypes = TypeRef(Tuple{map(Core.Typeof, xs)...})
+    if _forward_rule_takes_config(FuncRef(f), argtypes)
+        if _reads_elements(FuncRef(f), argtypes)
+            read = _elements_and_tangents(config, xs, d)
+            xs, d = map(first, read), map(last, read)
+        end
         return forward_rule(config, f, xs, d)
-    config.width == 1 ? forward_rule(f, xs, _entry_tangents(f, d)) :
+    end
+    config.width == 1 && return forward_rule(f, xs, _entry_tangents(f, d))
+    _prefers_one_direction(FuncRef(f), argtypes, config.width, get_world_counter()) ?
+    _rule_by_lanes(Val(config.width), f, xs, d) :
     _entry_rule_batch(Val(config.width), f, xs, d)
 end
 function _forward_call_enzyme(
@@ -27,7 +35,18 @@ function _forward_call_enzyme(
     config.width == 1 ? enzyme_forward(f, dfm, R, xs, d) :
     enzyme_forward_batch(Val(config.width), f, dfm, R, xs, d)
 end
+# See `_read_elements`
+function _elements_and_tangents(config::SIRGradConfig, xs::Tuple, d::Tuple)
+    return map(xs, d) do x, dx
+        dx !== nothing && x isa AbstractArray &&
+            _computes_elements(TypeRef(typeof(x)), get_world_counter()) ?
+        forward_call(config, _read_elements, nothing, (x,), (dx,)) : (x, dx)
+    end
+end
 function _forward_call_chainrule(config::SIRGradConfig, f, dfm, xs::Tuple, d::Tuple)
+    argtypes = TypeRef(Tuple{map(Core.Typeof, xs)...})
+    _needs_elements(FuncRef(f), argtypes, config) &&
+        (d = map(last, _elements_and_tangents(config, xs, d)))
     rcfg = SIRGradForwardRuleConfig(config)
     modified = _modified_arguments(FuncRef(f), TypeRef(Tuple{map(Core.Typeof, xs)...}),
         config, get_world_counter())
@@ -234,7 +253,8 @@ end
 function forward_apply(config::SIRGradConfig, f, df, conts::Tuple, dconts::Tuple)
     xs, dxs = (), ()
     B = config.width
-    for (c, dc) in zip(conts, dconts)
+    # The elements of the tangent of an array may not be those that the function receives
+    for (c, dc) in _elements_and_tangents(config, conts, dconts)
         t = Tuple(c)
         xs = (xs..., t...)
         if dc === nothing

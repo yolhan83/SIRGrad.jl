@@ -199,6 +199,43 @@ form too.
 """
 function forward_rule end
 
+"""
+    reads_elements(f, ::Type{Args}) -> Bool
+
+Whether the `forward_rule` with a `config` of `f` reads the elements of the tangents of its arrays, rather than giving each array and its
+tangent to the function that it differentiates. For an array that computes its elements when they are read, it then receives an
+`Array` of these elements, and one of their tangents.
+"""
+reads_elements(@nospecialize(f), ::Type{<:Tuple}) = false
+
+# A rule for one direction written in another module, for more precise types than the rule of SIRGrad for several ones: it comes
+# first here too.
+function _prefers_one_direction(
+        f::FuncRef, argtypes::TypeRef, width::Int, world::UInt)::Bool
+    one = _forward_rule_method(
+        TypeRef(Tuple{typeof(forward_rule),Core.Typeof(f.f),argtypes.type,Tuple}), world)
+    one === nothing && return false
+    several = _forward_rule_method(
+        TypeRef(Tuple{
+            typeof(forward_rule),Val{width},Core.Typeof(f.f),argtypes.type,Tuple}), world)
+    several === nothing && return false
+    return one.module !== several.module &&
+           Base.morespecific(_rule_arguments(one).type, _rule_arguments(several).type)
+end
+# The method that a call of `forward_rule` with this signature takes
+function _forward_rule_method(sig::TypeRef, world::UInt)::Union{Nothing,Method}
+    match = Base._which(
+        sig.type; world,
+        raise = false)::Union{Nothing,Core.MethodMatch}
+    return match === nothing ? nothing : match.method
+end
+# The types of the function and of the arguments that a rule takes
+function _rule_arguments(m::Method)::TypeRef
+    ps = _params(Base.unwrap_unionall(m.sig))
+    return TypeRef(Base.rewrap_unionall(
+        Tuple{ps[end - 2],ps[end - 1]}, m.sig))
+end
+
 function has_forward_rule(f::FuncRef, argtypes::TypeRef)::Bool
     return hasmethod(
         forward_rule, Tuple{Core.Typeof(f.f),argtypes.type,Tuple}) ||

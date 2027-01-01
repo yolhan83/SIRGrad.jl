@@ -154,7 +154,11 @@ end
 
 # By the rule for one direction. A function that modifies its arguments must not run several times: its rule has a method for
 # several directions
-@inline function forward_rule(::Val{B}, f::F, xs::Tuple, dxs::Tuple) where {B,F}
+@inline forward_rule(w::Val{B}, f::F, xs::Tuple, dxs::Tuple) where {B,F} = _rule_by_lanes(
+    w, f, xs, dxs)
+@inline forward_rule(w::Val{B}, ::Type{T}, xs::Tuple, dxs::Tuple) where {B,T} = _rule_by_lanes(
+    w, T, xs, dxs)
+@inline function _rule_by_lanes(::Val{B}, f::F, xs::Tuple, dxs::Tuple) where {B,F}
     r1 = forward_rule(f, xs, _extract_lane(dxs, 1))
     y = r1[1]
     d1 = r1[2]
@@ -162,7 +166,7 @@ end
     rest = ntuple(i -> forward_rule(f, xs, _extract_lane(dxs, i + 1))[2], Val(B - 1))
     return (y, _pack_batch(y, d1, rest))
 end
-@inline function forward_rule(::Val{B}, ::Type{T}, xs::Tuple, dxs::Tuple) where {B,T}
+@inline function _rule_by_lanes(::Val{B}, ::Type{T}, xs::Tuple, dxs::Tuple) where {B,T}
     r1 = forward_rule(T, xs, _extract_lane(dxs, 1))
     y = r1[1]
     d1 = r1[2]

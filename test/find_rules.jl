@@ -29,9 +29,16 @@ struct _FrVector <: AbstractVector{Float64}
 end
 Base.size(x::_FrVector) = size(x.v)
 Base.getindex(x::_FrVector, i::Int) = x.v[i]
+Base.setindex!(x::_FrVector, a, i::Int) = (x.v[i] = a)
+# The same one without `setindex!`: SIRGrad reads its code, which may compute the elements
+struct _FrReadOnly <: AbstractVector{Float64}
+    v::Vector{Float64}
+end
+Base.size(x::_FrReadOnly) = size(x.v)
+Base.getindex(x::_FrReadOnly, i::Int) = x.v[i]
 function EnzymeRules.forward(
         ::EnzymeRules.FwdConfig, ::EnzymeCore.Const{typeof(sum)}, ::Type,
-        x::EnzymeCore.Annotation{_FrVector}; dims = :)
+        x::EnzymeCore.Annotation{<:Union{_FrVector,_FrReadOnly}}; dims = :)
     error("the rule of EnzymeRules is used")
 end
 _fr_imported(x::Float64) = _fr_both(x)
@@ -118,6 +125,12 @@ end
     end
     @test DI.gradient(x -> 2sum(_FrVector(x)), backend, x) == [2, 2]
     @test DI.gradient(x -> 2sum(_FrVector(x); dims = 1)[1], backend, x) == [2, 2]
+    for c in (find_rules(sum, _FrReadOnly(x); backend),
+        find_rules(Core.kwcall, (; dims = 1), sum, _FrReadOnly(x); backend))
+        @test _fr_sources(c)[1:3] == [:code, :SIRGrad, :EnzymeRules]
+    end
+    @test DI.gradient(x -> 2sum(_FrReadOnly(x)), backend, x) == [2, 2]
+    @test DI.gradient(x -> 2sum(_FrReadOnly(x); dims = 1)[1], backend, x) == [2, 2]
 end
 
 @testset "The rules that a derivative takes" begin

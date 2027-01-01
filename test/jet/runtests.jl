@@ -131,7 +131,7 @@ end
     # (it was previously excluded from the count — audit §5.4, hole T1). The last six: `modifies`, `behaves_like`, `is_opaque`, `reads_back`, `is_of_the_item`, and the
     # calls that a kernel cannot make (`kernel_derivative`).
     @test counts == Dict(
-        "src/forward/run_time_calls.jl" => 3, "src/core/static.jl" => 30)
+        "src/forward/run_time_calls.jl" => 3, "src/core/static.jl" => 31)
 end
 
 # The two test sets above do not see the code that SIRGrad generates beyond the first order. A type lost there costs little by
