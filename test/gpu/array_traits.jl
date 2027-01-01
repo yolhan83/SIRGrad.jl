@@ -301,7 +301,8 @@ end
     f_tr_view(A) = tr(view(A, 1:2, 1:2)) + tr(transpose(A))
     # Without the rules of ChainRules, `diag` reads `vec(transpose(A))[i]`, whose position takes an integer of 128 bits in the kernel
     with_rules = AutoSIRGrad(; chainrules_warn = false)
-    @test Array(DI.gradient(f_tr_view, with_rules, A_gpu))≈DI.gradient(f_tr_view, with_rules, A0) rtol=1.0f-4
+    @test Array(DI.gradient(
+        f_tr_view, with_rules, A_gpu))≈DI.gradient(f_tr_view, with_rules, A0) rtol=1.0f-4
 
     # 6. Indirect getindex gather on GPU view
     idx_gpu = JLArray([1, 2, 1, 3])

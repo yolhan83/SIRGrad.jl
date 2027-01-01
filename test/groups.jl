@@ -22,7 +22,7 @@ const GROUPS = [
     ["second_order_core.jl", "second_order_zeros_and_unions.jl",
         "second_order_reverse_over_reverse.jl", "second_order_nested_contexts.jl",
         "third_order_modes.jl", "third_order_nested.jl"],
-    ["forward_core.jl", "forward_batch.jl",
+    ["forward_core.jl", "forward_batch.jl", "forward_lazy_arrays.jl",
         "reverse.jl", "world_age.jl", "base_arrays_and_ranges.jl"],
     ["compiler_regressions.jl", "rules_dispatch.jl", "loops_and_complex.jl",
         "overwritten_constants.jl", "contracts.jl", "regions.jl",

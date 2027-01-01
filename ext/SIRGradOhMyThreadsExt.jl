@@ -25,9 +25,10 @@ using SIRGrad: ReverseConfig, SIRGradConfig, CalledRecord, ACT_CONST, ACT_ACTIVE
                ACT_DUPLICATED,
                by_value, must_restore, result_shadow, called_plan, record_call, replay_call,
                argument_activity, passed_shadow, private_shadow, add_shadow!, add_cotangent,
-               called_effects, called_derivative, full_tangents, directions,
+               called_effects, called_derivative, full_tangent, full_tangents, directions,
                from_directions,
-               make_shadow, is_inactive_type, zero_tangent, SimilarCall
+               make_shadow, is_inactive_type, needs_structural_read, zero_tangent,
+               SimilarCall
 
 const OMT = OhMyThreads.Implementation
 const _Internals = OMT.ChunkSplitters.Internals
@@ -1114,44 +1115,130 @@ function _result_tangent(outer::SIRGradConfig, lanes::Tuple)
 end
 
 #=
- Forward mode: OhMyThreads runs the function that gives the value and the derivative
+ Forward mode: OhMyThreads does its work on arrays that give each element with its tangent
 =#
 
-struct _WithTangent{D,A<:Tuple,DA<:Tuple}
-    derivative::D
+# In place of an array that has a tangent. OhMyThreads chooses what it reads, when, and by the indices or by `iterate`.
+struct _Pairs{N,R,A<:AbstractArray{<:Any,N},D} <: AbstractArray{Any,N}
+    read::R
     values::A
-    tangents::DA
+    tangents::D
 end
-@inline (w::_WithTangent)(k::Int) = w.derivative(
-    map(A -> A[k], w.values), map(d -> _entry(d, k), w.tangents))
-@inline (w::_WithTangent)(task::Int, k::Int) = w.derivative(
-    (task, map(A -> A[k], w.values)...), (nothing, map(d -> _entry(d, k), w.tangents)...))
+Base.size(p::_Pairs) = size(p.values)
+Base.axes(p::_Pairs) = axes(p.values)
+Base.IndexStyle(::Type{<:_Pairs{<:Any,<:Any,A}}) where {A} = IndexStyle(A)
+Base.@propagate_inbounds Base.getindex(p::_Pairs, I::Int...) = p.read(
+    p.values, p.tangents, I...)
+@inline Base.iterate(p::_Pairs, state...) = _next(p.read, p.values, p.tangents, state...)
+
+# The tangent of most arrays holds those of their elements, in the same order
+struct _Stored end
+Base.@propagate_inbounds (::_Stored)(A, d, I::Int...) = (A[I...], _entry(d, I...))
+Base.@propagate_inbounds _entry(d, I::Int...) = d[I...]
+Base.@propagate_inbounds function _entry(d::SIRGrad.TangentBatch, I::Int...)
+    SIRGrad.TangentBatch(map(A -> A[I...], d.vals))
+end
+@inline function _next(::_Stored, A, d, state...)
+    next = iterate(A, map(first, state)...)
+    next === nothing && return nothing
+    dy, dstate = _next_entry(d, map(last, state)...)
+    return (next[1], dy), (next[2], dstate)
+end
+@inline _next_entry(d, state...) = iterate(d, state...)::Tuple
+@inline function _next_entry(d::SIRGrad.TangentBatch, states...)
+    nexts = map((A, state...) -> iterate(A, state...)::Tuple, d.vals, states...)
+    return SIRGrad.TangentBatch(map(first, nexts)), map(last, nexts)
+end
+
+# One that computes its elements, as `a[i]^2`, has a tangent of another form: the read is differentiated as in any code. `N` indices.
+struct _Differentiated{N,D}
+    config::SIRGradConfig
+    derivative::D
+end
+@inline function (r::_Differentiated{N})(A, d, I::Vararg{Int,N}) where {N}
+    y, dy = r.derivative((A, I...), (d, map(_ -> nothing, I)...))
+    return (y, full_tangent(r.config, y, dy))
+end
+function (r::_Differentiated)(A, d, I::Int...)
+    y, dy = SIRGrad.forward_call(
+        r.config, getindex, nothing, (A, I...), (d, map(_ -> nothing, I)...))
+    return (y, full_tangent(r.config, y, dy))
+end
+function _next(r::_Differentiated, A, d, state...)
+    next, dnext = SIRGrad.forward_call(r.config, iterate, nothing,
+        (A, map(first, state)...), (d, map(last, state)...))
+    next === nothing && return nothing
+    (y, s), ds = next,
+    map(d -> d === nothing ? (nothing, nothing) : Tuple(d),
+        directions(r.config, dnext))
+    dy, dstate = map(k -> from_directions(r.config, map(d -> d[k], ds)), (1, 2))
+    return (y, full_tangent(r.config, y, dy)), (s, full_tangent(r.config, s, dstate))
+end
+# Known by their type, without looking for their methods
+const _StoredArray = Union{StridedArray,Adjoint{<:Any,<:StridedArray},
+    Transpose{<:Any,<:StridedArray}}
+function _read(config::SIRGradConfig, A)
+    (A isa _StoredArray || !needs_structural_read(typeof(A))) && return _Stored()
+    N = IndexStyle(A) isa IndexLinear ? 1 : ndims(A)
+    derivative = called_derivative(config, getindex, nothing,
+        Tuple{typeof(A),ntuple(_ -> Int, N)...}, (true, ntuple(_ -> false, N)...))
+    return _Differentiated{N,typeof(derivative)}(config, derivative)
+end
+
+# The collection of `chunks(A)`: a view of it is that of `A`, with that of its tangent
+struct _PairOfViews{A,D} <: AbstractVector{Any}
+    values::A
+    tangents::D
+end
+Base.size(p::_PairOfViews) = (length(p.values),)
+Base.axes(p::_PairOfViews) = (eachindex(IndexLinear(), p.values),)
+function Base.view(p::_PairOfViews, part::AbstractRange{Int})
+    (
+        view(p.values, part), _view(p.tangents, part))
+end
+_view(d, part) = view(d, part)
+function _view(d::SIRGrad.TangentBatch, part)
+    SIRGrad.TangentBatch(map(A -> view(A, part), d.vals))
+end
+
+# An array without tangent is given as it is
+function _pairs(config::SIRGradConfig, A, d)
+    (d === nothing || A isa _IndexChunks) && return A
+    return _with_pairs(config, A, d)
+end
+_with_pairs(config::SIRGradConfig, A::AbstractArray, d) = _Pairs(_read(config, A), A, d)
+function _with_pairs(
+        config::SIRGradConfig, c::_Internals.ViewChunks{T,C,S}, d) where {T,C,S}
+    views = _PairOfViews(
+        c.collection, from_directions(config, map(_collection, directions(config, d))))
+    return _Internals.ViewChunks{typeof(views),C,S}(views, c.n, c.size)
+end
+
+# The function that OhMyThreads calls on these elements. `f` is there for its check of the captured variables.
+struct _OnPairs{F,D,M<:Tuple,G} <: Function
+    f::F
+    derivative::D
+    paired::M
+    finish::G
+end
+@inline (g::_OnPairs)(xs::Vararg{Any,N}) where {N} = g.finish(g.derivative(
+    map(_value, xs, g.paired), map(_tangent, xs, g.paired)))
+@inline _value(x, ::Val{P}) where {P} = P ? x[1] : x
+@inline _tangent(x, ::Val{P}) where {P} = P ? x[2] : nothing
+function _on_pairs(config::SIRGradConfig, f, df, As::Tuple, pairs::Tuple, finish = identity)
+    paired = map((A, p) -> p !== A, As, pairs)
+    types = map(A -> eltype(A isa _Chunks ? collect(A) : A), As)
+    f isa WithTaskIndex && return WithTaskIndex(_OnPairs(f.f,
+        called_derivative(
+            config, f.f, _inner_tangent(df), Tuple{Int,types...}, (false, paired...)),
+        map(Val, (false, paired...)), finish))
+    return _OnPairs(f, called_derivative(config, f, df, Tuple{types...}, paired),
+        map(Val, paired), finish)
+end
 _inner_tangent(::Nothing) = nothing
 _inner_tangent(df::WithTaskIndex) = df.f
 function _inner_tangent(df::SIRGrad.TangentBatch)
     SIRGrad.TangentBatch(map(_inner_tangent, df.vals))
-end
-@inline _entry(::Nothing, k::Int) = nothing
-@inline _entry(d, k::Int) = d[k]
-@inline _entry(d::SIRGrad.TangentBatch, k::Int) = SIRGrad.TangentBatch(map(
-    A -> A[k], d.vals))
-
-function _with_tangent(config::SIRGradConfig, f, df, As::Tuple, dAs::Tuple)
-    values = map(A -> A isa _Chunks ? collect(A) : _from_one(A), As)
-    tangents = map(As, dAs) do A, d
-        d === nothing || A isa _IndexChunks ? nothing :
-        from_directions(
-            config, map(
-                x -> x isa _Chunks ? collect(x) : _from_one(x), directions(config, d)))
-    end
-    active = map(!isnothing, tangents)
-    f isa WithTaskIndex && return WithTaskIndex(_WithTangent(
-        called_derivative(config, f.f, _inner_tangent(df),
-            Tuple{Int,map(eltype, values)...}, (false, active...)),
-        values, tangents))
-    return _WithTangent(
-        called_derivative(config, f, df, Tuple{map(eltype, values)...}, active),
-        values, tangents)
 end
 
 _direction(config::SIRGradConfig, x, d) = d
@@ -1163,68 +1250,51 @@ end
 
 function _pushforward(::typeof(tmap), config, c::_Call, args, dargs, dkw)
     As = args[2:end]
-    scheduler = _scheduler(c.kw)
-    _check(c, scheduler, (args[1],), As)
-    A = As[1]
-    if isempty(A)
+    if isempty(As[1])
         y = c.g(args...; c.kw...)
         return y, _direction(config, y, nothing)
     end
-    split = _split(scheduler, A)
-    g = _with_tangent(config, args[1], dargs[1], As, dargs[2:end])
-    pairs = split.parts === nothing ? map(OMT.promise_task_local(g, 1), 1:length(A)) :
-            A isa _Chunks ? tmap(g, 1:length(A); scheduler = split.scheduler) :
-            tmap(g, 1:length(A); scheduler)
-    shaped(v) = A isa _Chunks ? v : reshape(v, size(A)...)
-    y = shaped(map(first, pairs))
+    pairs = map((A, d) -> _pairs(config, A, d), As, dargs[2:end])
+    ys = tmap(_on_pairs(config, args[1], dargs[1], As, pairs), pairs...; c.kw...)
+    y = map(first, ys)
     is_inactive_type(typeof(y)) && return y, nothing
-    all(p -> p[2] === nothing, pairs) && return y, nothing
+    all(p -> p[2] === nothing, ys) && return y, nothing
     ds = ntuple(config.width) do b
-        shaped(map(p -> directions(config, _direction(config, p[1], p[2]))[b], pairs))
+        map(p -> directions(config, _direction(config, p[1], p[2]))[b], ys)
     end
     return y, from_directions(config, ds)
 end
+# The array that `tmap!` fills
+struct _Output{N,A<:AbstractArray{<:Any,N},D<:Tuple} <: AbstractArray{Any,N}
+    config::SIRGradConfig
+    values::A
+    tangents::D         # one per direction
+end
+Base.size(o::_Output) = size(o.values)
+Base.axes(o::_Output) = axes(o.values)
+Base.IndexStyle(::Type{<:_Output{<:Any,A}}) where {A} = IndexStyle(A)
+Base.@propagate_inbounds function Base.setindex!(o::_Output, pair::Tuple, I::Int...)
+    y, dy = pair
+    o.values[I...] = y
+    ds = directions(o.config, _direction(o.config, y, dy))
+    map(o.tangents, ds) do dout, d
+        dout === nothing ? dy === nothing || SIRGrad._check_const_write(d) :
+        d === nothing || (dout[I...] = d)
+        nothing
+    end
+    return o
+end
 function _pushforward(::typeof(tmap!), config, c::_Call, args, dargs, dkw)
     out, As = args[2], args[3:end]
-    scheduler = _scheduler(c.kw)
-    _check(c, scheduler, (args[1],), (out, As...))
-    g = _with_tangent(config, args[1], dargs[1], As, dargs[3:end])
-    douts = map(d -> d === nothing ? nothing : _from_one(d), directions(config, dargs[2]))
-    given = _from_one(out)
-    function work(k, pair)
-        y, dy = pair
-        given[k] = y
-        ds = directions(config, _direction(config, y, dy))
-        foreach(douts, ds) do dout, d
-            dout === nothing ? dy === nothing || SIRGrad._check_const_write(d) :
-            d === nothing || (dout[k] = d)
-        end
-        return nothing
-    end
-    n = min(length(out), map(length, As)...)
-    if scheduler isa SerialScheduler
-        first_task = OMT.promise_task_local(g, 1)
-        foreach(k -> work(k, first_task(k)), 1:n)
-    elseif g isa WithTaskIndex
-        tforeach(WithTaskIndex((task, k) -> work(k, g.f(task, k))), 1:n; scheduler)
-    else
-        tforeach(k -> work(k, g(k)), 1:n; scheduler)
-    end
+    pairs = map((A, d) -> _pairs(config, A, d), As, dargs[3:end])
+    tmap!(_on_pairs(config, args[1], dargs[1], As, pairs),
+        _Output(config, out, directions(config, dargs[2])), pairs...; c.kw...)
     return out, dargs[2]
 end
 function _pushforward(::typeof(tforeach), config, c::_Call, args, dargs, dkw)
     As = args[2:end]
-    scheduler = _scheduler(c.kw)
-    _check(c, scheduler, (args[1],), As)
-    isempty(As[1]) && return nothing, nothing
-    g = _with_tangent(config, args[1], dargs[1], As, dargs[2:end])
-    split = _split(scheduler, As[1])
-    n = min(map(length, As)...)
-    if split.parts === nothing
-        foreach(OMT.promise_task_local(g, 1), 1:n)
-    else
-        tforeach(g, 1:n; scheduler = As[1] isa _Chunks ? split.scheduler : scheduler)
-    end
+    pairs = map((A, d) -> _pairs(config, A, d), As, dargs[2:end])
+    tforeach(_on_pairs(config, args[1], dargs[1], As, pairs), pairs...; c.kw...)
     return nothing, nothing
 end
 function _pushforward(::typeof(tmapreduce), config, c::_Call, args, dargs, dkw)
@@ -1233,22 +1303,14 @@ function _pushforward(::typeof(tmapreduce), config, c::_Call, args, dargs, dkw)
     if isempty(As[1])
         return c.g(args...; c.kw...), dinit
     end
-    scheduler = _scheduler(c.kw)
-    _check(c, scheduler, (f, op), As)
-    g = _with_tangent(config, f, dargs[1], As, dargs[3:end])
-    split = _split(scheduler, As[1])
-    reduce_pairs = _Reduction(config, op, dargs[2])
+    pairs = map((A, d) -> _pairs(config, A, d), As, dargs[3:end])
+    # The reduction keeps one type: a tangent that is always there
     complete(p) = (p[1], _direction(config, p[1], p[2]))
-    first_pair = g isa WithTaskIndex ? WithTaskIndex((task, k) -> complete(g.f(task, k))) :
-                 complete ∘ g
-    kw = _has_init(c.kw) ? (; init = (init, _direction(config, init, dinit))) : (;)
-    n = length(As[1])
-    y, dy = split.parts === nothing ?
-            mapreduce(
-        OMT.promise_task_local(first_pair, 1), reduce_pairs, 1:n; kw...) :
-            As[1] isa _Chunks ?
-            tmapreduce(first_pair, reduce_pairs, 1:n; scheduler = split.scheduler, kw...) :
-            tmapreduce(first_pair, reduce_pairs, 1:n; scheduler, kw...)
+    kw = Base.structdiff(c.kw, NamedTuple{(:init, :outputtype)})
+    _has_init(c.kw) &&
+        (kw = (; kw..., init = (init, _direction(config, init, dinit))))
+    y, dy = tmapreduce(_on_pairs(config, f, dargs[1], As, pairs, complete),
+        _Reduction(config, op, dargs[2]), pairs...; kw...)
     haskey(c.kw, :outputtype) && Core.typeassert(y, c.kw.outputtype)
     return y, dy
 end
