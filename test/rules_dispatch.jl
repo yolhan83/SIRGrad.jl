@@ -395,7 +395,8 @@ end
     @test _audit_copy_calls[] == 1
 end
 
-# Rules that compute in another precision, or in real numbers: their pullback only takes a number of this type
+# Rules that compute in another precision, or in real numbers: their pullback does not take the cotangent of the call, and the code
+# of the function is differentiated
 @noinline _wider_rule(x) = x * x
 @noinline _real_rule(x) = complex(x * x, zero(x))
 function ChainRulesCore.rrule(::typeof(_wider_rule), x::Float32)

@@ -3,7 +3,8 @@
 
  One policy for every `rrule` and `frule`, on the types only and never on the name of the function:
  1. the result and the derivatives have types that the call can take: the rule is used;
- 2. they can be converted: the rule is used, and SIRGrad converts them;
+ 2. they can be converted: the rule is used, and SIRGrad converts them. Only what the rule gives is converted, never the cotangent that
+    it receives;
  3. otherwise the rule is left, and the code of the function is differentiated.
 
  Leaving a rule is only possible before the program runs. When Julia does not know the types, the rule is used: what can be converted
@@ -38,10 +39,7 @@ function _rrule_misfits(f::FuncRef, ts::TypeList)::Bool
     _never_returns(pair) && return true
     _is_pair(pair) || return false
     R, Y = _part(pair, 1), _type_of_call(f, ts)
-    if _never_equal(R, Y)
-        _converts_result(f, R, Y) && _converts(Y, R) || return true
-        Y = R
-    end
+    _never_equal(R, Y) && !_converts_result(f, R, Y) && return true
     D = _cotangent_given(Y)
     _never_returns(D) && return false
     ds = _inferred(_unthunked_cotangents, TypeRef(Tuple{_part(pair, 2).type,D.type}))
@@ -126,18 +124,10 @@ struct _ConvertedRule{Y,F}
     f::F
 end
 _ConvertedRule{Y}(f::F) where {Y,F} = _ConvertedRule{Y,F}(f)
-struct _ConvertedPullback{R,P}
-    pullback::P
-end
-_ConvertedPullback{R}(pb::P) where {R,P} = _ConvertedPullback{R,P}(pb)
-(p::_ConvertedPullback{R})(dy) where {R} = p.pullback(_as_result(R, dy))
-@inline _as_result(::Type{R}, dy::AbstractArray) where {R<:AbstractArray} = convert(R, dy)
-@inline _as_result(::Type{R}, dy::Number) where {R<:Number} = ChainRulesCore.ProjectTo(zero(R))(dy)
-@inline _as_result(::Type, dy) = dy
 @inline function chainrule_fwd(
         rcfg::SIRGradRuleConfig, c::_ConvertedRule{Y}, args...) where {Y}
     y, pullback = chainrule_fwd(rcfg, c.f, args...)
-    return (convert(Y, y), _ConvertedPullback{typeof(y)}(pullback))
+    return (convert(Y, y), pullback)
 end
 @inline function _call_frule(rcfg::SIRGradForwardRuleConfig, c::_ConvertedRule{Y},
         df, xs::Tuple, dxs::Tuple) where {Y}
