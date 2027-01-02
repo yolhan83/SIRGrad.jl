@@ -511,18 +511,19 @@ Base.nameof(k::ItemPass) = nameof(k.pass)
 end
 
 const _KwCall = Tuple{NamedTuple,KI.Kernel,Vararg}
-# `outer...`: the forward mode, and the tangents of the arguments and of the shadows, for a second derivative
-function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple, outer...)
+struct _KILauncher{K,KW,O}
+    kernel::K
+    kw::KW
+    options::O
+end
+SIRGrad.EnzymeCore.EnzymeRules.inactive_type(::Type{<:_KILauncher}) = true
+@inline function (l::_KILauncher)(pass, xs::Tuple)
+    return _start(l.kernel, l.kw, l.options, ItemPass(pass), xs)
+end
+function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple)
     kernel = args[2]
     return SIRGrad.kernel_call(
-        _launcher(kernel, args[1], (;)), kernel.backend, _callable, config, args, shadows, outer...)
-end
-function _launcher(kernel::KI.Kernel, kw::NamedTuple, options::NamedTuple)
-    launch(pass, xs) = _start(kernel, kw, options, ItemPass(pass), xs)
-    function launch(pass, xs, config, dxs)
-        _start_derivative(config, kernel, kw, options, ItemPass(pass), nothing, xs, dxs)
-    end
-    return launch
+        _KILauncher(kernel, args[1], (;)), kernel.backend, _callable, config, args, shadows)
 end
 function _record(config::ReverseConfig, args::Tuple, call)
     kw, kernel = args[1], args[2]
@@ -530,7 +531,7 @@ function _record(config::ReverseConfig, args::Tuple, call)
     any(iszero, groups) && return nothing
     sites, _ = _memory(config.ad, kernel.backend, (call.f, call.xs...))
     options = _options(config.ad, kernel, args[3:end])
-    call = SIRGrad.with_launch(call, _launcher(kernel, kw, options))
+    call = SIRGrad.with_launch(call, _KILauncher(kernel, kw, options))
     call = call_with_memory(call, sites, prod(groups) * prod(items), prod(groups))
     xs = (call.f, call.xs...)
     passes = SIRGrad.device_passes(

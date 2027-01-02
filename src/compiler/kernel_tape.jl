@@ -534,6 +534,12 @@ struct _ArrayCopies{D<:IdDict}
     copies::D
 end
 _ArrayCopies() = _ArrayCopies(IdDict{Any,Any}())
+_empty_copies() = _ArrayCopies()
+is_opaque(::typeof(_empty_copies), ::Type{<:Tuple}) = true
+forward_rule(::typeof(_empty_copies), ::Tuple{}, ::Tuple{}) = (_empty_copies(), _empty_copies())
+function forward_rule(::Val{B}, ::typeof(_empty_copies), ::Tuple{}, ::Tuple{}) where {B}
+    return _empty_copies(), TangentBatch(ntuple(_ -> _empty_copies(), Val(B)))
+end
 function Adapt.adapt_storage(c::_ArrayCopies, a::AbstractArray)
     isbits(a) ? a :
     get!(() -> copy(a), c.copies, a)
@@ -544,6 +550,24 @@ function _copy_back!(c::_ArrayCopies)
     end
     return nothing
 end
+zero_component(::_ArrayCopies) = _ArrayCopies()
+_zero_shared(::_ArrayCopies, ::IdDict{Any,Any}) = _ArrayCopies()
+reset_tangent(c::_ArrayCopies) = (empty!(c.copies); c)
+_is_zero_tangent(c::_ArrayCopies) = isempty(c.copies)
+is_opaque(::typeof(_copy_back!), ::Type{<:Tuple}) = true
+modifies(::typeof(_copy_back!)) = (1,)
+function forward_rule(::typeof(_copy_back!), xs::Tuple{_ArrayCopies}, dxs::Tuple)
+    _copy_back!(xs[1])
+    dxs[1] === nothing || _copy_back!(to_tangent(xs[1], dxs[1]))
+    return nothing, nothing
+end
+function forward_rule(w::Val{B}, ::typeof(_copy_back!), xs::Tuple{_ArrayCopies},
+        dxs::Tuple) where {B}
+    _copy_back!(xs[1])
+    dxs[1] === nothing ||
+        foreach(_copy_back!, to_tangent_batch(w, xs[1], dxs[1]).vals)
+    return nothing, nothing
+end
 
 # Lock-free speculative capacity hint shared across calls to the same `_KernelPasses`.
 # Always verified at runtime via `_overflowed`; a stale or too-small hint safely falls back to counting.
@@ -551,6 +575,7 @@ mutable struct _CapacityHint{T}
     @atomic value::T
 end
 _CapacityHint() = _CapacityHint{Any}(nothing)
+EnzymeCore.EnzymeRules.inactive_type(::Type{<:_CapacityHint}) = true
 
 struct _KernelPasses{
     F<:_StaticClosure,R<:_StaticClosure,T<:Tape,C<:Union{Nothing,Tuple},FC<:Tuple,H<:_CapacityHint}
@@ -561,6 +586,7 @@ struct _KernelPasses{
     writes::Vector{Int}                            # positions among the function and its arguments
     hint::H
 end
+EnzymeCore.EnzymeRules.inactive_type(::Type{<:_KernelPasses}) = true
 function _KernelPasses(forward::F, reverse::R, ::Type{T}, capacities::C, fixed_caps::FC,
         writes::Vector{Int}) where {F,R,T<:Tape,C,FC}
     hint = _CapacityHint()
@@ -568,6 +594,9 @@ function _KernelPasses(forward::F, reverse::R, ::Type{T}, capacities::C, fixed_c
         forward, reverse, capacities, fixed_caps, writes, hint)
 end
 _tape_of(::_KernelPasses{F,R,T}) where {F,R,T} = T
+_read_hint(passes::_KernelPasses) = @atomic passes.hint.value
+EnzymeRules.inactive(::typeof(_read_hint), args...) = nothing
+is_opaque(::typeof(_read_hint), ::Type{<:Tuple}) = true
 
 """
     kernel_passes(config, methods, unsupported, signature, activities)
@@ -582,6 +611,11 @@ function kernel_passes(
         _kernel_passes(config, methods, unsupported, signature, activities, aliased)
     end
 end
+EnzymeRules.inactive(::typeof(kernel_passes), args...) = nothing
+EnzymeRules.inactive_kwarg(::typeof(kernel_passes), args...; kwargs...) = nothing
+is_opaque(::typeof(kernel_passes), ::Type{<:Tuple}) = true
+is_opaque(
+    ::typeof(Core.kwcall), ::Type{<:Tuple{NamedTuple,typeof(kernel_passes),Vararg}}) = true
 function _kernel_passes(
         config::ReverseConfig, methods::KernelMethods, unsupported::Function,
         signature::Type{<:Tuple}, activities::Tuple, aliased::Bool)
@@ -648,13 +682,12 @@ function _may_share(a::AbstractArray, b::AbstractArray)::Bool
 end
 
 """
-    KernelCall(launch, allocate, f, xs, df, dxs, activities[, tangents])
+    KernelCall(launch, allocate, f, xs, df, dxs, activities)
 
 A call of a kernel in reverse mode. `launch(pass, args)` runs `pass` for each item, with its number, and `allocate(E, n)` gives an
-array of the back end. For a second derivative, `launch(pass, args, config, dargs)` runs the derivative of `pass`, and `tangents`
-holds the configuration of the forward mode with the tangents of `xs`, `df` and `dxs`.
+array of the back end. Higher-order forward mode differentiates `record_kernel` and `replay_kernel` directly through `launch`.
 """
-struct KernelCall{L,A,F,X<:Tuple,DF,DX<:Tuple,K<:Tuple,T}
+struct KernelCall{L,A,F,X<:Tuple,DF,DX<:Tuple,K<:Tuple}
     launch::L
     allocate::A
     f::F
@@ -662,51 +695,44 @@ struct KernelCall{L,A,F,X<:Tuple,DF,DX<:Tuple,K<:Tuple,T}
     df::DF
     dxs::DX
     activities::K
-    tangents::T
-end
-function KernelCall(launch, allocate, f, xs, df, dxs, activities)
-    KernelCall(
-        launch, allocate, f, xs, df, map(passed_shadow, dxs, activities), activities, nothing)
-end
-function KernelCall(launch, allocate, f, xs, df, dxs, activities, config::SIRGradConfig,
-        txs::Tuple, tdf, tdxs::Tuple)
-    passed = map(tdxs, activities) do t, act
-        from_directions(config,
-            map(d -> d === nothing ? nothing : passed_shadow(d, act),
-                directions(config, t)))
-    end
-    return KernelCall(launch, allocate, f, xs, df, map(passed_shadow, dxs, activities),
-        activities, (; config, xs = txs, df = tdf, dxs = passed))
 end
 function with_launch(c::KernelCall, launch::L) where {L}
-    return KernelCall(launch, c.allocate, c.f, c.xs, c.df, c.dxs, c.activities, c.tangents)
+    return KernelCall(launch, c.allocate, c.f, c.xs, c.df, c.dxs, c.activities)
 end
-# The call `c` with the memory that the kernel makes. Returns `(call, mem_key)` so `replay_kernel` can return the buffers to `_memory_pool()`.
+# The call `c` with the memory that the kernel makes.
 function call_with_memory(
         c::KernelCall, sites::Vector{_MemorySite}, items::Int, groups::Int)
     isempty(sites) && return c
     xs, dxs = _acquire_memory(c.allocate, sites, items, groups)
-    t = c.tangents
-    return _add_memory(
-        c, xs, dxs, t === nothing ? nothing : new_tangents(t.config, xs),
-        t === nothing ? nothing : new_tangents(t.config, xs))
+    return _add_memory(c, xs, dxs)
 end
-function _add_memory(c::KernelCall, xs::Tuple, dxs::Tuple, txs, tdxs)
-    t = c.tangents
-    tangents = t === nothing ? nothing :
-               (; t.config, xs = (t.xs..., txs), t.df, dxs = (t.dxs..., tdxs))
+function _add_memory(c::KernelCall, xs::Tuple, dxs::Tuple)
     return KernelCall(c.launch, c.allocate, KernelWithMemory(c.f), (c.xs..., xs),
         c.df === nothing ? nothing : KernelWithMemory(c.df), (c.dxs..., dxs),
-        (c.activities..., ACT_DUPLICATED), tangents)
+        (c.activities..., ACT_DUPLICATED))
 end
 # The call `c` with the memory of the call `recorded`, and launched as it was
 function _with_memory_of(c::KernelCall, recorded::KernelCall)
-    c, t = with_launch(c, recorded.launch), recorded.tangents
+    c = with_launch(c, recorded.launch)
     recorded.f isa KernelWithMemory || return c
-    return _add_memory(c, recorded.xs[end], recorded.dxs[end],
-        t === nothing ? nothing : t.xs[end], t === nothing ? nothing : t.dxs[end])
+    return _add_memory(c, recorded.xs[end], recorded.dxs[end])
 end
-# Task-local pools of reusable GPU workspaces (`(stacks, counts_buf, dstacks)` and `(mem_xs, mem_dxs)`).
+# Inactive metadata wrappers so forward mode never differentiates pool tokens or backend allocators
+mutable struct _PoolToken
+    key::Union{Nothing,_Key}
+    counts::Constant
+    _PoolToken(key::Union{Nothing,_Key}, counts::Constant) = new(key, counts)
+    _PoolToken(key::Union{Nothing,_Key}, counts) = new(key, Constant(counts))
+end
+EnzymeCore.EnzymeRules.inactive_type(::Type{_PoolToken}) = true
+
+struct _BackendAllocator{B}
+    backend::B
+end
+EnzymeCore.EnzymeRules.inactive_type(::Type{<:_BackendAllocator}) = true
+(a::_BackendAllocator)(E::Type, n::Int) = device_array(a.backend, E, n)
+
+# Task-local pools of reusable GPU workspaces (`(stacks, counts_buf)` and `(mem_xs, mem_dxs)`).
 # Task-local storage guarantees each pooled GPU buffer is only reused on the same task/stream (FIFO GPU ordering)
 # with zero cross-thread contention. Bounded in size so varying launch sizes cannot grow memory unboundedly.
 const _TAPE_POOL_KEY = :_sirgrad_kernel_tape_pool
@@ -718,10 +744,10 @@ function _tape_pool()
     tls = task_local_storage()
     pool = get(tls, _TAPE_POOL_KEY, nothing)
     if pool === nothing
-        pool = Dict{_Key,Vector{Tuple{KernelTape,Any,Any}}}()
+        pool = Dict{_Key,Vector{Tuple{KernelTape,Any}}}()
         tls[_TAPE_POOL_KEY] = pool
     end
-    return pool::Dict{_Key,Vector{Tuple{KernelTape,Any,Any}}}
+    return pool::Dict{_Key,Vector{Tuple{KernelTape,Any}}}
 end
 
 function _memory_pool()
@@ -751,6 +777,17 @@ function _acquire_memory(
     xs = new_memory(allocate, sites, items, groups)
     return xs, new_shadows(xs)
 end
+is_opaque(::typeof(_acquire_memory), ::Type{<:Tuple}) = true
+function forward_rule(::typeof(_acquire_memory), xs::Tuple, ::Tuple)
+    mx, mdx = _acquire_memory(xs...)
+    return (mx, mdx), (new_shadows(mx), new_shadows(mdx))
+end
+function forward_rule(::Val{B}, ::typeof(_acquire_memory), xs::Tuple, ::Tuple) where {B}
+    mx, mdx = _acquire_memory(xs...)
+    return (mx, mdx),
+    (TangentBatch(ntuple(_ -> new_shadows(mx), Val(B))),
+        TangentBatch(ntuple(_ -> new_shadows(mdx), Val(B))))
+end
 
 function _release_memory!(allocate, xs::Tuple, dxs::Tuple)
     key = _Key((allocate, map(eltype, xs), map(length, xs)))
@@ -770,83 +807,106 @@ function _reset_buffer!(data::AbstractVector{E}) where {E}
     !is_inactive_type(E) && _is_summable(E) && fill!(data, _zero_bits(E))
     return nothing
 end
-function _reset_dstacks!(config::SIRGradConfig, dstacks)
-    for lane in directions(config, dstacks)
-        _reset_stacks!(lane)
-    end
-    return nothing
-end
 
 function _acquire_tape(passes::_KernelPasses, allocate::F, items::Int, capacities,
-        check_overflow::Bool, tangents) where {F}
-    width = tangents === nothing ? 0 : tangents.config.width
-    key = _Key((passes, items, capacities, check_overflow, width))
+        check_overflow::Bool) where {F}
+    key = _Key((passes, items, capacities, check_overflow))
     pool = _tape_pool()
     bucket = get(pool, key, nothing)
     if bucket !== nothing && !isempty(bucket)
-        pooled_stacks, pooled_counts, pooled_dstacks = pop!(bucket)
+        pooled_stacks, pooled_counts = pop!(bucket)
         pooled_counts === nothing || fill!(pooled_counts, 0)
-        pooled_dstacks === nothing || _reset_dstacks!(tangents.config, pooled_dstacks)
-        return pooled_stacks, pooled_counts, pooled_dstacks, key
+        return pooled_stacks, _PoolToken(key, pooled_counts)
     end
     stacks, counts_buf = kernel_tape(
         allocate, _tape_of(passes), items, capacities, passes.fixed_caps; check_overflow)
-    dstacks = tangents === nothing ? nothing :
-              from_directions(tangents.config,
-        ntuple(_ -> _zero_stacks(stacks), tangents.config.width))
-    return stacks, counts_buf, dstacks, key
+    return stacks, _PoolToken(key, counts_buf)
+end
+is_opaque(::typeof(_acquire_tape), ::Type{<:Tuple}) = true
+function forward_rule(::typeof(_acquire_tape), xs::Tuple, ::Tuple)
+    stacks, token = _acquire_tape(xs...)
+    return (stacks, token), (_zero_stacks(stacks), nothing)
+end
+function forward_rule(::Val{B}, ::typeof(_acquire_tape), xs::Tuple, ::Tuple) where {B}
+    stacks, token = _acquire_tape(xs...)
+    return (stacks, token),
+    (TangentBatch(ntuple(_ -> _zero_stacks(stacks), Val(B))), nothing)
 end
 
-function _release_tape!(key::Union{Nothing,_Key}, stacks::KernelTape, counts_buf, dstacks)
+function _release_tape!(key::Union{Nothing,_Key}, stacks::KernelTape, counts_buf)
     key === nothing && return nothing
     pool = _tape_pool()
     bucket = get(pool, key, nothing)
     if bucket === nothing
         length(pool) >= _MAX_POOL_KEYS && empty!(pool)
-        pool[key] = Tuple{KernelTape,Any,Any}[(stacks, counts_buf, dstacks)]
+        pool[key] = Tuple{KernelTape,Any}[(stacks, counts_buf)]
     elseif length(bucket) < _MAX_POOLED_PER_KEY
-        push!(bucket, (stacks, counts_buf, dstacks))
+        push!(bucket, (stacks, counts_buf))
     end
     return nothing
 end
 
 # What the reverse of a launch needs
-struct KernelRecord{
-    C<:KernelCall,P<:_KernelPasses,S<:KernelTape,W<:Union{Nothing,_ArrayCopies},T,B}
+struct KernelRecord{C<:KernelCall,P<:_KernelPasses,S<:KernelTape,W<:_ArrayCopies}
     call::C                # with the memory that the kernel makes, see `kernel_memory.jl`
     passes::P
     stacks::S
-    written::W             # the old content of the arrays, if the program needs it again
-    tangents::T            # those of `stacks`, for a second derivative
-    counts_buf::B          # shared `Int32` counter buffer for `stacks`, returned to `_tape_pool()` after replay
-    pool_key::Base.RefValue{Union{Nothing,_Key}}
+    written::W             # the old content of the arrays, if the program needs it again (empty otherwise)
+    token::_PoolToken      # shared `Int32` counter buffer and pool key, returned to `_tape_pool()` after replay
 end
-function KernelRecord(call, passes, stacks, written, tangents, counts_buf, pool_key)
-    return KernelRecord(call, passes, stacks, written, tangents, counts_buf,
-        Ref{Union{Nothing,_Key}}(pool_key))
+function _release_record!(r::KernelRecord)
+    pool_key = r.token.key
+    if pool_key !== nothing
+        r.token.key = nothing
+        _release_tape!(pool_key, r.stacks, r.token.counts.value)
+        r.call.f isa KernelWithMemory &&
+            _release_memory!(r.call.allocate, r.call.xs[end], r.call.dxs[end])
+    end
+    return nothing
 end
-# What the tape of the program keeps: one type, also for a second derivative, whose records hold more. `nothing` when no item is asked.
-struct KernelKept{R<:Base.RefValue}
-    record::R
-end
-KernelKept(record::Union{Nothing,KernelRecord}) = KernelKept(Ref{Any}(record))
-EnzymeCore.EnzymeRules.inactive_type(::Type{<:KernelKept}) = true
+EnzymeRules.inactive(::typeof(_release_record!), args...) = nothing
+is_opaque(::typeof(_release_record!), ::Type{<:Tuple}) = true
 
-# The tangent of a tuple, from those of its elements
-function _tuple_tangent(config::SIRGradConfig, xs::Tuple, ts::Tuple)
-    lanes = ntuple(b -> map(t -> directions(config, t)[b], ts), config.width)
-    return from_directions(config, map(d -> to_tangent(xs, d), lanes))
+# Forward-mode tangent bridge for `KernelKept` (mirrors `_OpaqueRecord` in `opaque_calls.jl`):
+# inactive in reverse mode, active in forward mode at any order with a 1-step fixed-point rule.
+zero_component(::KernelKept) = KernelKept(nothing)
+_zero_shared(::KernelKept, ::IdDict{Any,Any}) = KernelKept(nothing)
+reset_tangent(::KernelKept) = KernelKept(nothing)
+_is_zero_tangent(dk::KernelKept) = dk.record.value === nothing
+_wrap_kept(record) = KernelKept(record)
+_unwrap_kept(k::KernelKept) = k.record.value
+function forward_rule(::typeof(_wrap_kept), xs::Tuple{Any}, dxs::Tuple{Any})
+    r = _wrap_kept(xs[1])
+    dxs[1] === nothing && return r, nothing
+    return r, _wrap_kept(to_tangent(xs[1], dxs[1]))
 end
-# Runs a pass, with its derivative for a second derivative. `more`: its last arguments, after those of the call.
-function _run_pass(c::KernelCall, pass, stacks::KernelTape, xs::Tuple, dstacks,
-        more::Tuple = (), dmore::Tuple = ())
-    args = (stacks, xs, c.df, c.dxs, more...)
-    t = c.tangents
-    t === nothing && return c.launch(pass, args)
-    tuple_tangent(x, d) = x isa Tuple && d isa Tuple ? _tuple_tangent(t.config, x, d) :
-                          d
-    dargs = (dstacks, tuple_tangent(xs, t.xs), t.df, tuple_tangent(c.dxs, t.dxs), dmore...)
-    return c.launch(pass, args, t.config, dargs)
+function forward_rule(w::Val{B}, ::typeof(_wrap_kept), xs::Tuple{Any},
+        dxs::Tuple{Any}) where {B}
+    r = _wrap_kept(xs[1])
+    dxs[1] === nothing && return r, nothing
+    ds = to_tangent_batch(w, xs[1], dxs[1]).vals
+    return r, TangentBatch(map(_wrap_kept, ds))
+end
+_kept_tangent(r, ::Nothing) = nothing
+function _kept_tangent(r, dk::KernelKept)
+    r === nothing && return nothing
+    dr = _unwrap_kept(dk)
+    return dr === nothing ? zero_tangent(r) : dr::typeof(r)
+end
+function forward_rule(::typeof(_unwrap_kept), xs::Tuple{KernelKept}, dxs::Tuple{Any})
+    r = _unwrap_kept(xs[1])
+    return r, _kept_tangent(r, dxs[1])
+end
+function forward_rule(::Val{B}, ::typeof(_unwrap_kept), xs::Tuple{KernelKept},
+        dxs::Tuple{Any}) where {B}
+    r = _unwrap_kept(xs[1])
+    dxs[1] === nothing && return r, nothing
+    return r, TangentBatch(map(dk -> _kept_tangent(r, dk), dxs[1].vals))
+end
+
+# Runs a pass through the ordinary differentiable launch primitive.
+function _run_pass(c::KernelCall, pass, stacks::KernelTape, xs::Tuple, more::Tuple = ())
+    return c.launch(pass, (stacks, xs, c.df, c.dxs, more...))
 end
 
 # The derivatives of what the stacks hold: other arrays of the same size, with the same counts
@@ -859,6 +919,17 @@ function _zero_buffer(data::AbstractVector{E}) where {E}
     return is_inactive_type(E) ? data :
            _is_summable(E) ? fill!(similar(data), _zero_bits(E)) : similar(data)
 end
+zero_component(t::KernelTape) = _zero_stacks(t)
+_zero_shared(t::KernelTape, ::IdDict{Any,Any}) = _zero_stacks(t)
+reset_tangent(t::KernelTape) = (_reset_stacks!(t); t)
+is_opaque(::typeof(_zero_stacks), ::Type{<:Tuple}) = true
+function forward_rule(::typeof(_zero_stacks), xs::Tuple{KernelTape}, ::Tuple)
+    return _zero_stacks(xs[1]), _zero_stacks(xs[1])
+end
+function forward_rule(::Val{B}, ::typeof(_zero_stacks), xs::Tuple{KernelTape},
+        ::Tuple) where {B}
+    return _zero_stacks(xs[1]), TangentBatch(ntuple(_ -> _zero_stacks(xs[1]), Val(B)))
+end
 
 """
     kernel_activities(config, xs, dxs, first) -> Tuple
@@ -867,6 +938,8 @@ The activity of each argument of a kernel, the first being the argument `first` 
 """
 kernel_activities(config::ReverseConfig, xs::Tuple, dxs::Tuple, first::Int) = ntuple(
     k -> argument_activity(by_value(config, first + k - 1), xs[k], dxs[k]), length(xs))
+EnzymeRules.inactive(::typeof(kernel_activities), args...) = nothing
+is_opaque(::typeof(kernel_activities), ::Type{<:Tuple}) = true
 
 """
     record_kernel(call, config, passes, items, context = 0)::KernelRecord
@@ -878,6 +951,19 @@ function _zero_memory!(arrays::Tuple)
         fill!(a, _zero_bits(eltype(a)))
     end
     return nothing
+end
+is_opaque(::typeof(_zero_memory!), ::Type{<:Tuple}) = true
+modifies(::typeof(_zero_memory!)) = (1,)
+function forward_rule(::typeof(_zero_memory!), xs::Tuple{Tuple}, dxs::Tuple)
+    _zero_memory!(xs[1])
+    dxs[1] === nothing || _zero_memory!(to_tangent(xs[1], dxs[1]))
+    return nothing, nothing
+end
+function forward_rule(w::Val{B}, ::typeof(_zero_memory!), xs::Tuple{Tuple},
+        dxs::Tuple) where {B}
+    _zero_memory!(xs[1])
+    dxs[1] === nothing || foreach(_zero_memory!, to_tangent_batch(w, xs[1], dxs[1]).vals)
+    return nothing, nothing
 end
 
 function _copied_written(copies::_ArrayCopies, xs::Tuple, writes::Vector{Int}, context::Int)
@@ -893,22 +979,33 @@ function _save_written(c::KernelCall, config::ReverseConfig, writes::Vector{Int}
         (k + 1 + context in writes) && (all_written || must_restore(config, k + 2)) ||
             continue
         Adapt.adapt(copies, c.xs[k])
-        c.tangents === nothing || Adapt.adapt(copies, c.tangents.xs[k])
     end
     return copies
+end
+is_opaque(::typeof(_save_written), ::Type{<:Tuple}) = true
+function forward_rule(::typeof(_save_written), xs::Tuple, dxs::Tuple)
+    copies = _save_written(xs...)
+    dxs[1] === nothing && return copies, nothing
+    return copies, _save_written(to_tangent(xs[1], dxs[1]), Base.tail(xs)...)
+end
+function forward_rule(w::Val{B}, ::typeof(_save_written), xs::Tuple, dxs::Tuple) where {B}
+    copies = _save_written(xs...)
+    dxs[1] === nothing && return copies, nothing
+    dcs = to_tangent_batch(w, xs[1], dxs[1]).vals
+    return copies,
+    TangentBatch(ntuple(b -> _save_written(dcs[b], Base.tail(xs)...), Val(B)))
 end
 
 function _filter_restore(backup::_ArrayCopies, c::KernelCall, config::ReverseConfig,
         writes::Vector{Int}, context::Int, user_range)
-    must_restore(config) || return nothing
-    # Reuse already-copied buffers for the subset of arguments that `replay_kernel` must restore.
     needed = _ArrayCopies()
+    must_restore(config) || return needed
+    # Reuse already-copied buffers for the subset of arguments that `replay_kernel` must restore.
     roots = _Roots(Any[])
     1 in writes && must_restore(config, 2) && Adapt.adapt(roots, c.f)
     for k in user_range
         (k + 1 + context in writes) && must_restore(config, k + 2) || continue
         Adapt.adapt(roots, c.xs[k])
-        c.tangents === nothing || Adapt.adapt(roots, c.tangents.xs[k])
     end
     for a in roots.found
         if haskey(backup.copies, a)
@@ -917,6 +1014,40 @@ function _filter_restore(backup::_ArrayCopies, c::KernelCall, config::ReverseCon
     end
     return needed
 end
+is_opaque(::typeof(_filter_restore), ::Type{<:Tuple}) = true
+function forward_rule(::typeof(_filter_restore), xs::Tuple, dxs::Tuple)
+    needed = _filter_restore(xs...)
+    (dxs[1] === nothing || dxs[2] === nothing) && return needed, nothing
+    return needed,
+    _filter_restore(to_tangent(xs[1], dxs[1]), to_tangent(xs[2], dxs[2]), xs[3:end]...)
+end
+function forward_rule(w::Val{B}, ::typeof(_filter_restore), xs::Tuple, dxs::Tuple) where {B}
+    needed = _filter_restore(xs...)
+    (dxs[1] === nothing || dxs[2] === nothing) && return needed, nothing
+    dbs = to_tangent_batch(w, xs[1], dxs[1]).vals
+    dcs = to_tangent_batch(w, xs[2], dxs[2]).vals
+    return needed,
+    TangentBatch(ntuple(b -> _filter_restore(dbs[b], dcs[b], xs[3:end]...), Val(B)))
+end
+
+# Counting pass for loop tape capacities: pure integer metadata, never differentiated.
+function _count_capacities(
+        c::KernelCall, passes::_KernelPasses, items::Int, context::Int)
+    copies = _ArrayCopies()
+    g = 1 in passes.writes ? Adapt.adapt(copies, c.f) : c.f
+    counting, counting_buf = kernel_tape(
+        c.allocate, _tape_of(passes), items, nothing, passes.fixed_caps)
+    c.launch(KernelForwardPass(passes.forward, g),
+        (counting, _copied_written(copies, c.xs, passes.writes, context), c.df, c.dxs))
+    capacities = tape_counts(counting, counting_buf, items)
+    @atomic passes.hint.value = capacities
+    return capacities
+end
+EnzymeRules.inactive(::typeof(_count_capacities), args...) = nothing
+is_opaque(::typeof(_count_capacities), ::Type{<:Tuple}) = true
+_overflowed(token::_PoolToken)::Bool = _overflowed(token.counts.value)
+EnzymeRules.inactive(::typeof(_overflowed), args...) = nothing
+is_opaque(::typeof(_overflowed), ::Type{<:Tuple}) = true
 
 function record_kernel(c::KernelCall, config::ReverseConfig, passes::_KernelPasses,
         items::Int, context::Int = 0)
@@ -927,98 +1058,90 @@ function record_kernel(c::KernelCall, config::ReverseConfig, passes::_KernelPass
     # Fast path for kernels with loops: try the last observed capacities speculatively in one pass.
     # Written arrays are backed up first so an overflow rolls back cleanly to the exact counting pass.
     if passes.capacities === nothing
-        hint = @atomic passes.hint.value
+        hint = _read_hint(passes)
         if hint !== nothing
             backup = _save_written(c, config, passes.writes, context, user_range, true)
-            stacks, counts_buf, dstacks, pool_key = _acquire_tape(
-                passes, allocate, items, hint, true, c.tangents)
-            _run_pass(c, KernelForwardPass(passes.forward, c.f), stacks, xs, dstacks)
-            if !_overflowed(counts_buf)
+            stacks, token = _acquire_tape(passes, allocate, items, hint, true)
+            _run_pass(c, KernelForwardPass(passes.forward, c.f), stacks, xs)
+            if !_overflowed(token)
                 written = _filter_restore(
                     backup, c, config, passes.writes, context, user_range)
-                return KernelRecord(
-                    c, passes, stacks, written, dstacks, counts_buf, pool_key)
+                return KernelRecord(c, passes, stacks, written, token)
             end
             # Speculative capacities were too small: restore all mutated state and fall back to counting.
             _copy_back!(backup)
-            if has_memory
-                _zero_memory!(xs[end])
-                if c.tangents !== nothing
-                    for lane in directions(c.tangents.config, c.tangents.xs[end])
-                        _zero_memory!(lane)
-                    end
-                end
-            end
+            has_memory && _zero_memory!(xs[end])
         end
     end
 
-    capacities = passes.capacities
-    if capacities === nothing
-        copies = _ArrayCopies()
-        g = 1 in passes.writes ? Adapt.adapt(copies, c.f) : c.f
-        counting, counting_buf = kernel_tape(
-            allocate, _tape_of(passes), items, nothing, passes.fixed_caps)
-        c.launch(KernelForwardPass(passes.forward, g),
-            (counting, _copied_written(copies, xs, passes.writes, context), c.df, c.dxs))
-        capacities = tape_counts(counting, counting_buf, items)
-        @atomic passes.hint.value = capacities
-    end
+    capacities = passes.capacities === nothing ?
+                 _count_capacities(c, passes, items, context) : passes.capacities
     written = must_restore(config) ?
-              _save_written(c, config, passes.writes, context, user_range, false) : nothing
+              _save_written(c, config, passes.writes, context, user_range, false) :
+              _empty_copies()
     check_overflow = passes.capacities === nothing
-    stacks, counts_buf, dstacks, pool_key = _acquire_tape(
-        passes, allocate, items, capacities, check_overflow, c.tangents)
-    _run_pass(c, KernelForwardPass(passes.forward, c.f), stacks, xs, dstacks)
-    check_overflow && _overflowed(counts_buf) &&
+    stacks, token = _acquire_tape(passes, allocate, items, capacities, check_overflow)
+    _run_pass(c, KernelForwardPass(passes.forward, c.f), stacks, xs)
+    check_overflow && _overflowed(token) &&
         throw(ArgumentError("SIRGrad cannot differentiate this kernel in reverse mode: the number of iterations of its loops changes \
             from one launch to the next."))
-    return KernelRecord(c, passes, stacks, written, dstacks, counts_buf, pool_key)
+    return KernelRecord(c, passes, stacks, written, token)
 end
 
-"""
-    replay_kernel(call, record) -> (grads, tangents)
-
-Reverse pass: adds to the shadows, and gives the cotangent of the numbers of each argument, with its tangent.
-"""
-function replay_kernel(c::KernelCall, r::KernelRecord)
-    n = length(c.xs)
-    c = _with_memory_of(c, r.call)
-    templates = map(c.xs, c.activities) do x, act
+function _grad_templates(xs::Tuple, activities::Tuple)
+    return map(xs, activities) do x, act
         act == ACT_ACTIVE ? zero_rgrad(typeof(x)) :
         act == ACT_MIXED ? _rgrad_part(x, nothing) : nothing
     end
-    function new_sums()
-        map(templates) do t
-            parts = _parts(t)
-            isempty(parts) ? nothing :
-            fill!(c.allocate(promote_type(map(typeof, parts)...), length(parts)), 0)
-        end
+end
+EnzymeRules.inactive(::typeof(_grad_templates), args...) = nothing
+is_opaque(::typeof(_grad_templates), ::Type{<:Tuple}) = true
+
+function _alloc_sums(allocate::F, templates::Tuple) where {F}
+    return map(templates) do t
+        parts = _parts(t)
+        isempty(parts) ? nothing :
+        fill!(allocate(promote_type(map(typeof, parts)...), length(parts)), 0)
     end
-    function numbers(sums)
-        map(
-            (t, s) -> s === nothing ? t : _with_numbers(t, Array(s)), templates, sums)
-    end
-    sums, pass = new_sums(), KernelReversePass(r.passes.reverse, c.f)
-    if c.tangents === nothing
-        _run_pass(c, pass, r.stacks, c.xs, nothing, (sums,))
-        tangents = nothing
-    else
-        config = c.tangents.config
-        dsums = ntuple(_ -> new_sums(), config.width)
-        _run_pass(
-            c, pass, r.stacks, c.xs, r.tangents, (sums,), (from_directions(config, dsums),))
-        lanes = map(numbers, dsums)
-        tangents = ntuple(k -> from_directions(config, map(l -> l[k], lanes)), n)
-    end
-    r.written === nothing || _copy_back!(r.written)
-    pool_key = r.pool_key[]
-    if pool_key !== nothing
-        r.pool_key[] = nothing
-        _release_tape!(pool_key, r.stacks, r.counts_buf, r.tangents)
-        r.call.f isa KernelWithMemory &&
-            _release_memory!(r.call.allocate, r.call.xs[end], r.call.dxs[end])
-    end
-    return numbers(sums), tangents
+end
+is_opaque(::typeof(_alloc_sums), ::Type{<:Tuple}) = true
+function forward_rule(::typeof(_alloc_sums), xs::Tuple, ::Tuple)
+    return _alloc_sums(xs...), _alloc_sums(xs...)
+end
+function forward_rule(::Val{B}, ::typeof(_alloc_sums), xs::Tuple, ::Tuple) where {B}
+    return _alloc_sums(xs...), TangentBatch(ntuple(_ -> _alloc_sums(xs...), Val(B)))
+end
+
+_read_sum(t, ::Nothing) = t
+_read_sum(t, s) = _with_numbers(t, Array(s))
+is_opaque(::typeof(_read_sum), ::Type{<:Tuple}) = true
+function forward_rule(::typeof(_read_sum), xs::Tuple{Any,Any}, dxs::Tuple)
+    y = _read_sum(xs[1], xs[2])
+    return y, dxs[2] === nothing ? nothing : _read_sum(xs[1], dxs[2])
+end
+function forward_rule(::Val{B}, ::typeof(_read_sum), xs::Tuple{Any,Any},
+        dxs::Tuple) where {B}
+    y = _read_sum(xs[1], xs[2])
+    dxs[2] === nothing && return y, nothing
+    return y, TangentBatch(ntuple(b -> _read_sum(xs[1], dxs[2].vals[b]), Val(B)))
+end
+_read_sums(templates::Tuple, sums::Tuple) = map(_read_sum, templates, sums)
+
+"""
+    replay_kernel(call, record) -> grads
+
+Reverse pass: adds to the shadows, and gives the cotangent of the numbers of each argument.
+"""
+function replay_kernel(c::KernelCall, r::KernelRecord)
+    c = _with_memory_of(c, r.call)
+    templates = _grad_templates(c.xs, c.activities)
+    sums = _alloc_sums(c.allocate, templates)
+    pass = KernelReversePass(r.passes.reverse, c.f)
+    _run_pass(c, pass, r.stacks, c.xs, (sums,))
+    grads = _read_sums(templates, sums)
+    _copy_back!(r.written)
+    _release_record!(r)
+    return grads
 end
 
 """
@@ -1034,16 +1157,9 @@ function kernel_call(launch::L, backend, callable::C, config::ReverseConfig, arg
     f, df = callable(args[2]), shadows[2] === nothing ? nothing : callable(shadows[2])
     f, df, xs = hold_types(f, df, args[3:end])
     dxs = shadows[3:end]
-    return KernelCall(launch, (E, n) -> device_array(backend, E, n), f, xs, df, dxs,
-        kernel_activities(config, xs, dxs, 3))
-end
-function kernel_call(launch::L, backend, callable::C, config::ReverseConfig, args::Tuple,
-        shadows::Tuple, outer::SIRGradConfig, targs::Tuple, tshadows::Tuple) where {L,C}
-    targs[2] === nothing && tshadows[2] === nothing || throw(ArgumentError(
-        "SIRGrad cannot compute the second derivative of a kernel whose function captures an array that depends on the differentiated arguments. Pass this array as an argument of the kernel."))
-    c = kernel_call(launch, backend, callable, config, args, shadows)
-    return KernelCall(c.launch, c.allocate, c.f, c.xs, c.df, shadows[3:end], c.activities,
-        outer, targs[3:end], nothing, tshadows[3:end])
+    acts = kernel_activities(config, xs, dxs, 3)
+    return KernelCall(launch, _BackendAllocator(backend), f, xs, df,
+        map(passed_shadow, dxs, acts), acts)
 end
 
 # The gradients of the arguments of the call, with their types: the passes of a kernel are only known when the program runs
@@ -1060,9 +1176,9 @@ end
 """
     @kernel_rules Args call record
 
-The rules of `Core.kwcall` for the arguments `Args`, a kernel after its keyword arguments, in reverse mode and in forward mode around it.
-`call(config, args, shadows, outer...)` gives the `KernelCall`, and `record(config, args, call)` its `KernelRecord`, `nothing` when no item is
-asked.
+The rules of `Core.kwcall` for the arguments `Args`, a kernel after its keyword arguments, in reverse mode.
+`call(config, args, shadows)` gives the `KernelCall`, and `record(config, args, call)` its `KernelRecord`, `nothing` when no item is
+asked. Higher-order forward mode differentiates `augmented_rule` and `reverse_rule` directly through the ordinary launch rules.
 """
 macro kernel_rules(Args, call, record)
     A, call, record = esc(Args), esc(call), esc(record)
@@ -1070,33 +1186,15 @@ macro kernel_rules(Args, call, record)
         function SIRGrad.augmented_rule(
                 config::ReverseConfig, ::typeof(Core.kwcall), args::$A, shadows::Tuple)
             return nothing, nothing,
-            KernelKept($record(config, args, $call(config, args, shadows)))
+            _wrap_kept($record(config, args, $call(config, args, shadows)))
         end
         function SIRGrad.reverse_rule(
                 config::ReverseConfig, ::typeof(Core.kwcall), dy, kept::KernelKept,
                 args::$A, shadows::Tuple)
-            record = kept.record[]
+            record = _unwrap_kept(kept)
             record === nothing && return map(_ -> nothing, args)
-            grads, _ = replay_kernel($call(config, args, shadows), record)
+            grads = replay_kernel($call(config, args, shadows), record)
             return _call_gradients(config, args, shadows, grads)
-        end
-        function SIRGrad.forward_rule(outer::SIRGradConfig, ::typeof(augmented_rule),
-                xs::Tuple{ReverseConfig,typeof(Core.kwcall),$A,Tuple}, dxs::Tuple)
-            config, _, args, shadows = xs
-            c = $call(config, args, shadows, outer, argument_tangents(outer, args, dxs[3]),
-                argument_tangents(outer, shadows, dxs[4]))
-            return (nothing, nothing, KernelKept($record(config, args, c))), nothing
-        end
-        function SIRGrad.forward_rule(outer::SIRGradConfig, ::typeof(reverse_rule),
-                xs::Tuple{ReverseConfig,typeof(Core.kwcall),Any,KernelKept,$A,Tuple}, dxs::Tuple)
-            config, _, _, kept, args, shadows = xs
-            record = kept.record[]
-            record === nothing && return map(_ -> nothing, args), nothing
-            c = $call(config, args, shadows, outer, argument_tangents(outer, args, dxs[5]),
-                argument_tangents(outer, shadows, dxs[6]))
-            grads, tangents = replay_kernel(c, record)
-            return _call_gradients(config, args, shadows, grads),
-            (nothing, nothing, tangents...)
         end
     end
 end

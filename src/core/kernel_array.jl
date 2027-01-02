@@ -106,3 +106,12 @@ Whether `f`, in a kernel, gives the position of the item, or a size of the launc
 """
 is_of_the_item(f) = false
 depends_on_groups(::typeof(kernel_barrier)) = true
+
+# What the host reverse tape keeps for a kernel launch: concrete type for `Stack{KernelKept}`,
+# inactive in reverse mode, with its own forward tangent (`_has_own_tangent`) at every order.
+struct KernelKept
+    record::Constant
+    KernelKept(c::Constant) = new(c)
+    KernelKept(record) = new(Constant(record))
+end
+EnzymeCore.EnzymeRules.inactive_type(::Type{KernelKept}) = true

@@ -13,7 +13,7 @@
 const _PlainFloat = Union{Base.IEEEFloat,Complex{<:Base.IEEEFloat}}
 # A type without derivative for reverse mode, whose values have a tangent of the same type in forward mode, with methods of
 # `zero_component` and `reset_tangent`
-_has_own_tangent(T::TypeRef)::Bool = T.type === _OpaqueRecord
+_has_own_tangent(T::TypeRef)::Bool = T.type === _OpaqueRecord || T.type === KernelKept
 # Whether a value of type `T` holds one, as the tape of a derivative. Not what only names such a tape in its type: a closure, or
 # a plan.
 function _holds_own_tangent(T::TypeRef, seen::Set{TypeRef} = Set{TypeRef}())::Bool

@@ -79,7 +79,8 @@ function _launch(
     derivative = _derivative(config, kw, kernel, args, (df, nothing, ds...))
     # Nothing to run, nor to compile
     derivative === nothing && return nothing, nothing
-    similar(kernel, ContextKernel(ForwardKernel(derivative, f, df)))(args, ds; kw...)
+    KA.launch_tuple(similar(kernel, ContextKernel(ForwardKernel(derivative, f, df))),
+        (args, ds); kw...)
     return nothing, nothing
 end
 # The arguments of a launch, followed by the memory that the kernel makes
@@ -155,20 +156,21 @@ Base.nameof(k::ContextPass) = nameof(k.pass)
 end
 
 const _KwCall = Tuple{NamedTuple,KA.Kernel,Vararg}
-function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple, outer...)
+struct _KALauncher{K,KW}
+    kernel::K
+    kw::KW
+end
+SIRGrad.EnzymeCore.EnzymeRules.inactive_type(::Type{<:_KALauncher}) = true
+@inline function (l::_KALauncher)(pass, xs::Tuple)
+    KA.launch_tuple(similar(l.kernel, ContextPass(pass)), xs; l.kw...)
+    return nothing
+end
+function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple)
     shadows[2] isa Union{Nothing,KA.Kernel} && !by_value(config, 2) || throw(ArgumentError(
         "SIRGrad reverse mode cannot differentiate a kernel whose function captures a number that depends on the differentiated arguments. Pass this number as an argument of the kernel."))
     kernel = args[2]
     return SIRGrad.kernel_call(
-        _launcher(kernel, args[1]), KA.backend(kernel), k -> k.f, config, args, shadows, outer...)
-end
-function _launcher(kernel::KA.Kernel, kw::NamedTuple)
-    launch(pass, xs) = (similar(kernel, ContextPass(pass))(xs...; kw...); nothing)
-    function launch(pass, xs, config, dxs)
-        _launch(config, kw, similar(kernel, ContextPass(pass)), xs, nothing, dxs)
-        return nothing
-    end
-    return launch
+        _KALauncher(kernel, args[1]), KA.backend(kernel), k -> k.f, config, args, shadows)
 end
 function _record(config::ReverseConfig, args::Tuple, call)
     kw, kernel = args[1], args[2]
@@ -184,7 +186,7 @@ function _record(config::ReverseConfig, args::Tuple, call)
     end
     items, groups = _counts(context)
     call = call_with_memory(
-        with_launch(call, _launcher(kernel, kw)), sites, items, groups)
+        with_launch(call, _KALauncher(kernel, kw)), sites, items, groups)
     passes = SIRGrad.device_passes(
         config, KA.backend(kernel), _signature(similar(kernel, call.f), context, call.xs),
         (call.df === nothing ? ACT_CONST : ACT_DUPLICATED, ACT_CONST, call.activities...);
