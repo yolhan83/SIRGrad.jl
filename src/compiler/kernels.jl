@@ -231,7 +231,7 @@ for f in (kernel_derivative, kernel_memory, calls_any, device_derivative, device
     @eval EnzymeRules.inactive_kwarg(::typeof($f), args...; kwargs...) = nothing
     @eval is_opaque(::typeof($f), ::Type{<:Tuple}) = true
     @eval is_opaque(
-        ::typeof(Core.kwcall), ::Type{<:Tuple{NamedTuple,typeof($f),Vararg}}) = true
+    ::typeof(Core.kwcall), ::Type{<:Tuple{NamedTuple,typeof($f),Vararg}}) = true
 end
 
 # The kernel launched in the place of that of `f`. The arrays are wrapped on the device: before, the back end converts them.

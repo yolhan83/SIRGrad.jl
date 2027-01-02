@@ -178,7 +178,8 @@ function SIRGrad._prepare_forward_step(l::_KALauncher, config::SIRGradConfig, f0
         kw = _with_groups(kernel, kw, context, args)
         if !isempty(sites)
             backend = KA.backend(kernel)
-            primal_arrays = new_memory((E, n) -> SIRGrad.device_array(backend, E, n), sites,
+            primal_arrays = new_memory(
+                (E, n) -> SIRGrad.device_array(backend, E, n), sites,
                 _counts(_context(kernel, kw)::KA.CompilerMetadata)...)
             primal_darrays = new_tangents(config, primal_arrays)
             f = KernelWithMemory(f)
@@ -192,7 +193,8 @@ function SIRGrad._prepare_forward_step(l::_KALauncher, config::SIRGradConfig, f0
     deriv === nothing && return nothing
     plan = SIRGrad._ForwardStepPlan(
         deriv, f0, args0, df, ds, has_types, primal_arrays, primal_darrays, ContextKernel)
-    return _KALauncher(kernel, kw), plan, (ContextKernel(ForwardKernel(deriv, f, df)), (args, ds))
+    return _KALauncher(kernel, kw), plan,
+    (ContextKernel(ForwardKernel(deriv, f, df)), (args, ds))
 end
 _ka_callable(k) = k.f
 function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple)

@@ -197,10 +197,11 @@ end
     fieldtype(args, 4)
     sig_params = _params(_params(O)[1])
     types = TypeList(Tuple(begin
-        F = fieldtype(args, 4 + i)
-        S = i <= length(sig_params) ? sig_params[i] : Any
-        Base.isType(S) && S <: F ? S : F
-    end for i in 1:((total - 5) ÷ 2)))
+                               F = fieldtype(args, 4 + i)
+                               S = i <= length(sig_params) ? sig_params[i] : Any
+                               Base.isType(S) && S <: F ? S : F
+                           end
+    for i in 1:((total - 5) ÷ 2)))
     argtypes = Tuple{_raw_types(types)...}
     inner = :(_plan_of_opaque(getfield(args, 4), $Mask, config, TypeRef($argtypes)))
     R = _params(O)[2]
@@ -297,9 +298,11 @@ _constant_value_of(c) = c
 _constant_value_of(c::_SharedObject) = _shared_value(c)
 # Two arrays may share their elements, as `x` and `vec(reshape(x, 2, 2))`
 _memory_of(@nospecialize(x)) = x isa Array ? getfield(x, :ref).mem : x
-_has_parts(@nospecialize(x)) = !(_is_value_type(typeof(x)) ||
-                                 x isa Union{Module,Type,Core.MethodInstance,Method} ||
-                                 x isa Function && isbits(x))
+function _has_parts(@nospecialize(x))
+    !(_is_value_type(typeof(x)) ||
+      x isa Union{Module,Type,Core.MethodInstance,Method} ||
+      x isa Function && isbits(x))
+end
 function _collect_memory!(memory::Base.IdSet{Any}, @nospecialize(x))
     _has_parts(x) && !(_memory_of(x) in memory) || return nothing
     ismutable(x) && push!(memory, _memory_of(x))

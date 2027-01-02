@@ -80,7 +80,7 @@ end
                                                 !(T <: Union{_Recorded,_Stored})
 @inline _all_numbers(k, args::Tuple) = _are_numbers(map(_bc_eltype, args)...) &&
                                        _is_plain_number(
-                                           Base.promote_op(k, map(_bc_eltype, args)...))
+    Base.promote_op(k, map(_bc_eltype, args)...))
 @inline _are_numbers() = true
 @inline _are_numbers(::Type{T}, Ts...) where {T} = (_is_plain_number(T) ||
                                                     _is_fwd_inactive(T)) &&

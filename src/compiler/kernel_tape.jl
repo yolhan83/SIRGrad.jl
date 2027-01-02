@@ -536,7 +536,9 @@ end
 _ArrayCopies() = _ArrayCopies(IdDict{Any,Any}())
 _empty_copies() = _ArrayCopies()
 is_opaque(::typeof(_empty_copies), ::Type{<:Tuple}) = true
-forward_rule(::typeof(_empty_copies), ::Tuple{}, ::Tuple{}) = (_empty_copies(), _empty_copies())
+function forward_rule(::typeof(_empty_copies), ::Tuple{}, ::Tuple{})
+    (_empty_copies(), _empty_copies())
+end
 function forward_rule(::Val{B}, ::typeof(_empty_copies), ::Tuple{}, ::Tuple{}) where {B}
     return _empty_copies(), TangentBatch(ntuple(_ -> _empty_copies(), Val(B)))
 end
@@ -614,8 +616,10 @@ end
 EnzymeRules.inactive(::typeof(kernel_passes), args...) = nothing
 EnzymeRules.inactive_kwarg(::typeof(kernel_passes), args...; kwargs...) = nothing
 is_opaque(::typeof(kernel_passes), ::Type{<:Tuple}) = true
-is_opaque(
-    ::typeof(Core.kwcall), ::Type{<:Tuple{NamedTuple,typeof(kernel_passes),Vararg}}) = true
+function is_opaque(
+        ::typeof(Core.kwcall), ::Type{<:Tuple{NamedTuple,typeof(kernel_passes),Vararg}})
+    true
+end
 function _kernel_passes(
         config::ReverseConfig, methods::KernelMethods, unsupported::Function,
         signature::Type{<:Tuple}, activities::Tuple, aliased::Bool)
@@ -1247,7 +1251,7 @@ function _map_dual_tree(f, n::_DualNode{W}, is_primal::Bool = true) where {W}
     dv = n.tan === _NO_TAN ? _NO_TAN :
          n.tan isa TangentBatch ?
          TangentBatch(map(
-             l -> l === _NO_TAN ? _NO_TAN : _map_dual_tree(f, l, false), n.tan.vals)) :
+        l -> l === _NO_TAN ? _NO_TAN : _map_dual_tree(f, l, false), n.tan.vals)) :
          _map_dual_tree(f, n.tan, false)
     return _DualNode{W}(v, dv)
 end
@@ -1258,8 +1262,9 @@ function _zip_dual_tree(f, a::_DualNode{W}, b::_DualNode{W}) where {W}
     dv = if a.tan === _NO_TAN || b.tan === _NO_TAN
         _NO_TAN
     elseif a.tan isa TangentBatch && b.tan isa TangentBatch
-        TangentBatch(map((la, lb) -> (la === _NO_TAN || lb === _NO_TAN) ? _NO_TAN :
-                                     _zip_dual_tree(f, la, lb),
+        TangentBatch(map(
+            (la, lb) -> (la === _NO_TAN || lb === _NO_TAN) ? _NO_TAN :
+                        _zip_dual_tree(f, la, lb),
             a.tan.vals, b.tan.vals))
     else
         _zip_dual_tree(f, a.tan, b.tan)
@@ -1304,8 +1309,8 @@ function _dual_to_launch_tree(base_cfg::SIRGradConfig, n::_DualNode{W}) where {W
     dv = n.tan === _NO_TAN ? nothing :
          n.tan isa TangentBatch ?
          TangentBatch(map(
-             l -> l === _NO_TAN ? nothing : _dual_to_launch_tree(base_cfg, l),
-             n.tan.vals)) :
+        l -> l === _NO_TAN ? nothing : _dual_to_launch_tree(base_cfg, l),
+        n.tan.vals)) :
          _dual_to_launch_tree(base_cfg, n.tan)
     return _LaunchNode(cfg, v, dv)
 end
@@ -1380,7 +1385,7 @@ function _tangent_forward_step(plan::_ForwardStepPlan, cfg::SIRGradConfig, leaf)
           (f_t === nothing ? zero_component(plan.f0) : to_component(plan.f0, f_t))
     args_c = args_t === nothing ? map(zero_component, plan.args0) :
              map((a, da) -> da === nothing ? zero_component(a) : to_component(a, da),
-                 plan.args0, args_t)
+        plan.args0, args_t)
     ds_c = ntuple(
         k -> _match_step_arg_tan(cfg, plan.args0[k], plan.ds1[k], dargs_t[k]),
         length(plan.args0))
@@ -1422,13 +1427,17 @@ function _peel_launch_tree(plan::_ForwardStepPlan, cfg::SIRGradConfig, p_next,
     dv = if node.tan === nothing
         nothing
     elseif node.tan isa TangentBatch
-        TangentBatch(map(l -> _peel_launch_tree(plan, cfg, p_next, l, false), node.tan.vals))
+        TangentBatch(map(
+            l -> _peel_launch_tree(plan, cfg, p_next, l, false), node.tan.vals))
     else
         _peel_launch_tree(plan, cfg, p_next, node.tan, false)
     end
     return _LaunchNode(node.cfg, v, dv)
 end
-_peel_launch_tree(plan::_ForwardStepPlan, cfg::SIRGradConfig, p_next, ::Nothing, ::Bool) = nothing
+function _peel_launch_tree(
+        plan::_ForwardStepPlan, cfg::SIRGradConfig, p_next, ::Nothing, ::Bool)
+    nothing
+end
 
 function _gpu_fwd_launch(launcher, node)
     if !(node isa _LaunchNode)
@@ -1526,7 +1535,8 @@ function _tangent_kernel_call(callable, call0::KernelCall, args0::Tuple, dargs, 
         xs_t = (xs_t..., mem_xs)
         dxs_t = (dxs_t..., mem_dxs)
     end
-    return KernelCall(call0.launch, call0.allocate, f_t, xs_t, df_t, dxs_t, call0.activities)
+    return KernelCall(
+        call0.launch, call0.allocate, f_t, xs_t, df_t, dxs_t, call0.activities)
 end
 
 struct _GPUKernelOp{C,S,F}
@@ -1582,7 +1592,8 @@ function _record_kernel_tree(call_tree, call0::KernelCall, config::ReverseConfig
         _map_dual_tree((_, _) -> _empty_copies(), call_tree)
     end
     check_overflow = passes.capacities === nothing
-    stacks0, token = _acquire_tape(passes, call0.allocate, items, capacities, check_overflow)
+    stacks0, token = _acquire_tape(
+        passes, call0.allocate, items, capacities, check_overflow)
     stacks_tree = _map_dual_tree(call_tree) do _, is_p
         is_p ? stacks0 : _zero_stacks(stacks0)
     end
@@ -1615,20 +1626,23 @@ function _gpu_aug_tree(op::_GPUKernelOp, config::ReverseConfig, tree)
     rec_tree = _record_kernel_tree(call_tree, call0, config, passes, items, context)
     return _map_dual_tree((r, _) -> _wrap_kept(r), rec_tree)
 end
-function _gpu_aug_run(op::_GPUKernelOp, config::ReverseConfig, tree, ::_RetType{R})::R where {R}
+function _gpu_aug_run(
+        op::_GPUKernelOp, config::ReverseConfig, tree, ::_RetType{R})::R where {R}
     kept_tree = _gpu_aug_tree(op, config, tree)
     res_tree = _map_dual_tree((k, _) -> (nothing, nothing, k), kept_tree)
     return _unpack_result(res_tree)::R
 end
 is_opaque(::typeof(_gpu_aug_run), ::Type{<:Tuple}) = true
 modifies(::typeof(_gpu_aug_run)) = (3,)
-@inline function forward_rule(::typeof(_gpu_aug_run), xs::Tuple{Any,Any,Any,Any}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(_gpu_aug_run), xs::Tuple{Any,Any,Any,Any}, dxs::Tuple)
     op, config, tree, ret = xs
     return _gpu_aug_run(
         op, config, _dual_node(Val(1), tree, _norm_tan(Val(1), tree, dxs[3])),
         _dual_ret(Val(1), ret))
 end
-@inline function forward_rule(w::Val{B}, ::typeof(_gpu_aug_run), xs::Tuple{Any,Any,Any,Any},
+@inline function forward_rule(
+        w::Val{B}, ::typeof(_gpu_aug_run), xs::Tuple{Any,Any,Any,Any},
         dxs::Tuple) where {B}
     op, config, tree, ret = xs
     return _gpu_aug_run(
@@ -1664,18 +1678,21 @@ function _gpu_rev_tree(op::_GPUKernelOp, config::ReverseConfig, tree)
     _release_record!(rec0)
     return grads_tree
 end
-function _gpu_rev_run(op::_GPUKernelOp, config::ReverseConfig, tree, ::_RetType{R})::R where {R}
+function _gpu_rev_run(
+        op::_GPUKernelOp, config::ReverseConfig, tree, ::_RetType{R})::R where {R}
     return _unpack_result(_gpu_rev_tree(op, config, tree))::R
 end
 is_opaque(::typeof(_gpu_rev_run), ::Type{<:Tuple}) = true
 modifies(::typeof(_gpu_rev_run)) = (3,)
-@inline function forward_rule(::typeof(_gpu_rev_run), xs::Tuple{Any,Any,Any,Any}, dxs::Tuple)
+@inline function forward_rule(
+        ::typeof(_gpu_rev_run), xs::Tuple{Any,Any,Any,Any}, dxs::Tuple)
     op, config, tree, ret = xs
     return _gpu_rev_run(
         op, config, _dual_node(Val(1), tree, _norm_tan(Val(1), tree, dxs[3])),
         _dual_ret(Val(1), ret))
 end
-@inline function forward_rule(w::Val{B}, ::typeof(_gpu_rev_run), xs::Tuple{Any,Any,Any,Any},
+@inline function forward_rule(
+        w::Val{B}, ::typeof(_gpu_rev_run), xs::Tuple{Any,Any,Any,Any},
         dxs::Tuple) where {B}
     op, config, tree, ret = xs
     return _gpu_rev_run(
@@ -1724,20 +1741,29 @@ macro kernel_rules(Args, call, setup, callable)
             grads = SIRGrad.replay_kernel($call(config, args, shadows), record)
             return SIRGrad._call_gradients(config, args, shadows, grads)
         end
-        SIRGrad.is_opaque(::typeof(SIRGrad.augmented_rule),
-            ::Type{<:Tuple{ReverseConfig,typeof(Core.kwcall),$A,Tuple}}) = true
-        SIRGrad.modifies(::typeof(SIRGrad.augmented_rule),
-            ::Type{<:Tuple{ReverseConfig,typeof(Core.kwcall),$A,Tuple}}) = (3, 4)
-        SIRGrad.is_opaque(::typeof(SIRGrad.reverse_rule),
-            ::Type{<:Tuple{ReverseConfig,typeof(Core.kwcall),Any,KernelKept,$A,Tuple}}) = true
-        SIRGrad.modifies(::typeof(SIRGrad.reverse_rule),
-            ::Type{<:Tuple{ReverseConfig,typeof(Core.kwcall),Any,KernelKept,$A,Tuple}}) = (4, 5, 6)
+        function SIRGrad.is_opaque(::typeof(SIRGrad.augmented_rule),
+                ::Type{<:Tuple{ReverseConfig,typeof(Core.kwcall),$A,Tuple}})
+            true
+        end
+        function SIRGrad.modifies(::typeof(SIRGrad.augmented_rule),
+                ::Type{<:Tuple{ReverseConfig,typeof(Core.kwcall),$A,Tuple}})
+            (3, 4)
+        end
+        function SIRGrad.is_opaque(::typeof(SIRGrad.reverse_rule),
+                ::Type{<:Tuple{ReverseConfig,typeof(Core.kwcall),Any,KernelKept,$A,Tuple}})
+            true
+        end
+        function SIRGrad.modifies(::typeof(SIRGrad.reverse_rule),
+                ::Type{<:Tuple{ReverseConfig,typeof(Core.kwcall),Any,KernelKept,$A,Tuple}})
+            (4, 5, 6)
+        end
         @inline function SIRGrad.forward_rule(::typeof(SIRGrad.augmented_rule),
                 xs::Tuple{ReverseConfig,typeof(Core.kwcall),$A,Tuple}, dxs::Tuple)
             tree = SIRGrad._dual_node(Val(1), (xs[3], xs[4]),
                 SIRGrad._norm_tan_tuple(Val(1), (xs[3], xs[4]), (dxs[3], dxs[4])))
             return SIRGrad._gpu_aug_run($op, xs[1], tree,
-                SIRGrad._dual_ret(Val(1), SIRGrad._RetType{Tuple{Nothing,Nothing,KernelKept}}()))
+                SIRGrad._dual_ret(
+                    Val(1), SIRGrad._RetType{Tuple{Nothing,Nothing,KernelKept}}()))
         end
         @inline function SIRGrad.forward_rule(w::Val{B}, ::typeof(SIRGrad.augmented_rule),
                 xs::Tuple{ReverseConfig,typeof(Core.kwcall),$A,Tuple},

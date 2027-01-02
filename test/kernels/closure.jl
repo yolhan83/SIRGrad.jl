@@ -222,10 +222,11 @@ end
                  for g in RuleChecks.nested_derivatives(f_gpu_mat6, xm_cpu, 5)]
     RuleChecks.check_rule_closure(
         f_gpu_mat6, xmA, order -> refs_mat6[order - 1];
-        to_host = Array, order4_allowed = ["_plan_of_opaque", "forward_rule(_gpu_fwd_launch)"])
+        to_host = Array, order4_allowed = [
+            "_plan_of_opaque", "forward_rule(_gpu_fwd_launch)"])
     @test _max_static_arity() < SIRGrad._STATIC_MAX_ARGS
 
-    # Regression for P1: captured scalar egal (`===`) to `init` must not collide in `IdDict`
+    # Regression for P1 (Review 1): captured scalar egal (`===`) to `init` must not collide in `IdDict`
     x_eq_cpu = reshape([0.5, 0.5, 0.5, 0.5], 2, 2)  # sum(x) == 2.0 == init
     x_eqA = JLArray(x_eq_cpu)
     f_eq_gpu(z) = (a = sum(z); sum(AK.mapreduce(t -> a * t^2, +, z; init = 2.0, dims = 1)))
@@ -234,6 +235,33 @@ end
     @test Array(DI.gradient(f_eq_gpu, REV, x_eqA)) ≈ g_eq_ref
     @test Array(DI.gradient(f_eq_gpu, FWD, x_eqA)) ≈ g_eq_ref
     @test Array(DI.gradient(f_eq_gpu, FWD2, x_eqA)) ≈ g_eq_ref
+
+    # Regression for P1 (Review 2): generic host `finish(op, init, partial)` closure across arbitrary ops (`max`, `*`, custom)
+    x_init_cpu = [0.3, 1.2, 0.7]
+    v_init_cpu = [1.0, 2.0, 3.0]
+    x_initA, v_initA = JLArray(x_init_cpu), JLArray(v_init_cpu)
+    B2 = DI.SecondOrder(FWD, REV)
+    f_max_init(z) = AK.mapreduce(abs2, max, z; init = 0.0)
+    @test Array(only(DI.hvp(f_max_init, B2, x_initA, (v_initA,)))) ≈ [0.0, 4.0, 0.0]
+    @test Array(DI.hessian(f_max_init, B2, x_initA)) ≈
+          [0.0 0.0 0.0; 0.0 2.0 0.0; 0.0 0.0 0.0]
+    for (fg, fc) in (
+        (z -> AK.mapreduce(t -> t^3, max, z; init = 0.1 * sum(z)),
+            z -> mapreduce(t -> t^3, max, z; init = 0.1 * sum(z))),
+        (z -> AK.mapreduce(t -> 1.0 + 0.2 * t^2, *, z; init = 1.0 + sum(z)),
+            z -> mapreduce(t -> 1.0 + 0.2 * t^2, *, z; init = 1.0 + sum(z))),
+        (
+            z -> (p = AK.mapreduce(
+                t -> (t^2, t^3), (a, b) -> (a[1] + b[1], a[2] + b[2]), z;
+                init = (sum(z), 1.0));
+            p[1] + 2.0 * p[2]),
+            z -> (p = mapreduce(t -> (t^2, t^3), (a, b) -> (a[1] + b[1], a[2] + b[2]), z;
+                init = (sum(z), 1.0));
+            p[1] + 2.0 * p[2])))
+        @test Array(only(DI.hvp(fg, B2, x_initA, (v_initA,)))) ≈
+              only(DI.hvp(fc, B2, x_init_cpu, (v_init_cpu,)))
+        @test Array(DI.hessian(fg, B2, x_initA)) ≈ DI.hessian(fc, B2, x_init_cpu)
+    end
 
     x_cpu = [0.5, 1.0, 1.5, 2.0]
     xA = JLArray(x_cpu)
@@ -244,6 +272,9 @@ end
         ("AK.sum(x.^4)", z -> AK.sum(z .^ 4), z -> sum(z .^ 4)),
         ("AK.mapreduce(t->t^4, +, x)", z -> AK.mapreduce(t -> t^4, +, z),
             z -> sum(t -> t^4, z)),
+        ("AK.mapreduce(t->t^4, max, x; init=0.0)",
+            z -> AK.mapreduce(t -> t^4, max, z; init = 0.0),
+            z -> mapreduce(t -> t^4, max, z; init = 0.0)),
         ("AK.sum(AK.cumsum(x).^2)", z -> AK.sum(AK.cumsum(z) .^ 2),
             z -> sum(cumsum(z) .^ 2)),
         ("sum(t -> sum(x) * t^3, x)", z -> (s = sum(z); sum(t -> s * t^3, z)),
@@ -259,7 +290,7 @@ end
             z -> sum(z[idx_cpu] .^ 3)),
         ("dot + norm + vcat",
             z -> dot(z, z) + norm(z)^3 + sum(abs2, vcat(z, 2 .* z)),
-            z -> dot(z, z) + norm(z)^3 + sum(abs2, vcat(z, 2 .* z))),
+            z -> dot(z, z) + norm(z)^3 + sum(abs2, vcat(z, 2 .* z)))
     )
     @testset "$name" for (name, f_gpu, f_cpu) in cases
         fg(t) = f_gpu(t .* xA)
