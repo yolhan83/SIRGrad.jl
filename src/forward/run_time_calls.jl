@@ -7,7 +7,7 @@
 @inline _entry_rule(l::_FwdLanes{1}, f::F, xs::Tuple, dxs::Tuple) where {F} = forward_rule(
     l, f, xs, _entry_tangents(f, dxs))
 @inline _entry_rule(l::_FwdLanes{B}, f::F, xs::Tuple, dxs::Tuple) where {B,F} = forward_rule(
-    l, f, xs, _entry_tangents_batch(Val(B), f, dxs))
+    l, f, xs, _entry_tangents_batch(f, dxs))
 
 const _FWD_RULE_CACHE = Dict{Tuple{Type,SIRGradConfig},Tuple{Symbol,UInt}}()
 _clear_forward_rules!() = (empty!(_FWD_RULE_CACHE); nothing)
