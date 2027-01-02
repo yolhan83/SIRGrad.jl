@@ -144,6 +144,19 @@ end
     end
 end
 
+@testset "Forward over reverse through AcceleratedKernels" begin
+    x = Float32[0.4, 1.2, 0.7]
+    v = Float32[0.2, -0.5, 0.9]
+    backend = DI.SecondOrder(FWD, REV)
+    captured(x) = (a = sum(x); sum(t -> a * t, x))
+    for (f, H) in ((x -> sum(sin, x), Diagonal(-sin.(x))),
+        (captured, fill(2.0f0, 3, 3)),
+        (x -> sum(abs2, sum(x; dims = 1)), fill(2.0f0, 3, 3)))
+        @test Array(only(DI.hvp(f, backend, JLArray(x), (JLArray(v),)))) ≈ H * v
+        @test Array(DI.hessian(f, backend, JLArray(x))) ≈ H
+    end
+end
+
 @testset "Products with an adjoint or a transpose" begin
     A = [0.3 0.7 1.1; 0.9 0.4 1.3]
     v = [0.4, 1.2, 0.7]
