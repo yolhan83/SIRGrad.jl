@@ -1,10 +1,11 @@
 # Closure of GPU kernel and array rules across differentiation orders (KI -> KA -> AK -> GPUArrays).
 #
-# Mirrors `"The rules are closed: a new order needs no new rule"` in `test/jet/runtests.jl`:
-# verifies the structural induction invariants (metadata inactivity, compiler-entry opacity,
-# bounded device arity, runtime/static constant-check parity) and the order 2..5 fixed point
-# (`setdiff(names, known) == ∅` by order 5) across KernelInterface, KernelAbstractions,
-# AcceleratedKernels, and GPUArrays (`JLArray`).
+# Shares `RuleChecks.check_rule_closure` with `"The rules are closed: a new order needs no new rule"`
+# in `test/jet/runtests.jl`: verifies the structural induction invariants (metadata inactivity,
+# compiler-entry opacity, bounded device arity, runtime/static constant-check parity) and the
+# full CPU-grade order 2..5 closure check (`open == []`, `untyped_calls_of_plans() == []`, and
+# strict fixed point `setdiff(names, known) == ∅` by order 5) across KernelInterface,
+# KernelAbstractions, AcceleratedKernels, and GPUArrays (`JLArray`).
 module GPUClosureTests
 
 using SIRGrad, LinearAlgebra, Test
@@ -15,45 +16,16 @@ import KernelInterface as KI
 using KernelAbstractions: @kernel, @index, @Const, @private, @localmem, @synchronize,
                           @atomic
 
+include("../jet/rules.jl")
+
 const FWD = AutoSIRGradForward()
 const FWD2 = AutoSIRGradForward(chunksize = 2)
 const REV = AutoSIRGrad()
-
-function _emitted_sirgrad_names()
-    names = Set{String}()
-    for sci in collect(values(SIRGrad._CLOSURE_SOURCES))
-        types = SIRGrad._analysis_index(sci).types
-        args = SIRGrad._map_types(SIRGrad.widen_type, sci.argtypes)
-        SIRGrad.IRStructurizer.walk(sci) do inst, _
-            stmt = SIRGrad._statement(inst)
-            Meta.isexpr(stmt, :call) || return nothing
-            call = SIRGrad._extract_call(stmt)
-            f = call.fn.f
-            f isa Function && !(f isa Core.Builtin) && parentmodule(f) === SIRGrad ||
-                return nothing
-            if f in (SIRGrad.forward_rule, SIRGrad.augmented_rule, SIRGrad.reverse_rule)
-                tt = Tuple{(SIRGrad._orig_type(a, args, types).type for a in call.args)...}
-                k = findfirst(T -> T <: Function || Base.isType(T), collect(tt.parameters))
-                if k !== nothing
-                    T = tt.parameters[k]
-                    g = isdefined(T, :instance) ? nameof(T.instance) : T
-                    push!(names, string(nameof(f), "(", g, ")"))
-                    return nothing
-                end
-            end
-            push!(names, string(nameof(f)))
-            return nothing
-        end
-    end
-    return names
-end
 
 function _max_static_arity()
     isempty(SIRGrad._STATIC_SRCS) && return 0
     return maximum(length(src.slotnames) - 1 for src in values(SIRGrad._STATIC_SRCS))
 end
-
-_captured_grad(f, prep, b) = z -> sum(DI.gradient(f, prep, b, z))
 
 # Kernels used across KI and KA closure tests
 function ki_pow6!(y, x)
@@ -163,25 +135,10 @@ end
     @test g2F(1.0) ≈ 30 * s6
     @test g3F(1.0) ≈ 120 * s6
 
-    # Order 2..5 Forward-over-Reverse fixed point (chunksize = 2)
-    fs = Any[_captured_grad(f_ki, DI.prepare_gradient(f_ki, REV, xA), REV)]
-    for _ in 1:3
-        g = fs[end]
-        push!(fs, _captured_grad(g, DI.prepare_gradient(g, FWD2, xA), FWD2))
-    end
-    known = Set{String}()
-    for (k, g) in enumerate(fs)
-        order = k + 1
-        SIRGrad.clear_plan_cache!()
-        empty!(SIRGrad._CLOSURE_SOURCES)
-        val = Array(DI.gradient(g, FWD2, xA))
-        @test val ≈ prod((7 - order):6) .* x_cpu .^ (6 - order)
-        names = _emitted_sirgrad_names()
-        order == 4 && @test issubset(setdiff(names, known), ["_plan_of_opaque"])
-        order == 5 && @test setdiff(names, known) == Set{String}()
-        @test _max_static_arity() < SIRGrad._STATIC_MAX_ARGS
-        union!(known, names)
-    end
+    # Order 2..5 Forward-over-Reverse closure (shared CPU check: open==[], untyped==[], new==∅)
+    RuleChecks.check_rule_closure(
+        f_ki, xA, order -> prod((7 - order):6) .* x_cpu .^ (6 - order); to_host = Array)
+    @test _max_static_arity() < SIRGrad._STATIC_MAX_ARGS
 
     # Loops + by-value scalar arg, and localmemory + barrier at order 3 (FFR vs FFF)
     x4 = JLArray([0.5, 1.0, 1.5, 2.0])
@@ -219,25 +176,10 @@ end
     @test g2F(1.0) ≈ 30 * s6
     @test g3F(1.0) ≈ 120 * s6
 
-    # Order 2..5 Forward-over-Reverse fixed point (chunksize = 2)
-    fs = Any[_captured_grad(f_ka, DI.prepare_gradient(f_ka, REV, xA), REV)]
-    for _ in 1:3
-        g = fs[end]
-        push!(fs, _captured_grad(g, DI.prepare_gradient(g, FWD2, xA), FWD2))
-    end
-    known = Set{String}()
-    for (k, g) in enumerate(fs)
-        order = k + 1
-        SIRGrad.clear_plan_cache!()
-        empty!(SIRGrad._CLOSURE_SOURCES)
-        val = Array(DI.gradient(g, FWD2, xA))
-        @test val ≈ prod((7 - order):6) .* x_cpu .^ (6 - order)
-        names = _emitted_sirgrad_names()
-        order == 4 && @test issubset(setdiff(names, known), ["_plan_of_opaque"])
-        order == 5 && @test setdiff(names, known) == Set{String}()
-        @test _max_static_arity() < SIRGrad._STATIC_MAX_ARGS
-        union!(known, names)
-    end
+    # Order 2..5 Forward-over-Reverse closure (shared CPU check: open==[], untyped==[], new==∅)
+    RuleChecks.check_rule_closure(
+        f_ka, xA, order -> prod((7 - order):6) .* x_cpu .^ (6 - order); to_host = Array)
+    @test _max_static_arity() < SIRGrad._STATIC_MAX_ARGS
 
     # @private + @atomic + loop + scalar arg, and @localmem + @synchronize at order 3 (FFR vs FFF)
     x4 = JLArray([0.5, 1.0, 1.5, 2.0])
@@ -258,7 +200,41 @@ end
     end
 end
 
-@testset "4. AcceleratedKernels & GPUArrays closure (F, FF, FFF, R, FR, FFR)" begin
+@testset "4. AcceleratedKernels & GPUArrays closure (F..FFF, R..FFFFR fixed point)" begin
+    # Order 2..5 Forward-over-Reverse closure on AK (`AK.mapreduce`)
+    x3_cpu = [0.5, 1.0, 1.5]
+    x3A = JLArray(x3_cpu)
+    f_ak_pow6(z) = AK.mapreduce(t -> t^6, +, z)
+    RuleChecks.check_rule_closure(
+        f_ak_pow6, x3A, order -> prod((7 - order):6) .* x3_cpu .^ (6 - order);
+        to_host = Array)
+    @test _max_static_arity() < SIRGrad._STATIC_MAX_ARGS
+
+    # Order 2..5 Forward-over-Reverse closure on GPUArrays (`reshape` + `mul!` + `sum`)
+    xm_cpu = [0.5, 0.25, 0.75, 1.0]
+    xmA = JLArray(xm_cpu)
+    function f_gpu_mat6(z)
+        A = reshape(z, 2, 2)
+        B = A * A
+        return sum((B * B) * B)
+    end
+    refs_mat6 = [DI.gradient(g, FWD2, xm_cpu)
+                 for g in RuleChecks.nested_derivatives(f_gpu_mat6, xm_cpu, 5)]
+    RuleChecks.check_rule_closure(
+        f_gpu_mat6, xmA, order -> refs_mat6[order - 1];
+        to_host = Array, order4_allowed = ["_plan_of_opaque", "forward_rule(_gpu_fwd_launch)"])
+    @test _max_static_arity() < SIRGrad._STATIC_MAX_ARGS
+
+    # Regression for P1: captured scalar egal (`===`) to `init` must not collide in `IdDict`
+    x_eq_cpu = reshape([0.5, 0.5, 0.5, 0.5], 2, 2)  # sum(x) == 2.0 == init
+    x_eqA = JLArray(x_eq_cpu)
+    f_eq_gpu(z) = (a = sum(z); sum(AK.mapreduce(t -> a * t^2, +, z; init = 2.0, dims = 1)))
+    f_eq_cpu(z) = (a = sum(z); sum(mapreduce(t -> a * t^2, +, z; init = 2.0, dims = 1)))
+    g_eq_ref = DI.gradient(f_eq_cpu, REV, x_eq_cpu)
+    @test Array(DI.gradient(f_eq_gpu, REV, x_eqA)) ≈ g_eq_ref
+    @test Array(DI.gradient(f_eq_gpu, FWD, x_eqA)) ≈ g_eq_ref
+    @test Array(DI.gradient(f_eq_gpu, FWD2, x_eqA)) ≈ g_eq_ref
+
     x_cpu = [0.5, 1.0, 1.5, 2.0]
     xA = JLArray(x_cpu)
     idx_cpu = [2, 2, 4, 1]

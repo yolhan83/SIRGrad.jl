@@ -120,11 +120,7 @@ function _collect_input_arrays!(set::Base.IdSet{Any}, x)
     end
     return set
 end
-function KA.allocate(b::_PlanBackend, ::Type{T}, dims::Tuple) where {T}
-    a = KA.allocate(b.base, T, dims)
-    isbitstype(T) && fill!(a, SG._zero_bits(T))
-    return a
-end
+KA.allocate(b::_PlanBackend, ::Type{T}, dims::Tuple) where {T} = KA.allocate(b.base, T, dims)
 AK.tuning(h, b::_PlanBackend, T) = AK.tuning(h, b.base, T)
 # KernelInterface 0.4 gives one width, and has no choice of it
 @static if isdefined(KI, :sub_group_sizes)
@@ -159,60 +155,17 @@ function AK.copyto_on!(dst::AbstractGPUArray, src::AbstractGPUArray, b::_PlanBac
     return dst
 end
 
-# Primitive step execution (differentiated directly through KA launch / copyto! rules)
-function _ak_exec_step(s::_AKLaunch)
-    KA.launch_tuple(s.kernel, s.xs; s.kw...)
-    return nothing
-end
-function _ak_exec_step(s::_AKCopy)
-    copyto!(s.dst, s.src)
-    return nothing
-end
-
 # Scalar readback and seeding on the 1-element reduction destination
 function _ak_read_scalar(dst)
     dst === nothing && throw(ArgumentError("AK reduced on the host"))
     v = Array(dst)[]
     return v isa AK.Optional ? v.value : v
 end
-SG.is_opaque(::typeof(_ak_read_scalar), ::Type{<:Tuple}) = true
-function SG.forward_rule(::typeof(_ak_read_scalar), xs::Tuple{Any}, dxs::Tuple)
-    y = _ak_read_scalar(xs[1])
-    return y, dxs[1] === nothing ? nothing : _ak_read_scalar(dxs[1])
-end
-function SG.forward_rule(::Val{B}, ::typeof(_ak_read_scalar), xs::Tuple{Any},
-        dxs::Tuple) where {B}
-    y = _ak_read_scalar(xs[1])
-    dxs[1] === nothing && return y, nothing
-    return y, SG.TangentBatch(ntuple(b -> _ak_read_scalar(dxs[1].vals[b]), Val(B)))
-end
-
 function _ak_seed_dst!(dst, dy)
     dst === nothing && throw(ArgumentError("AK reduced on the host"))
     T = eltype(dst)
     fill!(dst, T <: AK.Optional ? T(dy, false) : dy)
     return nothing
-end
-SG.is_opaque(::typeof(_ak_seed_dst!), ::Type{<:Tuple}) = true
-SG.modifies(::typeof(_ak_seed_dst!)) = (1,)
-function SG.forward_rule(::typeof(_ak_seed_dst!), xs::Tuple{Any,Any}, dxs::Tuple)
-    _ak_seed_dst!(xs[1], xs[2])
-    if dxs[1] !== nothing
-        ddy = dxs[2] === nothing ? zero(xs[2]) : dxs[2]
-        _ak_seed_dst!(dxs[1], ddy)
-    end
-    return nothing, nothing
-end
-function SG.forward_rule(::Val{B}, ::typeof(_ak_seed_dst!), xs::Tuple{Any,Any},
-        dxs::Tuple) where {B}
-    _ak_seed_dst!(xs[1], xs[2])
-    if dxs[1] !== nothing
-        for b in 1:B
-            ddy = dxs[2] === nothing ? zero(xs[2]) : dxs[2].vals[b]
-            _ak_seed_dst!(dxs[1].vals[b], ddy)
-        end
-    end
-    return nothing, nothing
 end
 
 const Decision = Union{typeof(AK.writes_packed),typeof(AK.allocates_on_backend),
@@ -220,6 +173,28 @@ const Decision = Union{typeof(AK.writes_packed),typeof(AK.allocates_on_backend),
 const SetupKw = Tuple{NamedTuple,typeof(AK.mapreduce_setup),Vararg}
 SG.is_opaque(::Decision, ::Type{<:Tuple}) = true
 SG.is_opaque(::typeof(Core.kwcall), ::Type{<:SetupKw}) = true
+SG.is_opaque(::typeof(AK.scratch_buffers), ::Type{<:Tuple}) = true
+_ak_zero_bufs(a::AbstractGPUArray) = _ak_zero_gpu(a)
+_ak_zero_bufs(nt::NamedTuple) = map(_ak_zero_bufs, nt)
+_ak_zero_bufs(x) = x
+function SG.augmented_rule(::ReverseConfig, ::typeof(AK.scratch_buffers), args::Tuple,
+        ::Tuple)
+    y = AK.scratch_buffers(args...)
+    return (y, _ak_zero_bufs(y), nothing)
+end
+function SG.reverse_rule(::ReverseConfig, ::typeof(AK.scratch_buffers), dy, saved,
+        args::Tuple, ::Tuple)
+    return map(_ -> nothing, args)
+end
+function SG.forward_rule(::typeof(AK.scratch_buffers), args::Tuple, ::Tuple)
+    y = AK.scratch_buffers(args...)
+    return (y, _ak_zero_bufs(y))
+end
+function SG.forward_rule(::Val{B}, ::typeof(AK.scratch_buffers), args::Tuple,
+        ::Tuple) where {B}
+    y = AK.scratch_buffers(args...)
+    return (y, SG.TangentBatch(ntuple(_ -> _ak_zero_bufs(y), Val(B))))
+end
 function SG.reverse_rule(::ReverseConfig, ::Decision, dy, saved, args::Tuple, sh::Tuple)
     map(_ -> nothing, args)
 end
@@ -227,8 +202,10 @@ function SG.reverse_rule(
         ::ReverseConfig, ::typeof(Core.kwcall), dy, saved, args::SetupKw, sh::Tuple)
     map(_ -> nothing, args)
 end
-SG.forward_rule(::SIRGradConfig, f::Decision, args::Tuple, ::Tuple) = (f(args...), nothing)
-function SG.forward_rule(::SIRGradConfig, ::typeof(Core.kwcall), args::SetupKw, ::Tuple)
+SG.forward_rule(f::Decision, args::Tuple, ::Tuple) = (f(args...), nothing)
+SG.forward_rule(::Val, f::Decision, args::Tuple, ::Tuple) = (f(args...), nothing)
+SG.forward_rule(::typeof(Core.kwcall), args::SetupKw, ::Tuple) = (Core.kwcall(args...), nothing)
+function SG.forward_rule(::Val, ::typeof(Core.kwcall), args::SetupKw, ::Tuple)
     return (Core.kwcall(args...), nothing)
 end
 
@@ -293,6 +270,7 @@ end
 
 _ak_zero_gpu(a::AbstractGPUArray{E}) where {E} = SG.is_inactive_type(E) ? a :
                                                  fill!(similar(a), SG._zero_bits(E))
+SG.zero_component(x::AbstractGPUArray{AK.Optional{T,F}}) where {T,F} = _ak_zero_gpu(x)
 _is_leaf(x) = x isa Union{AbstractGPUArray,Number} || SG.is_inactive_type(typeof(x))
 
 function _is_inactive_op(f, args, op_f)
@@ -342,11 +320,57 @@ function _device_backend(explicit::Bool, args)
     return backend
 end
 
+# Plan a scalar reduction without executing AK's host readback (`@allowscalar(last_dst[1])`):
+# passing `dst = @view(partials[end:end])` and `init = AK.Unfinished()` records the exact same
+# device pass(es) and returns `dst` immediately without any GPU->CPU synchronization.
+function _plan_scalar_mapreduce(f, op, src, s, bufs, b::_PlanBackend)
+    A = AK.unval(s.A)
+    alg = s.plan.alg
+    AK.with_flag_layout(s.seed, bufs, AK.reduce_tuning, b, A) do seed, bufs
+        partials = get(bufs, :partials, nothing)
+        if alg isa AK.BlockReduce && partials !== nothing && !isempty(partials) &&
+           length(src) > 1 && length(src) >= alg.switch_below
+            dst = @view partials[end:end]
+            b.last_dst[] = dst
+            AK.mapreduce_1d_gpu(
+                f, op, src, b;
+                init = AK.Unfinished(), seed,
+                block_size = alg.block_size, items_per_thread = alg.items_per_thread,
+                max_blocks = AK.tuning(AK.reduce_tuning, b, A).target_blocks,
+                partials, switch_below = alg.switch_below,
+                commutative = s.commutative, dst)
+            return nothing
+        end
+        AK.mapreduce_whole(f, op, src, b, alg, A; init = AK.NoInit(), seed,
+            empty = s.empty, partials, commutative = s.commutative)
+        return nothing
+    end
+    return nothing
+end
+function _plan_scalar_op(mapf, op, src, empty_fn, b::_PlanBackend)
+    src1 = AK.one_based(src)
+    s = AK.mapreduce_setup(mapf, op, src1, b, AK.NoInit(), nothing, nothing, :, AK.Auto();
+        empty = empty_fn)
+    bufs = AK.scratch_buffers(s.plan, nothing, src1)
+    return _plan_scalar_mapreduce(mapf, op, AK.kernel_source(src1, b), s, bufs, b)
+end
 function _run_ak(f, args, op_f, explicit::Bool, b::_PlanBackend)
     if explicit
         src = args[5]
         linear = src isa CartesianIndices && ndims(src) > 1 ? FlatIndices(src) : src
-        return AK.mapreduce(args[3], args[4], linear; backend = b)
+        return _plan_scalar_op(args[3], args[4], linear, nothing, b)
+    elseif f === AK.sum
+        return _plan_scalar_op(identity, Base.add_sum, args[1], zero, b)
+    elseif f === AK.prod
+        return _plan_scalar_op(identity, Base.mul_prod, args[1], one, b)
+    elseif f === AK.minimum
+        return _plan_scalar_op(identity, min, args[1], nothing, b)
+    elseif f === AK.maximum
+        return _plan_scalar_op(identity, max, args[1], nothing, b)
+    elseif f === AK.reduce
+        return _plan_scalar_op(identity, args[1], args[2], nothing, b)
+    elseif f === AK.mapreduce
+        return _plan_scalar_op(args[1], args[2], args[3], nothing, b)
     elseif op_f === AK.sort
         src = f === Core.kwcall ? args[3] : args[1]
         kw = f === Core.kwcall ? args[1] : (;)
@@ -433,14 +457,20 @@ function _seed_array!(mapping::IdDict{Any,Any}, x::AbstractArray, dx)
     p === x && return nothing
     return _seed_array!(mapping, p, dx === nothing ? nothing : parent(dx))
 end
-function _seed_fields!(seen::IdDict{Any,Any}, x, dx)
+# Never insert `Number` or pure-bits scalar values into `seen::IdDict{Any,Any}`:
+# egal scalars (e.g. captured `a = 2.0` and `init = 2.0`) would collide in `IdDict`!
+function _seed_fields!(seen::IdDict{Any,Any}, x, dx, top::Bool = true)
     dx === nothing && return seen
-    seen[x] = dx
-    x isa AbstractGPUArray && return seen
+    if x isa AbstractGPUArray
+        seen[x] = dx
+        return seen
+    end
+    x isa Number && return seen
     T = typeof(x)
+    (top || !isbitstype(T)) && (seen[x] = dx)
     dx isa Union{T,Tuple,NamedTuple} || return seen
     for i in 1:fieldcount(T)
-        _seed_fields!(seen, getfield(x, i), getfield(dx, i))
+        _seed_fields!(seen, getfield(x, i), getfield(dx, i), false)
     end
     return seen
 end
@@ -521,8 +551,15 @@ end
 end
 
 #=============================================================================
- Forward-mode planning and closed tangent propagation
+ Self-closing higher-order AK tower (`F^n` and `F^n R`)
+
+ All AK operations and `AK.mapreduce_run` execute their recorded `_AKLaunch`
+ steps through KA's `_gpu_fwd_launch` / `_gpu_aug_tree` / `_gpu_rev_tree`,
+ keeping every host `ForwardADPlan` concretely typed (`open == []`,
+ `untyped == []`) and reaching a strict rule fixed point across all orders.
 =============================================================================#
+
+_ka_ext() = Base.get_extension(SG, :SIRGradKernelAbstractionsExt)
 
 function _ak_prepare_inputs(f, args, source::Int, mapper::Int)
     source == 0 && return args, nothing
@@ -544,7 +581,8 @@ function _ak_plan_op(f, args::Tuple)
     return _AKTrace(b.steps, is_scalar ? nothing : y, b.last_dst[]), m
 end
 
-function _ak_tangent_op(trace::_AKTrace, m, f, args::Tuple, dargs::Tuple)
+function _ak_tangent_op(trace::_AKTrace, m, f, args::Tuple, dargs)
+    dargs === nothing && return SG.zero_component(trace)
     op_f = f === Core.kwcall ? args[2] : f
     explicit = f === Core.kwcall && args isa BackendMap
     mapper, source = _mapper_index(f, op_f), _source_index(f, op_f, args)
@@ -552,108 +590,108 @@ function _ak_tangent_op(trace::_AKTrace, m, f, args::Tuple, dargs::Tuple)
     _seed_fwd_mapping!(mapping, f, args, dargs, m, explicit, mapper, source)
     return _map_fwd_trace(trace, mapping)
 end
-SG.is_opaque(::typeof(_ak_tangent_op), ::Type{<:Tuple}) = true
-function SG.forward_rule(::typeof(_ak_tangent_op), xs::Tuple, dxs::Tuple)
-    trace, m, f, args, dargs = xs
-    y = _ak_tangent_op(trace, m, f, args, dargs)
-    dxs[5] === nothing && return y, nothing
-    return y, _ak_tangent_op(trace, m, f, args, SG.to_tangent(dargs, dxs[5]))
-end
-function SG.forward_rule(w::Val{B}, ::typeof(_ak_tangent_op), xs::Tuple,
-        dxs::Tuple) where {B}
-    trace, m, f, args, dargs = xs
-    y = _ak_tangent_op(trace, m, f, args, dargs)
-    dxs[5] === nothing && return y, nothing
-    lanes = SG.to_tangent_batch(w, dargs, dxs[5]).vals
-    return y, SG.TangentBatch(ntuple(b -> _ak_tangent_op(trace, m, f, args, lanes[b]), Val(B)))
-end
 
-SG.is_opaque(::typeof(_ak_plan_op), ::Type{<:Tuple}) = true
-function SG.forward_rule(::typeof(_ak_plan_op), xs::Tuple{Any,Tuple}, dxs::Tuple)
-    trace, m = _ak_plan_op(xs[1], xs[2])
-    dxs[2] === nothing && return (trace, m), nothing
-    dargs = SG.to_tangent(xs[2], dxs[2])
-    dtrace = _ak_tangent_op(trace, m, xs[1], xs[2], dargs)
-    dm = m === nothing ? nothing :
-         _bc_fwd_component(m, dargs[_mapper_index(xs[1], xs[1] === Core.kwcall ? xs[2][2] : xs[1])],
-        xs[2][_source_index(xs[1], xs[1] === Core.kwcall ? xs[2][2] : xs[1], xs[2])],
-        dargs[_source_index(xs[1], xs[1] === Core.kwcall ? xs[2][2] : xs[1], xs[2])])
-    return (trace, m), (dtrace, dm)
-end
-function SG.forward_rule(w::Val{B}, ::typeof(_ak_plan_op), xs::Tuple{Any,Tuple},
-        dxs::Tuple) where {B}
-    trace, m = _ak_plan_op(xs[1], xs[2])
-    dxs[2] === nothing && return (trace, m), nothing
-    lanes = SG.to_tangent_batch(w, xs[2], dxs[2]).vals
-    op_f = xs[1] === Core.kwcall ? xs[2][2] : xs[1]
-    mapper, source = _mapper_index(xs[1], op_f), _source_index(xs[1], op_f, xs[2])
-    return (trace, m),
-    SG.TangentBatch(ntuple(B) do b
-        dargs = lanes[b]
-        dtrace = _ak_tangent_op(trace, m, xs[1], xs[2], dargs)
-        dm = m === nothing ? nothing :
-             _bc_fwd_component(m, dargs[mapper], xs[2][source], dargs[source])
-        (dtrace, dm)
-    end)
-end
-
-function _ak_tangent_op_cfg(cfg::SIRGradConfig, trace::_AKTrace, m, f, args::Tuple,
-        dargs::Tuple)
-    cfg.width == 1 && return _ak_tangent_op(trace, m, f, args, dargs)
-    return SG.from_directions(cfg,
-        ntuple(b -> _ak_tangent_op(trace, m, f, args, _lane_tuple(cfg, args, dargs, b)),
-            cfg.width))
-end
-SG.is_opaque(::typeof(_ak_tangent_op_cfg), ::Type{<:Tuple}) = true
-function SG.forward_rule(::typeof(_ak_tangent_op_cfg), xs::Tuple, dxs::Tuple)
-    cfg, trace, m, f, args, dargs = xs
-    y = _ak_tangent_op_cfg(cfg, trace, m, f, args, dargs)
-    dxs[6] === nothing && return y, nothing
-    return y, _ak_tangent_op_cfg(cfg, trace, m, f, args, SG.to_tangent(dargs, dxs[6]))
-end
-function SG.forward_rule(w::Val{B}, ::typeof(_ak_tangent_op_cfg), xs::Tuple,
-        dxs::Tuple) where {B}
-    cfg, trace, m, f, args, dargs = xs
-    y = _ak_tangent_op_cfg(cfg, trace, m, f, args, dargs)
-    dxs[6] === nothing && return y, nothing
-    lanes = SG.to_tangent_batch(w, dargs, dxs[6]).vals
-    return y,
-    SG.TangentBatch(ntuple(b -> _ak_tangent_op_cfg(cfg, trace, m, f, args, lanes[b]), Val(B)))
-end
-
-function _ak_step_tangent(cfg::SIRGradConfig, dtrace, i::Int)
-    cfg.width == 1 && return dtrace.steps[i]
-    return SG.from_directions(cfg, map(dt -> dt.steps[i], SG.directions(cfg, dtrace)))
-end
-function _ak_out_tangent(cfg::SIRGradConfig, dtrace)
-    cfg.width == 1 && return dtrace.out
-    return SG.from_directions(cfg, map(dt -> dt.out, SG.directions(cfg, dtrace)))
-end
-function _ak_scalar_tangent(cfg::SIRGradConfig, dtrace)
-    cfg.width == 1 && return _ak_read_scalar(dtrace.last_dst)
-    return SG.from_directions(
-        cfg, map(dt -> _ak_read_scalar(dt.last_dst), SG.directions(cfg, dtrace)))
-end
-
-function _ak_run_fwd_steps(cfg::SIRGradConfig, steps::Vector{Any}, dtrace)
-    for i in eachindex(steps)
-        ds = _ak_step_tangent(cfg, dtrace, i)
-        SG.forward_call(cfg, _ak_exec_step, nothing, (steps[i],), (ds,))
+function _ak_exec_fwd_tree(base_cfg::SIRGradConfig, trace_tree)
+    steps0 = SG._tree_primal(trace_tree).steps
+    ka = _ka_ext()
+    for i in eachindex(steps0)
+        s0 = steps0[i]
+        if s0 isa _AKLaunch
+            launch_tree = SG._map_dual_tree(trace_tree) do tr, _
+                st = tr.steps[i]
+                (st.kernel.f, st.xs)
+            end
+            SG._gpu_fwd_launch(
+                ka._KALauncher(s0.kernel, s0.kw),
+                SG._dual_to_launch_tree(base_cfg, launch_tree))
+        else
+            SG._foreach_dual_tree(trace_tree) do tr
+                st = tr.steps[i]
+                copyto!(st.dst, st.src)
+            end
+        end
     end
     return nothing
 end
 
-function forward_operation(cfg::SIRGradConfig, f, args, dargs)
+# Concrete return-type helpers for AK operations
+@inline _ak_op_val_type(f::Union{typeof(AK.sum),typeof(AK.prod),typeof(AK.minimum),
+    typeof(AK.maximum)}, args::Tuple{Vec}, ::Val{0}) = eltype(args[1])
+@inline _ak_op_val_type(f, args::Tuple, ::Val{0}) = Base.promote_op(f, map(typeof, args)...)
+@inline _ak_op_val_type(f, args::Tuple, ::Val{D}) where {D} = typeof(args[D])
+@inline _ak_op_ret(f, args::Tuple, d::Val) = SG._RetType{_ak_op_val_type(f, args, d)}()
+
+@inline function _ak_is_scalar_op(f, args::Tuple)
+    return f isa Scalar || (f === Core.kwcall && args isa BackendMap)
+end
+@inline function _ak_op_aug_ret(f, args::Tuple, sh::Tuple, d::Val{D}) where {D}
+    Y = _ak_op_val_type(f, args, d)
     op_f = f === Core.kwcall ? args[2] : f
-    _is_inactive_op(f, args, op_f) && return f(args...), nothing
-    explicit = f === Core.kwcall && args isa BackendMap
-    trace, m = _ak_plan_op(f, args)
-    dtrace = _ak_tangent_op_cfg(cfg, trace, m, f, args, dargs)
-    _ak_run_fwd_steps(cfg, trace.steps, dtrace)
-    if f isa Scalar || explicit
-        return _ak_read_scalar(trace.last_dst), _ak_scalar_tangent(cfg, dtrace)
+    if _ak_is_scalar_op(f, args) || _is_inactive_op(f, args, op_f)
+        return SG._RetType{Tuple{Y,Nothing,SG.KernelKept}}()
+    elseif D != 0
+        return SG._RetType{Tuple{Y,typeof(sh[D]),SG.KernelKept}}()
+    else
+        return SG._RetType{Tuple{Y,Y,SG.KernelKept}}()
     end
-    return trace.out, _ak_out_tangent(cfg, dtrace)
+end
+
+@inline function _ak_op_grads_ret(c::ReverseConfig, f, args::NTuple{N,Any}, sh::Tuple) where {N}
+    op_f = f === Core.kwcall ? args[2] : f
+    if _is_inactive_op(f, args, op_f)
+        sample = ntuple(_ -> nothing, Val(N))
+        return SG._RetType{typeof(sample)}()
+    end
+    mapper = _mapper_index(f, op_f)
+    source = _source_index(f, op_f, args)
+    sample = ntuple(Val(N)) do k
+        if k == mapper
+            (SG.by_value(c, k) || sh[k] isa Ref) ? SG._rgrad_part(args[k], nothing) : nothing
+        elseif k == source
+            (sh[k] isa SG._BCShadow) ? nothing :
+            ((sh[k] !== nothing || SG.by_value(c, k)) &&
+             SG.classify_type(typeof(args[k])) in (SG.ACT_MIXED, SG.ACT_ACTIVE)) ?
+            SG._rgrad_part(args[k], nothing) : nothing
+        else
+            nothing
+        end
+    end
+    return SG._RetType{typeof(sample)}()
+end
+
+# Self-closing forward tower for registered AK ops
+function _ak_fwd_op_run(f, tree, ::SG._RetType{R})::R where {R}
+    args0 = SG._tree_primal(tree)
+    op_f = f === Core.kwcall ? args0[2] : f
+    if _is_inactive_op(f, args0, op_f)
+        y0 = f(args0...)
+        res_tree = SG._map_dual_tree((_, is_p) -> is_p ? y0 : SG.zero_component(y0), tree)
+        return SG._unpack_result(res_tree)::R
+    end
+    trace0, m = _ak_plan_op(f, args0)
+    trace_tree = SG._map_dual_tree(tree) do a, is_p
+        is_p ? trace0 : _ak_tangent_op(trace0, m, f, args0, a)
+    end
+    _ak_exec_fwd_tree(SIRGradConfig(forward = true), trace_tree)
+    is_scalar = _ak_is_scalar_op(f, args0)
+    res_tree = SG._map_dual_tree(trace_tree) do tr, _
+        is_scalar ? _ak_read_scalar(tr.last_dst) : tr.out
+    end
+    return SG._unpack_result(res_tree)::R
+end
+SG.is_opaque(::typeof(_ak_fwd_op_run), ::Type{<:Tuple}) = true
+SG.modifies(::typeof(_ak_fwd_op_run)) = (2,)
+@inline function SG.forward_rule(::typeof(_ak_fwd_op_run), xs::Tuple{Any,Any,Any}, dxs::Tuple)
+    f, tree, ret = xs
+    return _ak_fwd_op_run(
+        f, SG._dual_node(Val(1), tree, SG._norm_tan(Val(1), tree, dxs[2])),
+        SG._dual_ret(Val(1), ret))
+end
+@inline function SG.forward_rule(w::Val{B}, ::typeof(_ak_fwd_op_run), xs::Tuple{Any,Any,Any},
+        dxs::Tuple) where {B}
+    f, tree, ret = xs
+    return _ak_fwd_op_run(
+        f, SG._dual_node(w, tree, SG._norm_tan(w, tree, dxs[2])), SG._dual_ret(w, ret))
 end
 
 #=============================================================================
@@ -772,7 +810,9 @@ function _build_shadow_trace(trace::_AKTrace, shadows::IdDict{Any,Any}, target,
     return _AKShadowTrace(sh_steps, sh_out, sh_last), meta
 end
 
-function _ak_shadow_op(cfg::ReverseConfig, trace::_AKTrace, m, f, args::Tuple, sh::Tuple)
+function _ak_shadow_op(cfg::ReverseConfig, trace::_AKTrace, m, f, args::Tuple, sh)
+    sh === nothing && return SG.zero_component(_ak_shadow_op(cfg, trace, m, f, args,
+        map(_ -> nothing, args))[1]), nothing
     op_f = f === Core.kwcall ? args[2] : f
     explicit = f === Core.kwcall && args isa BackendMap
     if f === Core.kwcall && !explicit && SG.by_value(cfg, 1)
@@ -807,25 +847,6 @@ function _ak_shadow_op(cfg::ReverseConfig, trace::_AKTrace, m, f, args::Tuple, s
     end
     is_scalar = f isa Scalar || explicit
     return _build_shadow_trace(trace, shadows, target, track_target, is_scalar)
-end
-SG.is_opaque(::typeof(_ak_shadow_op), ::Type{<:Tuple}) = true
-function SG.forward_rule(::typeof(_ak_shadow_op), xs::Tuple, dxs::Tuple)
-    cfg, trace, m, f, args, sh = xs
-    sh_trace, meta = _ak_shadow_op(cfg, trace, m, f, args, sh)
-    dxs[6] === nothing && return (sh_trace, meta), nothing
-    dsh = SG.to_tangent(sh, dxs[6])
-    dsh_trace, _ = _ak_shadow_op(cfg, trace, m, f, args, dsh)
-    return (sh_trace, meta), (dsh_trace, nothing)
-end
-function SG.forward_rule(w::Val{B}, ::typeof(_ak_shadow_op), xs::Tuple,
-        dxs::Tuple) where {B}
-    cfg, trace, m, f, args, sh = xs
-    sh_trace, meta = _ak_shadow_op(cfg, trace, m, f, args, sh)
-    dxs[6] === nothing && return (sh_trace, meta), nothing
-    lanes = SG.to_tangent_batch(w, sh, dxs[6]).vals
-    return (sh_trace, meta),
-    SG.TangentBatch(ntuple(b -> (_ak_shadow_op(cfg, trace, m, f, args, lanes[b])[1], nothing),
-        Val(B)))
 end
 
 function _ak_aug_step(cfg::ReverseConfig, s::_AKLaunch, sh::_AKShadowLaunch,
@@ -897,6 +918,78 @@ function _ak_run_rev_steps(cfg::ReverseConfig, kepts::Vector{SG.KernelKept},
     return acc
 end
 
+# Execute AK augmented/reverse steps across a `_DualNode` tree via KA's closed kernel tower.
+function _ak_exec_aug_tree(cfg::ReverseConfig, trace_tree, sh_tree, meta::_AKRevMeta)
+    steps0 = SG._tree_primal(trace_tree).steps
+    sh_steps0 = SG._tree_primal(sh_tree).steps
+    n = length(steps0)
+    ka_op = _ka_ext()._KERNEL_OP
+    kepts_tree = SG._map_dual_tree((_, _) -> Vector{SG.KernelKept}(undef, n), trace_tree)
+    for i in 1:n
+        s0 = steps0[i]
+        flags = meta.active_flags[i]
+        if s0 isa _AKLaunch
+            if all(isnothing, sh_steps0[i].sh)::Bool && !any(flags)
+                KA.launch_tuple(s0.kernel, s0.xs; s0.kw...)
+                SG._foreach_dual_tree(ks -> (ks[i] = SG.KernelKept(nothing)), kepts_tree)
+            else
+                c_step = SG._reverse_config(false, flags, false, cfg.ad)
+                arg_tree = SG._zip_dual_tree(trace_tree, sh_tree) do tr, sht
+                    st, shst = tr.steps[i], sht.steps[i]
+                    ((s0.kw, st.kernel, st.xs...), (nothing, nothing, shst.sh...))
+                end
+                kept_i_tree = SG._gpu_aug_tree(ka_op, c_step, arg_tree)
+                SG._zip_dual_tree((ks, k) -> (ks[i] = k; nothing), kepts_tree, kept_i_tree)
+            end
+        else
+            SG._foreach_dual_tree(trace_tree) do tr
+                st = tr.steps[i]
+                copyto!(st.dst, st.src)
+            end
+            SG._foreach_dual_tree(ks -> (ks[i] = SG.KernelKept(nothing)), kepts_tree)
+        end
+    end
+    return kepts_tree
+end
+
+function _ak_exec_rev_tree(cfg::ReverseConfig, rec_tree, meta::_AKRevMeta)
+    rec0 = SG._tree_primal(rec_tree)
+    steps0 = rec0.trace.steps
+    sh_steps0 = rec0.sh_trace.steps
+    ka_op = _ka_ext()._KERNEL_OP
+    acc_tree = SG._map_dual_tree((_, _) -> nothing, rec_tree)
+    for i in length(steps0):-1:1
+        s0 = steps0[i]
+        flags = meta.active_flags[i]
+        paths = meta.mapper_paths[i]
+        if s0 isa _AKLaunch
+            all(isnothing, sh_steps0[i].sh)::Bool && !any(flags) && continue
+            c_step = SG._reverse_config(false, flags, false, cfg.ad)
+            rev_tree = SG._map_dual_tree(rec_tree) do rec, _
+                st, shst = rec.trace.steps[i], rec.sh_trace.steps[i]
+                (rec.kepts[i], (s0.kw, st.kernel, st.xs...), (nothing, nothing, shst.sh...))
+            end
+            grads_i_tree = SG._gpu_rev_tree(ka_op, c_step, rev_tree)
+            acc_tree = SG._zip_dual_tree(acc_tree, grads_i_tree) do acc, grads
+                for (arg_idx, path) in paths
+                    g = _follow_path(grads[arg_idx], path)
+                    g === nothing || (acc = SG.add_cotangent(acc, g))
+                end
+                acc
+            end
+        else
+            SG._foreach_dual_tree(rec_tree) do rec
+                shst = rec.sh_trace.steps[i]
+                if shst.ddst !== nothing && shst.dsrc !== nothing
+                    SG.accumulate_tangent!(shst.dsrc, shst.ddst)
+                    fill!(shst.ddst, SG._zero_bits(eltype(shst.ddst)))
+                end
+            end
+        end
+    end
+    return acc_tree
+end
+
 function _source_numbers!(g, src, sh3, value::Bool)
     if sh3 isa SG._BCShadow
         g === nothing && return nothing
@@ -927,6 +1020,12 @@ struct _AKRecord{T<:_AKTrace,ST<:_AKShadowTrace,S,M}
     kepts::Vector{SG.KernelKept}
     saved::S
     m::M
+end
+function SG.zero_component(r::_AKRecord)
+    return _AKRecord(SG.zero_component(r.trace), SG.zero_component(r.sh_trace), r.meta,
+        SG.KernelKept[SG.KernelKept(nothing) for _ in r.kepts],
+        r.saved === nothing ? nothing : SG.zero_component(r.saved),
+        r.m === nothing ? nothing : SG.zero_component(r.m))
 end
 
 function _ak_replay_record(c::ReverseConfig, f, dy, rec::_AKRecord, args::Tuple, sh::Tuple,
@@ -972,18 +1071,220 @@ function replay_operation(c::ReverseConfig, f, dy, kept::SG.KernelKept, args::Tu
     return map(_ -> nothing, args)
 end
 
+# Self-closing augmented & reverse towers for registered AK ops
+function _ak_aug_op_run(f, ::Val{Dest}, cfg::ReverseConfig, tree,
+        ::SG._RetType{R})::R where {Dest,R}
+    args0, sh0 = SG._tree_primal(tree)
+    op_f = f === Core.kwcall ? args0[2] : f
+    if _is_inactive_op(f, args0, op_f)
+        y0 = f(args0...)
+        res_tree = SG._map_dual_tree(tree) do (a, _), is_p
+            saved = Dest != 0 && SG.must_restore(cfg) ?
+                    (is_p ? copy(a[Dest]) :
+                     (a === nothing || a[Dest] === nothing ?
+                      SG.zero_component(args0[Dest]) : copy(a[Dest]))) : nothing
+            (is_p ? y0 : SG.zero_component(y0), nothing, SG._wrap_kept(saved))
+        end
+        return SG._unpack_result(res_tree)::R
+    end
+    trace0, m = _ak_plan_op(f, args0)
+    sh_trace0, meta = _ak_shadow_op(cfg, trace0, m, f, args0, sh0)
+    trace_tree = SG._map_dual_tree(tree) do (a, _), is_p
+        is_p ? trace0 : _ak_tangent_op(trace0, m, f, args0, a)
+    end
+    sh_tree = SG._map_dual_tree(tree) do (_, s), is_p
+        is_p ? sh_trace0 :
+        (s === nothing ? SG.zero_component(sh_trace0) :
+         _ak_shadow_op(cfg, trace0, m, f, args0, s)[1])
+    end
+    saved_tree = SG._map_dual_tree(tree) do (a, _), is_p
+        Dest != 0 && SG.must_restore(cfg) ?
+        (is_p ? copy(a[Dest]) :
+         (a === nothing || a[Dest] === nothing ?
+          SG.zero_component(args0[Dest]) : copy(a[Dest]))) : nothing
+    end
+    kepts_tree = _ak_exec_aug_tree(cfg, trace_tree, sh_tree, meta)
+    res_tree = SG._zip_dual_tree(
+        SG._zip_dual_tree(tuple, trace_tree, sh_tree),
+        SG._zip_dual_tree(tuple, kepts_tree, saved_tree)) do (tr, sht), (ks, sv)
+        y = meta.is_scalar ? _ak_read_scalar(tr.last_dst) : tr.out
+        dy = meta.is_scalar ? nothing : sht.out
+        rec = _AKRecord(tr, sht, meta, ks, sv, m)
+        (y, dy, SG._wrap_kept(rec))
+    end
+    return SG._unpack_result(res_tree)::R
+end
+SG.is_opaque(::typeof(_ak_aug_op_run), ::Type{<:Tuple}) = true
+SG.modifies(::typeof(_ak_aug_op_run)) = (4,)
+@inline function SG.forward_rule(::typeof(_ak_aug_op_run), xs::Tuple{Any,Any,Any,Any,Any},
+        dxs::Tuple)
+    f, dest, cfg, tree, ret = xs
+    return _ak_aug_op_run(
+        f, dest, cfg, SG._dual_node(Val(1), tree, SG._norm_tan(Val(1), tree, dxs[4])),
+        SG._dual_ret(Val(1), ret))
+end
+@inline function SG.forward_rule(w::Val{B}, ::typeof(_ak_aug_op_run),
+        xs::Tuple{Any,Any,Any,Any,Any}, dxs::Tuple) where {B}
+    f, dest, cfg, tree, ret = xs
+    return _ak_aug_op_run(
+        f, dest, cfg, SG._dual_node(w, tree, SG._norm_tan(w, tree, dxs[4])),
+        SG._dual_ret(w, ret))
+end
+
+function _ak_rev_op_run(f, ::Val{Dest}, cfg::ReverseConfig, tree,
+        ::SG._RetType{R})::R where {Dest,R}
+    dy0, kept0, args0, sh0 = SG._tree_primal(tree)
+    rec0 = SG._unwrap_kept(kept0)
+    res = if !(rec0 isa _AKRecord)
+        if rec0 !== nothing && Dest != 0
+            SG._foreach_dual_tree(tree) do (_, k, a, _)
+                sv = SG._unwrap_kept(k)
+                sv === nothing || a === nothing || a[Dest] === nothing ||
+                    copyto!(a[Dest], sv)
+            end
+        end
+        none = map(_ -> nothing, args0)
+        SG._unpack_result(SG._map_dual_tree((_, _) -> none, tree))
+    else
+        rec_tree = SG._map_dual_tree(tree) do (dy, k, _, _), is_p
+            rec = is_p ? rec0 : SG._kept_tangent(rec0, k)
+            if rec0.meta.is_scalar
+                _ak_seed_dst!(rec.sh_trace.last_dst,
+                    dy === nothing ? SG.zero_component(dy0) : dy)
+            end
+            rec
+        end
+        acc_tree = _ak_exec_rev_tree(cfg, rec_tree, rec0.meta)
+        if rec0.saved !== nothing && Dest != 0
+            SG._zip_dual_tree(rec_tree, tree) do rec, (_, _, a, _)
+                a === nothing || a[Dest] === nothing || copyto!(a[Dest], rec.saved)
+                nothing
+            end
+        end
+        op_f = f === Core.kwcall ? args0[2] : f
+        mapper = _mapper_index(f, op_f)
+        source = rec0.m === nothing ? 0 : _source_index(f, op_f, args0)
+        grads_tree = SG._zip_dual_tree(acc_tree, tree) do acc, (_, _, a, s)
+            s_eff = s === nothing ? sh0 : s
+            f_grad = rec0.m isa _BCMap ? (acc === nothing ? nothing : getfield(acc, 1)) : acc
+            dsrc = source == 0 ? nothing :
+                   _source_numbers!(acc, args0[source], s_eff[source], SG.by_value(cfg, source))
+            ntuple(Val(length(args0))) do k
+                k == mapper ? _numbers_of(SG.by_value(cfg, k), f_grad, args0[k], s_eff[k]) :
+                k == source ? dsrc : nothing
+            end
+        end
+        SG._unpack_result(grads_tree)
+    end
+    return res::R
+end
+SG.is_opaque(::typeof(_ak_rev_op_run), ::Type{<:Tuple}) = true
+SG.modifies(::typeof(_ak_rev_op_run)) = (4,)
+@inline function SG.forward_rule(::typeof(_ak_rev_op_run), xs::Tuple{Any,Any,Any,Any,Any},
+        dxs::Tuple)
+    f, dest, cfg, tree, ret = xs
+    return _ak_rev_op_run(
+        f, dest, cfg, SG._dual_node(Val(1), tree, SG._norm_tan(Val(1), tree, dxs[4])),
+        SG._dual_ret(Val(1), ret))
+end
+@inline function SG.forward_rule(w::Val{B}, ::typeof(_ak_rev_op_run),
+        xs::Tuple{Any,Any,Any,Any,Any}, dxs::Tuple) where {B}
+    f, dest, cfg, tree, ret = xs
+    return _ak_rev_op_run(
+        f, dest, cfg, SG._dual_node(w, tree, SG._norm_tan(w, tree, dxs[4])),
+        SG._dual_ret(w, ret))
+end
+
+@inline function _ak_fwd_kw(
+        config::SIRGradConfig, f, args::Tuple, dargs::Tuple, ::Val{I}) where {I}
+    if config.width == 1
+        tree = SG._dual_node(Val(1), args, SG._norm_tan_tuple(Val(1), args, dargs))
+        return _ak_fwd_op_run(f, tree, SG._dual_ret(Val(1), _ak_op_ret(f, args, Val(I))))
+    end
+    w = Val(config.width)
+    tree = SG._dual_node(w, args, SG._norm_tan_tuple(w, args, dargs))
+    return _ak_fwd_op_run(f, tree, SG._dual_ret(w, _ak_op_ret(f, args, Val(I))))
+end
+
 function _register_ak(F, A, i::Int)
+    fwd_defs = if F === typeof(Core.kwcall)
+        quote
+            @inline function SG.forward_rule(
+                    config::SIRGradConfig, f::$F, args::$A, dargs::Tuple)
+                return _ak_fwd_kw(config, f, args, dargs, Val($i))
+            end
+        end
+    else
+        quote
+            @inline function SG.forward_rule(f::$F, args::$A, dargs::Tuple)
+                tree = SG._dual_node(Val(1), args, SG._norm_tan_tuple(Val(1), args, dargs))
+                return _ak_fwd_op_run(
+                    f, tree, SG._dual_ret(Val(1), _ak_op_ret(f, args, Val($i))))
+            end
+            @inline function SG.forward_rule(
+                    w::Val{B}, f::$F, args::$A, dargs::Tuple) where {B}
+                tree = SG._dual_node(w, args, SG._norm_tan_tuple(w, args, dargs))
+                return _ak_fwd_op_run(f, tree, SG._dual_ret(w, _ak_op_ret(f, args, Val($i))))
+            end
+        end
+    end
     @eval begin
         SG.is_opaque(::$F, ::Type{<:$A}) = true
         SG.modifies(::$F, ::Type{<:$A}) = $(i == 0 ? () : (i,))
-        SG.augmented_rule(c::ReverseConfig, f::$F, args::$A, sh::Tuple) = record_operation(
-            c, f, args, sh, $i)
-        SG.reverse_rule(c::ReverseConfig, f::$F, dy, kept::SG.KernelKept, args::$A,
-            sh::Tuple) = replay_operation(c, f, dy, kept, args, sh, $i)
-        SG.forward_rule(c::SIRGradConfig, f::$F, args::$A, dargs::Tuple) = forward_operation(
-            c, f, args, dargs)
+        function SG.augmented_rule(c::ReverseConfig, f::$F, args::$A, sh::Tuple)
+            ret = _ak_op_aug_ret(f, args, sh, Val($i))
+            return _typed_record_op(c, f, args, sh, $i, ret)
+        end
+        function SG.reverse_rule(c::ReverseConfig, f::$F, dy, kept::SG.KernelKept,
+                args::$A, sh::Tuple)
+            ret = _ak_op_grads_ret(c, f, args, sh)
+            return _typed_replay_op(c, f, dy, kept, args, sh, $i, ret)
+        end
+        $fwd_defs
+        SG.is_opaque(::typeof(SG.augmented_rule),
+            ::Type{<:Tuple{ReverseConfig,$F,$A,Tuple}}) = true
+        SG.modifies(::typeof(SG.augmented_rule),
+            ::Type{<:Tuple{ReverseConfig,$F,$A,Tuple}}) = (3, 4)
+        SG.is_opaque(::typeof(SG.reverse_rule),
+            ::Type{<:Tuple{ReverseConfig,$F,Any,SG.KernelKept,$A,Tuple}}) = true
+        SG.modifies(::typeof(SG.reverse_rule),
+            ::Type{<:Tuple{ReverseConfig,$F,Any,SG.KernelKept,$A,Tuple}}) = (4, 5, 6)
+        @inline function SG.forward_rule(::typeof(SG.augmented_rule),
+                xs::Tuple{ReverseConfig,$F,$A,Tuple}, dxs::Tuple)
+            tree = SG._dual_node(Val(1), (xs[3], xs[4]),
+                SG._norm_tan_tuple(Val(1), (xs[3], xs[4]), (dxs[3], dxs[4])))
+            return _ak_aug_op_run(xs[2], Val($i), xs[1], tree,
+                SG._dual_ret(Val(1), _ak_op_aug_ret(xs[2], xs[3], xs[4], Val($i))))
+        end
+        @inline function SG.forward_rule(w::Val{B}, ::typeof(SG.augmented_rule),
+                xs::Tuple{ReverseConfig,$F,$A,Tuple}, dxs::Tuple) where {B}
+            tree = SG._dual_node(w, (xs[3], xs[4]),
+                SG._norm_tan_tuple(w, (xs[3], xs[4]), (dxs[3], dxs[4])))
+            return _ak_aug_op_run(xs[2], Val($i), xs[1], tree,
+                SG._dual_ret(w, _ak_op_aug_ret(xs[2], xs[3], xs[4], Val($i))))
+        end
+        @inline function SG.forward_rule(::typeof(SG.reverse_rule),
+                xs::Tuple{ReverseConfig,$F,Any,SG.KernelKept,$A,Tuple}, dxs::Tuple)
+            quad = (xs[3], xs[4], xs[5], xs[6])
+            dquad = (dxs[3], dxs[4], dxs[5], dxs[6])
+            tree = SG._dual_node(Val(1), quad, SG._norm_tan_tuple(Val(1), quad, dquad))
+            return _ak_rev_op_run(xs[2], Val($i), xs[1], tree,
+                SG._dual_ret(Val(1), _ak_op_grads_ret(xs[1], xs[2], xs[5], xs[6])))
+        end
+        @inline function SG.forward_rule(w::Val{B}, ::typeof(SG.reverse_rule),
+                xs::Tuple{ReverseConfig,$F,Any,SG.KernelKept,$A,Tuple}, dxs::Tuple) where {B}
+            quad = (xs[3], xs[4], xs[5], xs[6])
+            dquad = (dxs[3], dxs[4], dxs[5], dxs[6])
+            tree = SG._dual_node(w, quad, SG._norm_tan_tuple(w, quad, dquad))
+            return _ak_rev_op_run(xs[2], Val($i), xs[1], tree,
+                SG._dual_ret(w, _ak_op_grads_ret(xs[1], xs[2], xs[5], xs[6])))
+        end
     end
 end
+_typed_record_op(c, f, args, sh, i, ::SG._RetType{R}) where {R} = record_operation(
+    c, f, args, sh, i)::R
+_typed_replay_op(c, f, dy, kept, args, sh, i, ::SG._RetType{R}) where {R} = replay_operation(
+    c, f, dy, kept, args, sh, i)::R
 
 # Positional-only entries (reductions with kwargs go through `AK.mapreduce_run` below).
 for (F, A, i) in (
@@ -1034,11 +1335,19 @@ function _ak_plan_run(f, op, src, s, init, bufs)
     if src isa Base.Broadcast.Broadcasted
         m = _bc_map(f, src)
         x = _bc_index(src)
-        y = AK.mapreduce_run(m, op, x, (; s..., plan), dim ? init : AK.NoInit(), bufs)
-        return _AKTrace(b.steps, dim ? y : nothing, b.last_dst[]), m
+        if dim
+            y = AK.mapreduce_run(m, op, x, (; s..., plan), init, bufs)
+            return _AKTrace(b.steps, y, b.last_dst[]), m
+        end
+        _plan_scalar_mapreduce(m, op, x, (; s..., plan), bufs, b)
+        return _AKTrace(b.steps, nothing, b.last_dst[]), m
     end
-    y = AK.mapreduce_run(f, op, src, (; s..., plan), dim ? init : AK.NoInit(), bufs)
-    return _AKTrace(b.steps, dim ? y : nothing, b.last_dst[]), nothing
+    if dim
+        y = AK.mapreduce_run(f, op, src, (; s..., plan), init, bufs)
+        return _AKTrace(b.steps, y, b.last_dst[]), nothing
+    end
+    _plan_scalar_mapreduce(f, op, src, (; s..., plan), bufs, b)
+    return _AKTrace(b.steps, nothing, b.last_dst[]), nothing
 end
 
 function _ak_tangent_run(trace::_AKTrace, m, f, src, df, dsrc)
@@ -1056,77 +1365,6 @@ function _ak_tangent_run(trace::_AKTrace, m, f, src, df, dsrc)
         _seed_array!(mapping, src, dsrc_c)
     end
     return _map_fwd_trace(trace, mapping)
-end
-SG.is_opaque(::typeof(_ak_tangent_run), ::Type{<:Tuple}) = true
-function SG.forward_rule(::typeof(_ak_tangent_run), xs::Tuple, dxs::Tuple)
-    trace, m, f, src, df, dsrc = xs
-    y = _ak_tangent_run(trace, m, f, src, df, dsrc)
-    dxs[5] === nothing && dxs[6] === nothing && return y, nothing
-    return y, _ak_tangent_run(trace, m, f, src, dxs[5], dxs[6])
-end
-function SG.forward_rule(w::Val{B}, ::typeof(_ak_tangent_run), xs::Tuple,
-        dxs::Tuple) where {B}
-    trace, m, f, src, df, dsrc = xs
-    y = _ak_tangent_run(trace, m, f, src, df, dsrc)
-    dxs[5] === nothing && dxs[6] === nothing && return y, nothing
-    return y,
-    SG.TangentBatch(ntuple(B) do b
-        _ak_tangent_run(
-            trace, m, f, src, _lane_val(w, df, dxs[5], b), _lane_val(w, dsrc, dxs[6], b))
-    end)
-end
-
-SG.is_opaque(::typeof(_ak_plan_run), ::Type{<:Tuple}) = true
-function SG.forward_rule(::typeof(_ak_plan_run), xs::Tuple, dxs::Tuple)
-    f, op, src, s, init, bufs = xs
-    trace, m = _ak_plan_run(f, op, src, s, init, bufs)
-    dxs[1] === nothing && dxs[3] === nothing && return (trace, m), nothing
-    dtrace = _ak_tangent_run(trace, m, f, src, dxs[1], dxs[3])
-    dm = m === nothing ? nothing : _bc_fwd_component(m, dxs[1], src, dxs[3])
-    return (trace, m), (dtrace, dm)
-end
-function SG.forward_rule(w::Val{B}, ::typeof(_ak_plan_run), xs::Tuple,
-        dxs::Tuple) where {B}
-    f, op, src, s, init, bufs = xs
-    trace, m = _ak_plan_run(f, op, src, s, init, bufs)
-    dxs[1] === nothing && dxs[3] === nothing && return (trace, m), nothing
-    d1s = dxs[1] === nothing ? ntuple(_ -> nothing, Val(B)) :
-          SG.to_tangent_batch(w, f, dxs[1]).vals
-    d3s = dxs[3] === nothing ? ntuple(_ -> nothing, Val(B)) :
-          SG.to_tangent_batch(w, src, dxs[3]).vals
-    return (trace, m),
-    SG.TangentBatch(ntuple(B) do b
-        dtrace = _ak_tangent_run(trace, m, f, src, d1s[b], d3s[b])
-        dm = m === nothing ? nothing : _bc_fwd_component(m, d1s[b], src, d3s[b])
-        (dtrace, dm)
-    end)
-end
-
-function _ak_tangent_run_cfg(cfg::SIRGradConfig, trace::_AKTrace, m, f, src, df, dsrc)
-    cfg.width == 1 && return _ak_tangent_run(trace, m, f, src, df, dsrc)
-    return SG.from_directions(cfg,
-        ntuple(
-            b -> _ak_tangent_run(
-                trace, m, f, src, _lane_val(cfg, f, df, b), _lane_val(cfg, src, dsrc, b)),
-            cfg.width))
-end
-SG.is_opaque(::typeof(_ak_tangent_run_cfg), ::Type{<:Tuple}) = true
-function SG.forward_rule(::typeof(_ak_tangent_run_cfg), xs::Tuple, dxs::Tuple)
-    cfg, trace, m, f, src, df, dsrc = xs
-    y = _ak_tangent_run_cfg(cfg, trace, m, f, src, df, dsrc)
-    dxs[6] === nothing && dxs[7] === nothing && return y, nothing
-    return y, _ak_tangent_run_cfg(cfg, trace, m, f, src, dxs[6], dxs[7])
-end
-function SG.forward_rule(w::Val{B}, ::typeof(_ak_tangent_run_cfg), xs::Tuple,
-        dxs::Tuple) where {B}
-    cfg, trace, m, f, src, df, dsrc = xs
-    y = _ak_tangent_run_cfg(cfg, trace, m, f, src, df, dsrc)
-    dxs[6] === nothing && dxs[7] === nothing && return y, nothing
-    return y,
-    SG.TangentBatch(ntuple(B) do b
-        _ak_tangent_run_cfg(cfg, trace, m, f, src, _lane_val(w, df, dxs[6], b),
-            _lane_val(w, dsrc, dxs[7], b))
-    end)
 end
 
 function _ak_shadow_run(cfg::ReverseConfig, trace::_AKTrace, m, f, src, df, dsrc, dim::Bool)
@@ -1148,25 +1386,99 @@ function _ak_shadow_run(cfg::ReverseConfig, trace::_AKTrace, m, f, src, df, dsrc
     end
     return _build_shadow_trace(trace, shadows, target, track_target, !dim)
 end
-SG.is_opaque(::typeof(_ak_shadow_run), ::Type{<:Tuple}) = true
-function SG.forward_rule(::typeof(_ak_shadow_run), xs::Tuple, dxs::Tuple)
-    cfg, trace, m, f, src, df, dsrc, dim = xs
-    sh_trace, meta = _ak_shadow_run(cfg, trace, m, f, src, df, dsrc, dim)
-    dxs[6] === nothing && dxs[7] === nothing && return (sh_trace, meta), nothing
-    dsh_trace, _ = _ak_shadow_run(cfg, trace, m, f, src, dxs[6], dxs[7], dim)
-    return (sh_trace, meta), (dsh_trace, nothing)
+
+@inline function _ak_mr_val_type(args::RunArgs)
+    s = args[4]
+    if !haskey(s, :rdims)
+        return AK.unval(s.A)
+    end
+    return Base.promote_op(
+        KA.allocate, typeof(s.plan.backend), Type{AK.unval(s.R)}, typeof(s.dst_sizes))
 end
-function SG.forward_rule(w::Val{B}, ::typeof(_ak_shadow_run), xs::Tuple,
-        dxs::Tuple) where {B}
-    cfg, trace, m, f, src, df, dsrc, dim = xs
-    sh_trace, meta = _ak_shadow_run(cfg, trace, m, f, src, df, dsrc, dim)
-    dxs[6] === nothing && dxs[7] === nothing && return (sh_trace, meta), nothing
-    return (sh_trace, meta),
-    SG.TangentBatch(ntuple(B) do b
-        (_ak_shadow_run(cfg, trace, m, f, src, _lane_val(w, df, dxs[6], b),
-            _lane_val(w, dsrc, dxs[7], b), dim)[1], nothing)
-    end)
+@inline _ak_mr_ret(args::RunArgs) = SG._RetType{_ak_mr_val_type(args)}()
+@inline function _ak_mr_aug_ret(args::RunArgs)
+    Y = _ak_mr_val_type(args)
+    return haskey(args[4], :rdims) ? SG._RetType{Tuple{Y,Y,SG.KernelKept}}() :
+           SG._RetType{Tuple{Y,Nothing,SG.KernelKept}}()
 end
+@inline function _ak_mr_grads_ret(c::ReverseConfig, args::RunArgs, sh::Tuple)
+    df = (SG.by_value(c, 1) || sh[1] isa Ref) ? SG._rgrad_part(args[1], nothing) : nothing
+    dsrc = if args[3] isa Base.Broadcast.Broadcasted && !(sh[3] isa SG._BCShadow) &&
+              (sh[3] !== nothing || SG.by_value(c, 3)) &&
+              SG.classify_type(typeof(args[3])) in (SG.ACT_MIXED, SG.ACT_ACTIVE)
+        SG._rgrad_part(args[3], nothing)
+    else
+        nothing
+    end
+    di = SG.by_value(c, 5) ? SG.zero_rgrad(typeof(args[5])) : nothing
+    return SG._RetType{typeof((df, nothing, dsrc, nothing, di, nothing))}()
+end
+
+# Evaluate `finish(op, init, partial)` across a `_DualNode` tree (fast-pathing `NoInit` and `+`).
+function _eval_finish_fwd_tree(op, init_tree, partial_tree)
+    init0 = SG._tree_primal(init_tree)
+    init0 isa AK.NoInit && return partial_tree
+    if op === Base.add_sum || op === +
+        return SG._zip_dual_tree((i, p) -> i + p, init_tree, partial_tree)
+    end
+    if op === Base.mul_prod || op === *
+        return _mul_dual_tree(init_tree, partial_tree)
+    end
+    # General fallback for arbitrary scalar `op`
+    return _scalar_fn_dual_tree(
+        (i, p) -> finish(op, i, p), init_tree, partial_tree)
+end
+function _mul_dual_tree(a::SG._DualNode{W}, b::SG._DualNode{W}) where {W}
+    v = _mul_dual_tree(a.val, b.val)
+    da, db = a.tan, b.tan
+    dv = if da === SG._NO_TAN && db === SG._NO_TAN
+        SG._NO_TAN
+    elseif W == 1
+        _add_dual_tree(
+            da === SG._NO_TAN ? SG._NO_TAN : _mul_dual_tree(da, b.val),
+            db === SG._NO_TAN ? SG._NO_TAN : _mul_dual_tree(a.val, db))
+    else
+        SG.TangentBatch(ntuple(Val(W)) do lane
+            la = da === SG._NO_TAN ? SG._NO_TAN : da.vals[lane]
+            lb = db === SG._NO_TAN ? SG._NO_TAN : db.vals[lane]
+            _add_dual_tree(
+                la === SG._NO_TAN ? SG._NO_TAN : _mul_dual_tree(la, b.val),
+                lb === SG._NO_TAN ? SG._NO_TAN : _mul_dual_tree(a.val, lb))
+        end)
+    end
+    return SG._DualNode{W}(v, dv)
+end
+_mul_dual_tree(a, b) = a * b
+_add_dual_tree(::SG._NoTan, b) = b
+_add_dual_tree(a, ::SG._NoTan) = a
+_add_dual_tree(::SG._NoTan, ::SG._NoTan) = SG._NO_TAN
+function _add_dual_tree(a::SG._DualNode{W}, b::SG._DualNode{W}) where {W}
+    v = _add_dual_tree(a.val, b.val)
+    dv = if a.tan === SG._NO_TAN
+        b.tan
+    elseif b.tan === SG._NO_TAN
+        a.tan
+    elseif a.tan isa SG.TangentBatch && b.tan isa SG.TangentBatch
+        SG.TangentBatch(map(_add_dual_tree, a.tan.vals, b.tan.vals))
+    else
+        _add_dual_tree(a.tan, b.tan)
+    end
+    return SG._DualNode{W}(v, dv)
+end
+_add_dual_tree(a, b) = a + b
+
+function _scalar_fn_dual_tree(g, a::SG._DualNode{W}, b::SG._DualNode{W}) where {W}
+    # Depth-1 fast path via `forward_call` on concrete scalars; higher orders peel recursively.
+    if !(a.val isa SG._DualNode)
+        cfg = SIRGradConfig(forward = true, width = W)
+        da = a.tan === SG._NO_TAN ? nothing : a.tan
+        db = b.tan === SG._NO_TAN ? nothing : b.tan
+        y, dy = SG.forward_call(cfg, g, nothing, (a.val, b.val), (da, db))
+        return SG._DualNode{W}(y, dy === nothing ? SG._NO_TAN : dy)
+    end
+    error("Higher-order scalar reduction with custom `init` operator `$g` is not yet supported")
+end
+_scalar_fn_dual_tree(g, a, b) = g(a, b)
 
 struct _AKRunRecord{T<:_AKTrace,ST<:_AKShadowTrace,M,H}
     trace::T
@@ -1176,8 +1488,14 @@ struct _AKRunRecord{T<:_AKTrace,ST<:_AKShadowTrace,M,H}
     m::M
     host::H
 end
+function SG.zero_component(r::_AKRunRecord)
+    return _AKRunRecord(SG.zero_component(r.trace), SG.zero_component(r.sh_trace), r.meta,
+        SG.KernelKept[SG.KernelKept(nothing) for _ in r.kepts],
+        r.m === nothing ? nothing : SG.zero_component(r.m),
+        r.host === nothing ? nothing : SG.zero_component(r.host))
+end
 
-function SG.augmented_rule(c::ReverseConfig, ::Run, args::RunArgs, sh::Tuple)
+function _ak_record_run(c::ReverseConfig, args::RunArgs, sh::Tuple)
     f, op, src, s, init, bufs = args
     dim = haskey(s, :rdims)
     dim && SG.by_value(c, 5) && throw(ArgumentError("Active init with dims is unsupported"))
@@ -1191,7 +1509,10 @@ function SG.augmented_rule(c::ReverseConfig, ::Run, args::RunArgs, sh::Tuple)
         return trace.out, sh_trace.out, SG._wrap_kept(rec)
     end
     partial = _ak_read_scalar(trace.last_dst)
-    # Differentiate the host finish separately so init participates exactly once.
+    if init isa AK.NoInit
+        rec = _AKRunRecord(trace, sh_trace, meta, kepts, m, nothing)
+        return partial, nothing, SG._wrap_kept(rec)
+    end
     inputs = (op, init, partial)
     activity = SG.is_inactive_type(typeof(init)) ? SG.ACT_CONST : SG.ACT_ACTIVE
     call = SG.called_plan(
@@ -1200,13 +1521,16 @@ function SG.augmented_rule(c::ReverseConfig, ::Run, args::RunArgs, sh::Tuple)
     rec = _AKRunRecord(trace, sh_trace, meta, kepts, m, (call, hrec))
     return hrec.ys[1], nothing, SG._wrap_kept(rec)
 end
-
 function _ak_replay_run(c::ReverseConfig, dy, rec::_AKRunRecord, args::RunArgs, sh::Tuple)
     di = nothing
-    if rec.host !== nothing
-        call, hrec = rec.host
-        _, di, dp = only(SG.replay_call(nothing, call, finish, hrec, (dy,)))
-        _ak_seed_dst!(rec.sh_trace.last_dst, dp)
+    if !haskey(args[4], :rdims)
+        if rec.host === nothing
+            _ak_seed_dst!(rec.sh_trace.last_dst, dy)
+        else
+            call, hrec = rec.host
+            _, di, dp = only(SG.replay_call(nothing, call, finish, hrec, (dy,)))
+            _ak_seed_dst!(rec.sh_trace.last_dst, dp)
+        end
     end
     acc = _ak_run_rev_steps(c, rec.kepts, rec.trace.steps, rec.sh_trace.steps, rec.meta)
     dsrc = rec.m isa _BCMap ?
@@ -1216,26 +1540,236 @@ function _ak_replay_run(c::ReverseConfig, dy, rec::_AKRunRecord, args::RunArgs, 
     return (df, nothing, dsrc, nothing, SG.by_value(c, 5) ? di : nothing, nothing)
 end
 
+_typed_record_mr(c, args, sh, ::SG._RetType{R}) where {R} = _ak_record_run(c, args, sh)::R
+_typed_replay_mr(c, dy, kept, args, sh, ::SG._RetType{R}) where {R} = _ak_replay_run(
+    c, dy, SG._unwrap_kept(kept)::_AKRunRecord, args, sh)::R
+
+function SG.augmented_rule(c::ReverseConfig, ::Run, args::RunArgs, sh::Tuple)
+    return _typed_record_mr(c, args, sh, _ak_mr_aug_ret(args))
+end
 function SG.reverse_rule(
         c::ReverseConfig, ::Run, dy, kept::SG.KernelKept, args::RunArgs, sh::Tuple)
-    rec = SG._unwrap_kept(kept)::_AKRunRecord
-    return _ak_replay_run(c, dy, rec, args, sh)
+    return _typed_replay_mr(c, dy, kept, args, sh, _ak_mr_grads_ret(c, args, sh))
 end
 
-function SG.forward_rule(c::SIRGradConfig, ::Run, args::RunArgs, dargs::Tuple)
-    f, op, src, s, init, bufs = args
+# Self-closing forward tower for `AK.mapreduce_run`
+function _ak_fwd_mr_run(tree, ::SG._RetType{R})::R where {R}
+    args0 = SG._tree_primal(tree)
+    f0, op, src0, s, init0, bufs = args0
     dim = haskey(s, :rdims)
-    dim && dargs[5] !== nothing &&
-        throw(ArgumentError("Active init with dims is unsupported"))
-    dargs[2] !== nothing &&
-        throw(ArgumentError("Active reduction operators are unsupported by this AK adapter"))
-    trace, m = _ak_plan_run(f, op, src, s, init, bufs)
-    dtrace = _ak_tangent_run_cfg(c, trace, m, f, src, dargs[1], dargs[3])
-    _ak_run_fwd_steps(c, trace.steps, dtrace)
-    dim && return trace.out, _ak_out_tangent(c, dtrace)
-    partial = _ak_read_scalar(trace.last_dst)
-    dp = _ak_scalar_tangent(c, dtrace)
-    return SG.forward_call(c, finish, nothing, (op, init, partial), (nothing, dargs[5], dp))
+    SG._foreach_dual_tree(tree) do a
+        a === nothing && return nothing
+        a === args0 && return nothing
+        dim && a[5] !== nothing && !SG._is_zero_tangent(a[5]) &&
+            throw(ArgumentError("Active init with dims is unsupported"))
+        a[2] !== nothing && !SG._is_zero_tangent(a[2]) &&
+            throw(ArgumentError("Active reduction operators are unsupported by this AK adapter"))
+        return nothing
+    end
+    trace0, m = _ak_plan_run(f0, op, src0, s, init0, bufs)
+    trace_tree = SG._map_dual_tree(tree) do a, is_p
+        is_p ? trace0 :
+        (a === nothing ? SG.zero_component(trace0) :
+         _ak_tangent_run(trace0, m, f0, src0, a[1], a[3]))
+    end
+    _ak_exec_fwd_tree(SIRGradConfig(forward = true), trace_tree)
+    if dim
+        return SG._unpack_result(SG._map_dual_tree((tr, _) -> tr.out, trace_tree))::R
+    end
+    partial_tree = SG._map_dual_tree((tr, _) -> _ak_read_scalar(tr.last_dst), trace_tree)
+    init_tree = SG._map_dual_tree(tree) do a, is_p
+        is_p ? init0 : (a === nothing || a[5] === nothing ? SG.zero_component(init0) : a[5])
+    end
+    res_tree = _eval_finish_fwd_tree(op, init_tree, partial_tree)
+    return SG._unpack_result(res_tree)::R
+end
+SG.is_opaque(::typeof(_ak_fwd_mr_run), ::Type{<:Tuple}) = true
+SG.modifies(::typeof(_ak_fwd_mr_run)) = (1,)
+@inline function SG.forward_rule(::typeof(_ak_fwd_mr_run), xs::Tuple{Any,Any}, dxs::Tuple)
+    tree, ret = xs
+    return _ak_fwd_mr_run(
+        SG._dual_node(Val(1), tree, SG._norm_tan(Val(1), tree, dxs[1])),
+        SG._dual_ret(Val(1), ret))
+end
+@inline function SG.forward_rule(w::Val{B}, ::typeof(_ak_fwd_mr_run), xs::Tuple{Any,Any},
+        dxs::Tuple) where {B}
+    tree, ret = xs
+    return _ak_fwd_mr_run(
+        SG._dual_node(w, tree, SG._norm_tan(w, tree, dxs[1])), SG._dual_ret(w, ret))
+end
+
+@inline function SG.forward_rule(::Run, args::RunArgs, dargs::Tuple)
+    tree = SG._dual_node(Val(1), args, SG._norm_tan_tuple(Val(1), args, dargs))
+    return _ak_fwd_mr_run(tree, SG._dual_ret(Val(1), _ak_mr_ret(args)))
+end
+@inline function SG.forward_rule(w::Val{B}, ::Run, args::RunArgs, dargs::Tuple) where {B}
+    tree = SG._dual_node(w, args, SG._norm_tan_tuple(w, args, dargs))
+    return _ak_fwd_mr_run(tree, SG._dual_ret(w, _ak_mr_ret(args)))
+end
+
+# Self-closing augmented & reverse towers for `AK.mapreduce_run`
+function _ak_aug_mr_run(cfg::ReverseConfig, tree, ::SG._RetType{R})::R where {R}
+    args0, sh0 = SG._tree_primal(tree)
+    f0, op, src0, s, init0, bufs = args0
+    dim = haskey(s, :rdims)
+    dim && SG.by_value(cfg, 5) && throw(ArgumentError("Active init with dims is unsupported"))
+    Base.issingletontype(typeof(op)) ||
+        throw(ArgumentError("Expected a stateless reduction operator"))
+    trace0, m = _ak_plan_run(f0, op, src0, s, init0, bufs)
+    sh_trace0, meta = _ak_shadow_run(cfg, trace0, m, f0, src0, sh0[1], sh0[3], dim)
+    trace_tree = SG._map_dual_tree(tree) do (a, _), is_p
+        is_p ? trace0 :
+        (a === nothing ? SG.zero_component(trace0) :
+         _ak_tangent_run(trace0, m, f0, src0, a[1], a[3]))
+    end
+    sh_tree = SG._map_dual_tree(tree) do (_, sh), is_p
+        is_p ? sh_trace0 :
+        (sh === nothing ? SG.zero_component(sh_trace0) :
+         _ak_shadow_run(cfg, trace0, m, f0, src0, sh[1], sh[3], dim)[1])
+    end
+    kepts_tree = _ak_exec_aug_tree(cfg, trace_tree, sh_tree, meta)
+    if dim
+        res_tree = SG._zip_dual_tree(
+            SG._zip_dual_tree(tuple, trace_tree, sh_tree), kepts_tree) do (tr, sht), ks
+            rec = _AKRunRecord(tr, sht, meta, ks, m, nothing)
+            (tr.out, sht.out, SG._wrap_kept(rec))
+        end
+        return SG._unpack_result(res_tree)::R
+    end
+    partial_tree = SG._map_dual_tree((tr, _) -> _ak_read_scalar(tr.last_dst), trace_tree)
+    init_tree = SG._map_dual_tree(tree) do (a, _), is_p
+        is_p ? init0 : (a === nothing || a[5] === nothing ? SG.zero_component(init0) : a[5])
+    end
+    y_tree = _eval_finish_fwd_tree(op, init_tree, partial_tree)
+    host_tree = if init0 isa AK.NoInit
+        SG._map_dual_tree((_, _) -> nothing, trace_tree)
+    else
+        SG._zip_dual_tree(init_tree, partial_tree) do i_v, p_v
+            (i_v, p_v)
+        end
+    end
+    res_tree = SG._zip_dual_tree(
+        SG._zip_dual_tree(tuple, trace_tree, sh_tree),
+        SG._zip_dual_tree(
+            tuple, SG._zip_dual_tree(tuple, kepts_tree, host_tree), y_tree)) do (tr, sht), ((ks, h), y)
+        rec = _AKRunRecord(tr, sht, meta, ks, m, h)
+        (y, nothing, SG._wrap_kept(rec))
+    end
+    return SG._unpack_result(res_tree)::R
+end
+SG.is_opaque(::typeof(_ak_aug_mr_run), ::Type{<:Tuple}) = true
+SG.modifies(::typeof(_ak_aug_mr_run)) = (2,)
+@inline function SG.forward_rule(::typeof(_ak_aug_mr_run), xs::Tuple{Any,Any,Any}, dxs::Tuple)
+    cfg, tree, ret = xs
+    return _ak_aug_mr_run(
+        cfg, SG._dual_node(Val(1), tree, SG._norm_tan(Val(1), tree, dxs[2])),
+        SG._dual_ret(Val(1), ret))
+end
+@inline function SG.forward_rule(w::Val{B}, ::typeof(_ak_aug_mr_run), xs::Tuple{Any,Any,Any},
+        dxs::Tuple) where {B}
+    cfg, tree, ret = xs
+    return _ak_aug_mr_run(
+        cfg, SG._dual_node(w, tree, SG._norm_tan(w, tree, dxs[2])), SG._dual_ret(w, ret))
+end
+
+function _ak_rev_mr_run(cfg::ReverseConfig, tree, ::SG._RetType{R})::R where {R}
+    dy0, kept0, args0, sh0 = SG._tree_primal(tree)
+    rec0 = SG._unwrap_kept(kept0)::_AKRunRecord
+    op = args0[2]
+    dim = haskey(args0[4], :rdims)
+    rec_tree = SG._map_dual_tree(tree) do (_, k, _, _), is_p
+        is_p ? rec0 : SG._kept_tangent(rec0, k)
+    end
+    di_tree = if dim
+        SG._map_dual_tree((_, _) -> nothing, tree)
+    elseif rec0.host === nothing
+        SG._zip_dual_tree(rec_tree, tree) do rec, (dy, _, _, _)
+            _ak_seed_dst!(rec.sh_trace.last_dst,
+                dy === nothing ? SG.zero_component(dy0) : dy)
+            nothing
+        end
+    elseif op === Base.add_sum || op === +
+        SG._zip_dual_tree(rec_tree, tree) do rec, (dy, _, _, _)
+            d = dy === nothing ? SG.zero_component(dy0) : dy
+            _ak_seed_dst!(rec.sh_trace.last_dst, d)
+            d
+        end
+    elseif op === Base.mul_prod || op === *
+        dy_tree = SG._map_dual_tree(tree) do (dy, _, _, _), is_p
+            is_p ? dy0 : (dy === nothing ? SG.zero_component(dy0) : dy)
+        end
+        init_tree = SG._map_dual_tree((rec, _) -> rec.host[1], rec_tree)
+        part_tree = SG._map_dual_tree((rec, _) -> rec.host[2], rec_tree)
+        dp_tree = _mul_dual_tree(dy_tree, init_tree)
+        SG._zip_dual_tree((rec, dp) -> (_ak_seed_dst!(rec.sh_trace.last_dst, dp); nothing),
+            rec_tree, dp_tree)
+        _mul_dual_tree(dy_tree, part_tree)
+    else
+        # General scalar `op` with `init` at order 2+
+        error("Higher-order reverse of scalar reduction with custom `init` operator `$op` is not yet supported")
+    end
+    acc_tree = _ak_exec_rev_tree(cfg, rec_tree, rec0.meta)
+    grads_tree = SG._zip_dual_tree(
+        SG._zip_dual_tree(tuple, acc_tree, di_tree), tree) do (acc, di), (_, _, _, s)
+        s_eff = s === nothing ? sh0 : s
+        dsrc = rec0.m isa _BCMap ?
+               _source_numbers!(acc, args0[3], s_eff[3], SG.by_value(cfg, 3)) : nothing
+        f_grad = rec0.m isa _BCMap ? (acc === nothing ? nothing : getfield(acc, 1)) : acc
+        df = _numbers_of(SG.by_value(cfg, 1), f_grad, args0[1], s_eff[1])
+        (df, nothing, dsrc, nothing, SG.by_value(cfg, 5) ? di : nothing, nothing)
+    end
+    return SG._unpack_result(grads_tree)::R
+end
+SG.is_opaque(::typeof(_ak_rev_mr_run), ::Type{<:Tuple}) = true
+SG.modifies(::typeof(_ak_rev_mr_run)) = (2,)
+@inline function SG.forward_rule(::typeof(_ak_rev_mr_run), xs::Tuple{Any,Any,Any}, dxs::Tuple)
+    cfg, tree, ret = xs
+    return _ak_rev_mr_run(
+        cfg, SG._dual_node(Val(1), tree, SG._norm_tan(Val(1), tree, dxs[2])),
+        SG._dual_ret(Val(1), ret))
+end
+@inline function SG.forward_rule(w::Val{B}, ::typeof(_ak_rev_mr_run), xs::Tuple{Any,Any,Any},
+        dxs::Tuple) where {B}
+    cfg, tree, ret = xs
+    return _ak_rev_mr_run(
+        cfg, SG._dual_node(w, tree, SG._norm_tan(w, tree, dxs[2])), SG._dual_ret(w, ret))
+end
+
+SG.is_opaque(::typeof(SG.augmented_rule),
+    ::Type{<:Tuple{ReverseConfig,Run,RunArgs,Tuple}}) = true
+SG.modifies(::typeof(SG.augmented_rule),
+    ::Type{<:Tuple{ReverseConfig,Run,RunArgs,Tuple}}) = (3, 4)
+SG.is_opaque(::typeof(SG.reverse_rule),
+    ::Type{<:Tuple{ReverseConfig,Run,Any,SG.KernelKept,RunArgs,Tuple}}) = true
+SG.modifies(::typeof(SG.reverse_rule),
+    ::Type{<:Tuple{ReverseConfig,Run,Any,SG.KernelKept,RunArgs,Tuple}}) = (4, 5, 6)
+@inline function SG.forward_rule(::typeof(SG.augmented_rule),
+        xs::Tuple{ReverseConfig,Run,RunArgs,Tuple}, dxs::Tuple)
+    tree = SG._dual_node(Val(1), (xs[3], xs[4]),
+        SG._norm_tan_tuple(Val(1), (xs[3], xs[4]), (dxs[3], dxs[4])))
+    return _ak_aug_mr_run(xs[1], tree, SG._dual_ret(Val(1), _ak_mr_aug_ret(xs[3])))
+end
+@inline function SG.forward_rule(w::Val{B}, ::typeof(SG.augmented_rule),
+        xs::Tuple{ReverseConfig,Run,RunArgs,Tuple}, dxs::Tuple) where {B}
+    tree = SG._dual_node(w, (xs[3], xs[4]),
+        SG._norm_tan_tuple(w, (xs[3], xs[4]), (dxs[3], dxs[4])))
+    return _ak_aug_mr_run(xs[1], tree, SG._dual_ret(w, _ak_mr_aug_ret(xs[3])))
+end
+@inline function SG.forward_rule(::typeof(SG.reverse_rule),
+        xs::Tuple{ReverseConfig,Run,Any,SG.KernelKept,RunArgs,Tuple}, dxs::Tuple)
+    quad = (xs[3], xs[4], xs[5], xs[6])
+    dquad = (dxs[3], dxs[4], dxs[5], dxs[6])
+    tree = SG._dual_node(Val(1), quad, SG._norm_tan_tuple(Val(1), quad, dquad))
+    return _ak_rev_mr_run(
+        xs[1], tree, SG._dual_ret(Val(1), _ak_mr_grads_ret(xs[1], xs[5], xs[6])))
+end
+@inline function SG.forward_rule(w::Val{B}, ::typeof(SG.reverse_rule),
+        xs::Tuple{ReverseConfig,Run,Any,SG.KernelKept,RunArgs,Tuple}, dxs::Tuple) where {B}
+    quad = (xs[3], xs[4], xs[5], xs[6])
+    dquad = (dxs[3], dxs[4], dxs[5], dxs[6])
+    tree = SG._dual_node(w, quad, SG._norm_tan_tuple(w, quad, dquad))
+    return _ak_rev_mr_run(
+        xs[1], tree, SG._dual_ret(w, _ak_mr_grads_ret(xs[1], xs[5], xs[6])))
 end
 
 end

@@ -998,7 +998,7 @@ include("../jet/extensions.jl")
         :SIRGradGPUCompilerExt => [SIRGrad.device_tables],
         :SIRGradAcceleratedKernelsExt => [rules; SIRGrad.is_inactive_type;
                                           SIRGrad._is_summable; SIRGrad.atomic_add!;
-                                          SIRGrad.KernelArray])
+                                          SIRGrad.KernelArray; SIRGrad.zero_component])
         ext = Base.get_extension(SIRGrad, name)
         Aqua.test_piracies(ext; treat_as_own = own)
         Aqua.test_ambiguities(ext)

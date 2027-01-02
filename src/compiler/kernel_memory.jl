@@ -239,7 +239,9 @@ const _DEVICE_MEMOS = Dict{TypeList,IdDict{Any,Any}}()
 # The closures already turned into ordinary functions for this target
 _device_memo(target::_DeviceTarget) = get!(IdDict{Any,Any}, _DEVICE_MEMOS, target.arrays)
 function _clear_device_code!()
-    (@lock _STATIC_LOCK empty!(_DEVICE_MEMOS); empty!(_KERNEL_MEMORY); nothing)
+    (@lock _STATIC_LOCK (empty!(_DEVICE_MEMOS); empty!(_STATIC_PLAN_CLOSURES));
+    empty!(_KERNEL_MEMORY);
+    nothing)
 end
 
 # `signature` with `_NewArray` as the type of the memory, and what replaces it on the device

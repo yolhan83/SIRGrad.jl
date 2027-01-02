@@ -136,25 +136,8 @@ end
 
 # The two test sets above do not see the code that SIRGrad generates beyond the first order. A type lost there costs little by
 # itself, but the derivative of this code no longer knows any type: each order makes it worse.
-# In the code generated for a derivative, the calls of a method chosen at run time from an argument of unknown type
-function untyped_calls(oc, sig)
-    typed = applicable(Base.code_typed_opaque_closure, oc, sig) ?
-            Base.code_typed_opaque_closure(oc, sig) : Base.code_typed_opaque_closure(oc)
-    src = first(only(typed))
-    found = String[]
-    function type(a)
-        a isa Core.SSAValue ? SIRGrad.widen_type(src.ssavaluetypes[a.id]) :
-        a isa Core.Argument && a.n > 1 ? fieldtype(sig, a.n - 1) : Union{}
-    end
-    for stmt in src.code
-        Meta.isexpr(stmt, :(=)) && (stmt = stmt.args[2])
-        Meta.isexpr(stmt, :call) || continue
-        f = SIRGrad._resolve_gr_val(stmt.args[1])
-        f isa Union{Core.Builtin,Core.IntrinsicFunction} && f !== invoke && continue
-        any(a -> type(a) === Any, stmt.args[2:end]) && push!(found, string(f))
-    end
-    return found
-end
+const untyped_calls = RuleChecks.untyped_calls
+const untyped_calls_of_plans = RuleChecks.untyped_calls_of_plans
 _nested_loop(x) = (s = zero(eltype(x));
 for i in eachindex(x)
     s += x[i]^4
@@ -175,13 +158,6 @@ function _prepared_g2(x)
         _prepared_g1, _PREP2, AutoSIRGradForward(chunksize = 2), x))
 end
 _with_prep(f, prep, b) = x -> sum(DifferentiationInterface.gradient(f, prep, b, x))
-function untyped_calls_of_plans()
-    ocs = [SIRGrad._opaque_closure(e.plan)
-           for cache in (SIRGrad._FWD_PLAN_CACHE, SIRGrad._OPAQUE_PLAN_CACHE)
-           for e in values(cache) if e.plan isa SIRGrad.ForwardADPlan]
-    @test length(ocs) > 1
-    return reduce(vcat, [untyped_calls(oc, typeof(oc).parameters[1]) for oc in ocs])
-end
 @testset "The code of a derivative of higher order has no call without types" begin
     DI = DifferentiationInterface
     F, x = AutoSIRGradForward(chunksize = 2), _NESTED_X
@@ -271,23 +247,9 @@ end
         s += x[i]^6
     end;
     s)
-    F, x = AutoSIRGradForward(chunksize = 2), [1.0, 2.0, 0.5]
-    known = Set{String}()
-    for (k, f) in enumerate(RuleChecks.nested_derivatives(sixth_powers, x, 5))
-        order = k + 1
-        SIRGrad.clear_plan_cache!()
-        empty!(SIRGrad._CLOSURE_SOURCES)
-        g = DifferentiationInterface.gradient(f, F, x)
-        @test g ≈ prod((7 - order):6) .* x .^ (6 - order)
-        calls, open = RuleChecks.emitted_calls()
-        names = Set(RuleChecks.call_name(c...) for c in calls)
-        @test open == String[]
-        @test untyped_calls_of_plans() == String[]
-        # The rule of a call of a closure, met at order 3, looks its plan up: its own derivative holds this call
-        order == 4 && @test issubset(setdiff(names, known), ["_plan_of_opaque"])
-        order == 5 && @test setdiff(names, known) == Set{String}()
-        union!(known, names)
-    end
+    x = [1.0, 2.0, 0.5]
+    RuleChecks.check_rule_closure(
+        sixth_powers, x, order -> prod((7 - order):6) .* x .^ (6 - order))
 end
 
 # Those for kernels are checked in `test/kernels`

@@ -87,10 +87,16 @@ end
                                                    _are_numbers(Ts...)
 @inline _bc_eltype(a) = Base.Broadcast._broadcast_getindex_eltype(a)
 
-function _static_plan_closure(plan)
-    sc = _to_static_closure(_opaque_closure(plan))
-    _always_inline!(sc)
-    return _StaticForwardClosure(sc)
+const _STATIC_PLAN_CLOSURES = Dict{Core.OpaqueClosure,Any}()
+function _static_plan_closure(plan::AbstractForwardADPlan)
+    oc = _opaque_closure(plan)
+    return lock(_STATIC_LOCK) do
+        get!(_STATIC_PLAN_CLOSURES, oc) do
+            sc = _to_static_closure(oc)
+            _always_inline!(sc)
+            return _StaticForwardClosure(sc)
+        end
+    end
 end
 Base.@constprop :aggressive @noinline function _plan_kernel(
         f::F, df::DF, ::Val{Mask}, args::Tuple, dargs::Tuple) where {F,DF,Mask}
