@@ -76,19 +76,27 @@ end
 @inline _tangent_kernel(::Val{Mask}, f::F) where {Mask,F} = _Tangent{Mask}(f)
 @inline _as_fused(f::_Fused, ::Val) = f
 @inline _as_fused(f::F, ::Val{N}) where {F,N} = _Fused{(1, ntuple(identity, Val(N))...)}((f,))
+@inline _is_plain_number(::Type{T}) where {T} = T <: Number &&
+                                                !(T <: Union{_Recorded,_Stored})
 @inline _all_numbers(k, args::Tuple) = _are_numbers(map(_bc_eltype, args)...) &&
-                                       Base.promote_op(k, map(_bc_eltype, args)...) <:
-                                       Number
+                                       _is_plain_number(
+                                           Base.promote_op(k, map(_bc_eltype, args)...))
 @inline _are_numbers() = true
-@inline _are_numbers(::Type{T}, Ts...) where {T} = (T <: Number || _is_fwd_inactive(T)) &&
+@inline _are_numbers(::Type{T}, Ts...) where {T} = (_is_plain_number(T) ||
+                                                    _is_fwd_inactive(T)) &&
                                                    _are_numbers(Ts...)
 @inline _bc_eltype(a) = Base.Broadcast._broadcast_getindex_eltype(a)
 
+function _static_plan_closure(plan)
+    sc = _to_static_closure(_opaque_closure(plan))
+    _always_inline!(sc)
+    return _StaticForwardClosure(sc)
+end
 Base.@constprop :aggressive @noinline function _plan_kernel(
         f::F, df::DF, ::Val{Mask}, args::Tuple, dargs::Tuple) where {F,DF,Mask}
     tt = Tuple{Core.Typeof(f),map(_bc_eltype, args)...}
     plan = _forward_plan(
         tt, (df !== nothing, Mask...), SIRGradConfig(forward = true))
-    c = plan.closure
+    c = any(is_device_array, args) ? _static_plan_closure(plan) : plan.closure
     return _PlanKernel{Mask,F,DF,typeof(c)}(f, df, c)
 end

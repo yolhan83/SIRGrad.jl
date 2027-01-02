@@ -1013,5 +1013,6 @@ include("../jet/extensions.jl")
 end
 
 include("../accelerated_kernels.jl")
+include("closure.jl")
 
 end # module
