@@ -600,7 +600,7 @@ function _ak_tangent_op(trace::_AKTrace, m, f, args::Tuple, dargs)
     return _map_fwd_trace(trace, mapping)
 end
 
-function _ak_exec_fwd_tree(base_cfg::SIRGradConfig, trace_tree)
+function _ak_exec_fwd_tree(trace_tree)
     steps0 = SG._tree_primal(trace_tree).steps
     ka = _ka_ext()
     for i in eachindex(steps0)
@@ -612,7 +612,7 @@ function _ak_exec_fwd_tree(base_cfg::SIRGradConfig, trace_tree)
             end
             SG._gpu_fwd_launch(
                 ka._KALauncher(s0.kernel, s0.kw),
-                SG._dual_to_launch_tree(base_cfg, launch_tree))
+                SG._dual_to_launch_tree(launch_tree))
         else
             SG._foreach_dual_tree(trace_tree) do tr
                 st = tr.steps[i]
@@ -683,7 +683,7 @@ function _ak_fwd_op_run(f, tree, ::SG._RetType{R})::R where {R}
     trace_tree = SG._map_dual_tree(tree) do a, is_p
         is_p ? trace0 : _ak_tangent_op(trace0, m, f, args0, a)
     end
-    _ak_exec_fwd_tree(SIRGradConfig(forward = true), trace_tree)
+    _ak_exec_fwd_tree(trace_tree)
     is_scalar = _ak_is_scalar_op(f, args0)
     res_tree = SG._map_dual_tree(trace_tree) do tr, _
         is_scalar ? _ak_read_scalar(tr.last_dst) : tr.out
@@ -693,18 +693,13 @@ end
 SG.is_opaque(::typeof(_ak_fwd_op_run), ::Type{<:Tuple}) = true
 SG.modifies(::typeof(_ak_fwd_op_run)) = (2,)
 @inline function SG.forward_rule(
-        ::typeof(_ak_fwd_op_run), xs::Tuple{Any,Any,Any}, dxs::Tuple)
+        fwd_cfg::SIRGradConfig, ::typeof(_ak_fwd_op_run), xs::Tuple{Any,Any,Any},
+        dxs::Tuple)
     f, tree, ret = xs
+    w = SG._width_val(fwd_cfg, (dxs[2],))
     return _ak_fwd_op_run(
-        f, SG._dual_node(Val(1), tree, SG._norm_tan(Val(1), tree, dxs[2])),
-        SG._dual_ret(Val(1), ret))
-end
-@inline function SG.forward_rule(
-        w::Val{B}, ::typeof(_ak_fwd_op_run), xs::Tuple{Any,Any,Any},
-        dxs::Tuple) where {B}
-    f, tree, ret = xs
-    return _ak_fwd_op_run(
-        f, SG._dual_node(w, tree, SG._norm_tan(w, tree, dxs[2])), SG._dual_ret(w, ret))
+        f, SG._dual_node(fwd_cfg, w, tree, SG._norm_tan(w, tree, dxs[2])),
+        SG._dual_ret(w, ret))
 end
 
 #=============================================================================
@@ -1133,18 +1128,13 @@ function _ak_aug_op_run(f, ::Val{Dest}, cfg::ReverseConfig, tree,
 end
 SG.is_opaque(::typeof(_ak_aug_op_run), ::Type{<:Tuple}) = true
 SG.modifies(::typeof(_ak_aug_op_run)) = (4,)
-@inline function SG.forward_rule(::typeof(_ak_aug_op_run), xs::Tuple{Any,Any,Any,Any,Any},
+@inline function SG.forward_rule(
+        fwd_cfg::SIRGradConfig, ::typeof(_ak_aug_op_run), xs::Tuple{Any,Any,Any,Any,Any},
         dxs::Tuple)
     f, dest, cfg, tree, ret = xs
+    w = SG._width_val(fwd_cfg, (dxs[4],))
     return _ak_aug_op_run(
-        f, dest, cfg, SG._dual_node(Val(1), tree, SG._norm_tan(Val(1), tree, dxs[4])),
-        SG._dual_ret(Val(1), ret))
-end
-@inline function SG.forward_rule(w::Val{B}, ::typeof(_ak_aug_op_run),
-        xs::Tuple{Any,Any,Any,Any,Any}, dxs::Tuple) where {B}
-    f, dest, cfg, tree, ret = xs
-    return _ak_aug_op_run(
-        f, dest, cfg, SG._dual_node(w, tree, SG._norm_tan(w, tree, dxs[4])),
+        f, dest, cfg, SG._dual_node(fwd_cfg, w, tree, SG._norm_tan(w, tree, dxs[4])),
         SG._dual_ret(w, ret))
 end
 
@@ -1199,55 +1189,24 @@ function _ak_rev_op_run(f, ::Val{Dest}, cfg::ReverseConfig, tree,
 end
 SG.is_opaque(::typeof(_ak_rev_op_run), ::Type{<:Tuple}) = true
 SG.modifies(::typeof(_ak_rev_op_run)) = (4,)
-@inline function SG.forward_rule(::typeof(_ak_rev_op_run), xs::Tuple{Any,Any,Any,Any,Any},
+@inline function SG.forward_rule(
+        fwd_cfg::SIRGradConfig, ::typeof(_ak_rev_op_run), xs::Tuple{Any,Any,Any,Any,Any},
         dxs::Tuple)
     f, dest, cfg, tree, ret = xs
+    w = SG._width_val(fwd_cfg, (dxs[4],))
     return _ak_rev_op_run(
-        f, dest, cfg, SG._dual_node(Val(1), tree, SG._norm_tan(Val(1), tree, dxs[4])),
-        SG._dual_ret(Val(1), ret))
-end
-@inline function SG.forward_rule(w::Val{B}, ::typeof(_ak_rev_op_run),
-        xs::Tuple{Any,Any,Any,Any,Any}, dxs::Tuple) where {B}
-    f, dest, cfg, tree, ret = xs
-    return _ak_rev_op_run(
-        f, dest, cfg, SG._dual_node(w, tree, SG._norm_tan(w, tree, dxs[4])),
+        f, dest, cfg, SG._dual_node(fwd_cfg, w, tree, SG._norm_tan(w, tree, dxs[4])),
         SG._dual_ret(w, ret))
 end
 
-@inline function _ak_fwd_kw(
+@inline function _ak_fwd_op_dispatch(
         config::SIRGradConfig, f, args::Tuple, dargs::Tuple, ::Val{I}) where {I}
-    if config.width == 1
-        tree = SG._dual_node(Val(1), args, SG._norm_tan_tuple(Val(1), args, dargs))
-        return _ak_fwd_op_run(f, tree, SG._dual_ret(Val(1), _ak_op_ret(f, args, Val(I))))
-    end
-    w = Val(config.width)
-    tree = SG._dual_node(w, args, SG._norm_tan_tuple(w, args, dargs))
+    w = SG._width_val(config, dargs)
+    tree = SG._dual_node(config, w, args, SG._norm_tan_tuple(w, args, dargs))
     return _ak_fwd_op_run(f, tree, SG._dual_ret(w, _ak_op_ret(f, args, Val(I))))
 end
 
 function _register_ak(F, A, i::Int)
-    fwd_defs = if F === typeof(Core.kwcall)
-        quote
-            @inline function SG.forward_rule(
-                    config::SIRGradConfig, f::$F, args::$A, dargs::Tuple)
-                return _ak_fwd_kw(config, f, args, dargs, Val($i))
-            end
-        end
-    else
-        quote
-            @inline function SG.forward_rule(f::$F, args::$A, dargs::Tuple)
-                tree = SG._dual_node(Val(1), args, SG._norm_tan_tuple(Val(1), args, dargs))
-                return _ak_fwd_op_run(
-                    f, tree, SG._dual_ret(Val(1), _ak_op_ret(f, args, Val($i))))
-            end
-            @inline function SG.forward_rule(
-                    w::Val{B}, f::$F, args::$A, dargs::Tuple) where {B}
-                tree = SG._dual_node(w, args, SG._norm_tan_tuple(w, args, dargs))
-                return _ak_fwd_op_run(
-                    f, tree, SG._dual_ret(w, _ak_op_ret(f, args, Val($i))))
-            end
-        end
-    end
     @eval begin
         SG.is_opaque(::$F, ::Type{<:$A}) = true
         SG.modifies(::$F, ::Type{<:$A}) = $(i == 0 ? () : (i,))
@@ -1260,7 +1219,10 @@ function _register_ak(F, A, i::Int)
             ret = _ak_op_grads_ret(c, f, args, sh)
             return _typed_replay_op(c, f, dy, kept, args, sh, $i, ret)
         end
-        $fwd_defs
+        @inline function SG.forward_rule(
+                config::SIRGradConfig, f::$F, args::$A, dargs::Tuple)
+            return _ak_fwd_op_dispatch(config, f, args, dargs, Val($i))
+        end
         SG.is_opaque(::typeof(SG.augmented_rule),
         ::Type{<:Tuple{ReverseConfig,$F,$A,Tuple}}) = true
         SG.modifies(::typeof(SG.augmented_rule),
@@ -1269,33 +1231,22 @@ function _register_ak(F, A, i::Int)
         ::Type{<:Tuple{ReverseConfig,$F,Any,SG.KernelKept,$A,Tuple}}) = true
         SG.modifies(::typeof(SG.reverse_rule),
         ::Type{<:Tuple{ReverseConfig,$F,Any,SG.KernelKept,$A,Tuple}}) = (4, 5, 6)
-        @inline function SG.forward_rule(::typeof(SG.augmented_rule),
+        @inline function SG.forward_rule(
+                fwd_cfg::SIRGradConfig, ::typeof(SG.augmented_rule),
                 xs::Tuple{ReverseConfig,$F,$A,Tuple}, dxs::Tuple)
-            tree = SG._dual_node(Val(1), (xs[3], xs[4]),
-                SG._norm_tan_tuple(Val(1), (xs[3], xs[4]), (dxs[3], dxs[4])))
-            return _ak_aug_op_run(xs[2], Val($i), xs[1], tree,
-                SG._dual_ret(Val(1), _ak_op_aug_ret(xs[2], xs[3], xs[4], Val($i))))
-        end
-        @inline function SG.forward_rule(w::Val{B}, ::typeof(SG.augmented_rule),
-                xs::Tuple{ReverseConfig,$F,$A,Tuple}, dxs::Tuple) where {B}
-            tree = SG._dual_node(w, (xs[3], xs[4]),
+            w = SG._width_val(fwd_cfg, (dxs[3], dxs[4]))
+            tree = SG._dual_node(fwd_cfg, w, (xs[3], xs[4]),
                 SG._norm_tan_tuple(w, (xs[3], xs[4]), (dxs[3], dxs[4])))
             return _ak_aug_op_run(xs[2], Val($i), xs[1], tree,
                 SG._dual_ret(w, _ak_op_aug_ret(xs[2], xs[3], xs[4], Val($i))))
         end
-        @inline function SG.forward_rule(::typeof(SG.reverse_rule),
+        @inline function SG.forward_rule(
+                fwd_cfg::SIRGradConfig, ::typeof(SG.reverse_rule),
                 xs::Tuple{ReverseConfig,$F,Any,SG.KernelKept,$A,Tuple}, dxs::Tuple)
             quad = (xs[3], xs[4], xs[5], xs[6])
             dquad = (dxs[3], dxs[4], dxs[5], dxs[6])
-            tree = SG._dual_node(Val(1), quad, SG._norm_tan_tuple(Val(1), quad, dquad))
-            return _ak_rev_op_run(xs[2], Val($i), xs[1], tree,
-                SG._dual_ret(Val(1), _ak_op_grads_ret(xs[1], xs[2], xs[5], xs[6])))
-        end
-        @inline function SG.forward_rule(w::Val{B}, ::typeof(SG.reverse_rule),
-                xs::Tuple{ReverseConfig,$F,Any,SG.KernelKept,$A,Tuple}, dxs::Tuple) where {B}
-            quad = (xs[3], xs[4], xs[5], xs[6])
-            dquad = (dxs[3], dxs[4], dxs[5], dxs[6])
-            tree = SG._dual_node(w, quad, SG._norm_tan_tuple(w, quad, dquad))
+            w = SG._width_val(fwd_cfg, dquad)
+            tree = SG._dual_node(fwd_cfg, w, quad, SG._norm_tan_tuple(w, quad, dquad))
             return _ak_rev_op_run(xs[2], Val($i), xs[1], tree,
                 SG._dual_ret(w, _ak_op_grads_ret(xs[1], xs[2], xs[5], xs[6])))
         end
@@ -1473,11 +1424,11 @@ function _zip_opaque_tree(oc, val_tree::SG._DualNode{W0}, tan_tree,
     v = _zip_opaque_tree(oc, val_tree.val, tan_val, w, mask)
     vt = val_tree.tan
     if vt === SG._NO_TAN
-        return SG._DualNode{W0}(v, SG._NO_TAN)
+        return SG._DualNode{W0}(val_tree.cfg, v, SG._NO_TAN)
     elseif W0 == 1
         lt = W == 1 ? (tan_tan === SG._NO_TAN ? nothing : tan_tan) :
              ntuple(b -> tan_tan[b] === SG._NO_TAN ? nothing : tan_tan[b], Val(W))
-        return SG._DualNode{1}(v, _zip_opaque_tree(oc, vt, lt, w, mask))
+        return SG._DualNode{1}(val_tree.cfg, v, _zip_opaque_tree(oc, vt, lt, w, mask))
     else
         lanes = ntuple(Val(W0)) do lane
             lt = W == 1 ? (tan_tan === SG._NO_TAN ? nothing : tan_tan.vals[lane]) :
@@ -1485,7 +1436,7 @@ function _zip_opaque_tree(oc, val_tree::SG._DualNode{W0}, tan_tree,
                 b -> tan_tan[b] === SG._NO_TAN ? nothing : tan_tan[b].vals[lane], Val(W))
             _zip_opaque_tree(oc, vt.vals[lane], lt, w, mask)
         end
-        return SG._DualNode{W0}(v, SG.TangentBatch(lanes))
+        return SG._DualNode{W0}(val_tree.cfg, v, SG.TangentBatch(lanes))
     end
 end
 function _zip_opaque_tree(oc, xs::Tuple, tan, w::Val{W}, mask::Val{Mask}) where {W,Mask}
@@ -1493,11 +1444,12 @@ function _zip_opaque_tree(oc, xs::Tuple, tan, w::Val{W}, mask::Val{Mask}) where 
 end
 function _run_opaque_tree(oc::Core.OpaqueClosure, arg_tree::SG._DualNode{W}) where {W}
     if arg_tree.tan === SG._NO_TAN
-        return SG._DualNode{W}(_run_opaque_tree(oc, arg_tree.val), SG._NO_TAN)
+        return SG._DualNode{W}(
+            arg_tree.cfg, _run_opaque_tree(oc, arg_tree.val), SG._NO_TAN)
     end
     xs0 = SG._tree_primal(arg_tree.val)::Tuple
     mask = (false, ntuple(k -> !SG._is_fwd_inactive(typeof(xs0[k])), Val(length(xs0)))...)
-    plan = SG._plan_of_opaque(oc, mask, SIRGradConfig(forward = true, width = W),
+    plan = SG._plan_of_opaque(oc, mask, SG._kernel_forward_config(arg_tree.cfg, W),
         SG.TypeRef(typeof(xs0)))
     oc_fwd = SG._opaque_closure(plan)
     tan_arg = W == 1 ? arg_tree.tan : arg_tree.tan.vals
@@ -1506,13 +1458,14 @@ function _run_opaque_tree(oc::Core.OpaqueClosure, arg_tree::SG._DualNode{W}) whe
     _, dy0 = SG._tree_primal(res_tree)
     y_val = SG._map_dual_tree((p, _) -> p[1], res_tree)
     if dy0 === nothing
-        return SG._DualNode{W}(y_val, SG._NO_TAN)
+        return SG._DualNode{W}(arg_tree.cfg, y_val, SG._NO_TAN)
     elseif W == 1
-        return SG._DualNode{1}(y_val, SG._map_dual_tree((p, _) -> p[2], res_tree))
+        return SG._DualNode{1}(
+            arg_tree.cfg, y_val, SG._map_dual_tree((p, _) -> p[2], res_tree))
     else
         lanes = ntuple(
             b -> SG._map_dual_tree((p, _) -> p[2].vals[b], res_tree), Val(W))
-        return SG._DualNode{W}(y_val, SG.TangentBatch(lanes))
+        return SG._DualNode{W}(arg_tree.cfg, y_val, SG.TangentBatch(lanes))
     end
 end
 _run_opaque_tree(oc::Core.OpaqueClosure, xs::Tuple) = oc(xs...)
@@ -1626,7 +1579,7 @@ function _ak_fwd_mr_device(tree, ::SG._RetType{R})::R where {R}
         (a === nothing ? SG.zero_component(trace0) :
          _ak_tangent_run(trace0, m, f0, src0, a[1], a[3]))
     end
-    _ak_exec_fwd_tree(SIRGradConfig(forward = true), trace_tree)
+    _ak_exec_fwd_tree(trace_tree)
     res_tree = if dim
         SG._map_dual_tree((tr, _) -> tr.out, trace_tree)
     else
@@ -1636,23 +1589,19 @@ function _ak_fwd_mr_device(tree, ::SG._RetType{R})::R where {R}
 end
 SG.is_opaque(::typeof(_ak_fwd_mr_device), ::Type{<:Tuple}) = true
 SG.modifies(::typeof(_ak_fwd_mr_device)) = (1,)
-@inline function SG.forward_rule(::typeof(_ak_fwd_mr_device), xs::Tuple{Any,Any},
+@inline function SG.forward_rule(
+        fwd_cfg::SIRGradConfig, ::typeof(_ak_fwd_mr_device), xs::Tuple{Any,Any},
         dxs::Tuple)
     tree, ret = xs
+    w = SG._width_val(fwd_cfg, (dxs[1],))
     return _ak_fwd_mr_device(
-        SG._dual_node(Val(1), tree, SG._norm_tan(Val(1), tree, dxs[1])),
-        SG._dual_ret(Val(1), ret))
-end
-@inline function SG.forward_rule(
-        w::Val{B}, ::typeof(_ak_fwd_mr_device), xs::Tuple{Any,Any},
-        dxs::Tuple) where {B}
-    tree, ret = xs
-    return _ak_fwd_mr_device(
-        SG._dual_node(w, tree, SG._norm_tan(w, tree, dxs[1])), SG._dual_ret(w, ret))
+        SG._dual_node(fwd_cfg, w, tree, SG._norm_tan(w, tree, dxs[1])),
+        SG._dual_ret(w, ret))
 end
 
 # Differentiate host `finish(op, init, partial)` generically via SIRGrad's closed `_forward_plan`.
-@inline function _ak_fwd_finish(::Val{W}, op, init, partial, dinit, dpartial) where {W}
+@inline function _ak_fwd_finish(
+        config::SIRGradConfig, ::Val{W}, op, init, partial, dinit, dpartial) where {W}
     di = dinit === nothing ? nothing :
          (W == 1 ? SG.to_tangent(init, dinit) : SG.to_tangent_batch(Val(W), init, dinit))
     dp = dpartial === nothing ? nothing :
@@ -1661,21 +1610,17 @@ end
     di === nothing && dp === nothing && return (finish(op, init, partial), nothing)
     tt = Tuple{typeof(finish),typeof(op),typeof(init),typeof(partial)}
     mask = (false, false, di !== nothing, dp !== nothing)
-    plan = SG._forward_plan(tt, mask, SIRGradConfig(forward = true, width = W))
+    plan = SG._forward_plan(tt, mask, SG._kernel_forward_config(config, W))
     return plan.closure(finish, op, init, partial, nothing, nothing, di, dp)
 end
 
-@inline function SG.forward_rule(::Run, args::RunArgs, dargs::Tuple)
-    tree = SG._dual_node(Val(1), args, SG._norm_tan_tuple(Val(1), args, dargs))
-    res = _ak_fwd_mr_device(tree, SG._dual_ret(Val(1), _ak_mr_ret(args)))
-    (haskey(args[4], :rdims) || args[5] isa AK.NoInit) && return res
-    return _ak_fwd_finish(Val(1), args[2], args[5], res[1], dargs[5], res[2])
-end
-@inline function SG.forward_rule(w::Val{B}, ::Run, args::RunArgs, dargs::Tuple) where {B}
-    tree = SG._dual_node(w, args, SG._norm_tan_tuple(w, args, dargs))
+@inline function SG.forward_rule(
+        config::SIRGradConfig, ::Run, args::RunArgs, dargs::Tuple)
+    w = SG._width_val(config, dargs)
+    tree = SG._dual_node(config, w, args, SG._norm_tan_tuple(w, args, dargs))
     res = _ak_fwd_mr_device(tree, SG._dual_ret(w, _ak_mr_ret(args)))
     (haskey(args[4], :rdims) || args[5] isa AK.NoInit) && return res
-    return _ak_fwd_finish(w, args[2], args[5], res[1], dargs[5], res[2])
+    return _ak_fwd_finish(config, w, args[2], args[5], res[1], dargs[5], res[2])
 end
 
 # Self-closing augmented & reverse towers for `AK.mapreduce_run`
@@ -1750,18 +1695,13 @@ end
 SG.is_opaque(::typeof(_ak_aug_mr_run), ::Type{<:Tuple}) = true
 SG.modifies(::typeof(_ak_aug_mr_run)) = (2,)
 @inline function SG.forward_rule(
-        ::typeof(_ak_aug_mr_run), xs::Tuple{Any,Any,Any}, dxs::Tuple)
+        fwd_cfg::SIRGradConfig, ::typeof(_ak_aug_mr_run), xs::Tuple{Any,Any,Any},
+        dxs::Tuple)
     cfg, tree, ret = xs
+    w = SG._width_val(fwd_cfg, (dxs[2],))
     return _ak_aug_mr_run(
-        cfg, SG._dual_node(Val(1), tree, SG._norm_tan(Val(1), tree, dxs[2])),
-        SG._dual_ret(Val(1), ret))
-end
-@inline function SG.forward_rule(
-        w::Val{B}, ::typeof(_ak_aug_mr_run), xs::Tuple{Any,Any,Any},
-        dxs::Tuple) where {B}
-    cfg, tree, ret = xs
-    return _ak_aug_mr_run(
-        cfg, SG._dual_node(w, tree, SG._norm_tan(w, tree, dxs[2])), SG._dual_ret(w, ret))
+        cfg, SG._dual_node(fwd_cfg, w, tree, SG._norm_tan(w, tree, dxs[2])),
+        SG._dual_ret(w, ret))
 end
 
 function _ak_rev_mr_run(cfg::ReverseConfig, tree, ::SG._RetType{R})::R where {R}
@@ -1811,18 +1751,13 @@ end
 SG.is_opaque(::typeof(_ak_rev_mr_run), ::Type{<:Tuple}) = true
 SG.modifies(::typeof(_ak_rev_mr_run)) = (2,)
 @inline function SG.forward_rule(
-        ::typeof(_ak_rev_mr_run), xs::Tuple{Any,Any,Any}, dxs::Tuple)
+        fwd_cfg::SIRGradConfig, ::typeof(_ak_rev_mr_run), xs::Tuple{Any,Any,Any},
+        dxs::Tuple)
     cfg, tree, ret = xs
+    w = SG._width_val(fwd_cfg, (dxs[2],))
     return _ak_rev_mr_run(
-        cfg, SG._dual_node(Val(1), tree, SG._norm_tan(Val(1), tree, dxs[2])),
-        SG._dual_ret(Val(1), ret))
-end
-@inline function SG.forward_rule(
-        w::Val{B}, ::typeof(_ak_rev_mr_run), xs::Tuple{Any,Any,Any},
-        dxs::Tuple) where {B}
-    cfg, tree, ret = xs
-    return _ak_rev_mr_run(
-        cfg, SG._dual_node(w, tree, SG._norm_tan(w, tree, dxs[2])), SG._dual_ret(w, ret))
+        cfg, SG._dual_node(fwd_cfg, w, tree, SG._norm_tan(w, tree, dxs[2])),
+        SG._dual_ret(w, ret))
 end
 
 function SG.is_opaque(::typeof(SG.augmented_rule),
@@ -1841,31 +1776,21 @@ function SG.modifies(::typeof(SG.reverse_rule),
         ::Type{<:Tuple{ReverseConfig,Run,Any,SG.KernelKept,RunArgs,Tuple}})
     (4, 5, 6)
 end
-@inline function SG.forward_rule(::typeof(SG.augmented_rule),
+@inline function SG.forward_rule(
+        fwd_cfg::SIRGradConfig, ::typeof(SG.augmented_rule),
         xs::Tuple{ReverseConfig,Run,RunArgs,Tuple}, dxs::Tuple)
-    tree = SG._dual_node(Val(1), (xs[3], xs[4]),
-        SG._norm_tan_tuple(Val(1), (xs[3], xs[4]), (dxs[3], dxs[4])))
-    return _ak_aug_mr_run(xs[1], tree, SG._dual_ret(Val(1), _ak_mr_aug_ret(xs[3])))
-end
-@inline function SG.forward_rule(w::Val{B}, ::typeof(SG.augmented_rule),
-        xs::Tuple{ReverseConfig,Run,RunArgs,Tuple}, dxs::Tuple) where {B}
-    tree = SG._dual_node(w, (xs[3], xs[4]),
+    w = SG._width_val(fwd_cfg, (dxs[3], dxs[4]))
+    tree = SG._dual_node(fwd_cfg, w, (xs[3], xs[4]),
         SG._norm_tan_tuple(w, (xs[3], xs[4]), (dxs[3], dxs[4])))
     return _ak_aug_mr_run(xs[1], tree, SG._dual_ret(w, _ak_mr_aug_ret(xs[3])))
 end
-@inline function SG.forward_rule(::typeof(SG.reverse_rule),
+@inline function SG.forward_rule(
+        fwd_cfg::SIRGradConfig, ::typeof(SG.reverse_rule),
         xs::Tuple{ReverseConfig,Run,Any,SG.KernelKept,RunArgs,Tuple}, dxs::Tuple)
     quad = (xs[3], xs[4], xs[5], xs[6])
     dquad = (dxs[3], dxs[4], dxs[5], dxs[6])
-    tree = SG._dual_node(Val(1), quad, SG._norm_tan_tuple(Val(1), quad, dquad))
-    return _ak_rev_mr_run(
-        xs[1], tree, SG._dual_ret(Val(1), _ak_mr_grads_ret(xs[1], xs[5], xs[6])))
-end
-@inline function SG.forward_rule(w::Val{B}, ::typeof(SG.reverse_rule),
-        xs::Tuple{ReverseConfig,Run,Any,SG.KernelKept,RunArgs,Tuple}, dxs::Tuple) where {B}
-    quad = (xs[3], xs[4], xs[5], xs[6])
-    dquad = (dxs[3], dxs[4], dxs[5], dxs[6])
-    tree = SG._dual_node(w, quad, SG._norm_tan_tuple(w, quad, dquad))
+    w = SG._width_val(fwd_cfg, dquad)
+    tree = SG._dual_node(fwd_cfg, w, quad, SG._norm_tan_tuple(w, quad, dquad))
     return _ak_rev_mr_run(
         xs[1], tree, SG._dual_ret(w, _ak_mr_grads_ret(xs[1], xs[5], xs[6])))
 end

@@ -70,9 +70,9 @@ function _launch(
     df = dkernel === nothing ? nothing :
          from_directions(
         config, map(d -> d === nothing ? nothing : d.f,
-            directions(config, dkernel)))
+            directions(config, SIRGrad.full_tangent(config, kernel, dkernel))))
     launcher = _KALauncher(kernel, kw)
-    tan = SIRGrad._pack_launch_tan(df, dargs)
+    tan = SIRGrad._pack_launch_tan(config, f, args, df, dargs)
     SIRGrad._gpu_fwd_launch(launcher, SIRGrad._LaunchNode(config, (f, args), tan))
     return nothing, nothing
 end

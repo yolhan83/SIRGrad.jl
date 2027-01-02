@@ -76,6 +76,9 @@ end
     @inbounds y[i] = t[5 - l] * x[i]^2
 end
 
+@noinline _rev3_foo(x) = x^3
+SIRGrad.ChainRulesCore.frule((_, dx), ::typeof(_rev3_foo), x) = (_rev3_foo(x), 100.0 * dx)
+
 @testset "1. Structural closure invariants (compiler boundary & metadata)" begin
     # Metadata and compiler types are inactive in both modes
     for T in (SIRGrad._KernelPasses, SIRGrad._CapacityHint, SIRGrad._MemorySite,
@@ -262,6 +265,27 @@ end
               only(DI.hvp(fc, B2, x_init_cpu, (v_init_cpu,)))
         @test Array(DI.hessian(fg, B2, x_initA)) ≈ DI.hessian(fc, B2, x_init_cpu)
     end
+
+    # Regression for P1 (Review 3): AK forward & higher-order paths must propagate user `SIRGradConfig`
+    # (e.g. `chainrules_fallback = false`, `chainrules_warn = false`) instead of using defaults.
+    f_rev3(z) = AK.mapreduce(_rev3_foo, +, z)
+    f_rev3_init(z) = AK.mapreduce(_rev3_foo, +, z; init = 1.0)
+    fwd_no_cr = AutoSIRGradForward(chainrules_fallback = false)
+    fwd_no_cr2 = AutoSIRGradForward(chainrules_fallback = false, chunksize = 2)
+    fwd_cr = AutoSIRGradForward(chainrules_fallback = true, chainrules_warn = false)
+    fwd_cr2 = AutoSIRGradForward(
+        chainrules_fallback = true, chainrules_warn = false, chunksize = 2)
+    @test Array(DI.gradient(f_rev3, fwd_no_cr, x_initA)) ≈ 3 .* x_init_cpu .^ 2
+    @test Array(DI.gradient(f_rev3, fwd_no_cr2, x_initA)) ≈ 3 .* x_init_cpu .^ 2
+    @test Array(DI.gradient(f_rev3, fwd_cr, x_initA)) ≈ fill(100.0, 3)
+    @test Array(DI.gradient(f_rev3, fwd_cr2, x_initA)) ≈ fill(100.0, 3)
+    @test Array(DI.gradient(f_rev3_init, fwd_no_cr, x_initA)) ≈ 3 .* x_init_cpu .^ 2
+    @test Array(DI.gradient(f_rev3_init, fwd_cr, x_initA)) ≈ fill(100.0, 3)
+    b2_no_cr = DI.SecondOrder(fwd_no_cr, AutoSIRGrad(chainrules_fallback = false))
+    @test Array(only(DI.hvp(f_rev3, b2_no_cr, x_initA, (v_initA,)))) ≈
+          (6 .* x_init_cpu) .* v_init_cpu
+    @test Array(only(DI.hvp(f_rev3_init, b2_no_cr, x_initA, (v_initA,)))) ≈
+          (6 .* x_init_cpu) .* v_init_cpu
 
     x_cpu = [0.5, 1.0, 1.5, 2.0]
     xA = JLArray(x_cpu)

@@ -303,7 +303,7 @@ function _launch(config::SIRGradConfig, kw::NamedTuple, kernel::KI.Kernel, args:
     df = dkernel === nothing ? nothing :
          from_directions(config,
         map(d -> d === nothing ? nothing : _callable(d),
-            directions(config, dkernel)))
+            directions(config, full_tangent(config, kernel, dkernel))))
     return _start_derivative(
         config, kernel, kw, _options(config, kernel, args), _callable(kernel), df, args, dargs)
 end
@@ -311,7 +311,7 @@ function _start_derivative(
         config::SIRGradConfig, kernel::KI.Kernel, kw::NamedTuple, options::NamedTuple, f, df,
         args::Tuple, dargs)
     launcher = _KILauncher(kernel, kw, options)
-    tan = SIRGrad._pack_launch_tan(df, dargs)
+    tan = SIRGrad._pack_launch_tan(config, f, args, df, dargs)
     SIRGrad._gpu_fwd_launch(launcher, SIRGrad._LaunchNode(config, (f, args), tan))
     return nothing, nothing
 end
