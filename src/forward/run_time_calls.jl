@@ -4,6 +4,10 @@
 
 @inline _entry_rule(f::F, xs::Tuple, dxs::Tuple) where {F} = forward_rule(
     f, xs, _entry_tangents(f, dxs))
+@inline _entry_rule(l::_FwdLanes{1}, f::F, xs::Tuple, dxs::Tuple) where {F} = forward_rule(
+    l, f, xs, _entry_tangents(f, dxs))
+@inline _entry_rule(l::_FwdLanes{B}, f::F, xs::Tuple, dxs::Tuple) where {B,F} = forward_rule(
+    l, f, xs, _entry_tangents_batch(Val(B), f, dxs))
 
 const _FWD_RULE_CACHE = Dict{Tuple{Type,SIRGradConfig},Tuple{Symbol,UInt}}()
 _clear_forward_rules!() = (empty!(_FWD_RULE_CACHE); nothing)
@@ -16,6 +20,11 @@ function _forward_call_rule(config::SIRGradConfig, f, xs::Tuple, d::Tuple)
     argtypes = TypeRef(Tuple{map(Core.Typeof, xs)...})
     _forward_rule_takes_config(FuncRef(f), argtypes) &&
         return forward_rule(config, f, xs, d)
+    if (config.width == 1 ||
+        !_prefers_one_direction(FuncRef(f), argtypes, config, get_world_counter())) &&
+       _forward_rule_takes_lanes(FuncRef(f), argtypes, config.width)
+        return _entry_rule(_fwd_lanes(config), f, xs, d)
+    end
     config.width == 1 && return forward_rule(f, xs, _entry_tangents(f, d))
     _prefers_one_direction(FuncRef(f), argtypes, config, get_world_counter()) ?
     _rule_by_lanes(Val(config.width), f, xs, d) :

@@ -250,3 +250,8 @@ function _forward_rule_takes_config(f::FuncRef, argtypes::TypeRef)::Bool
     return hasmethod(
         forward_rule, Tuple{SIRGradConfig,Core.Typeof(f.f),argtypes.type,Tuple})
 end
+function _forward_rule_takes_lanes(f::FuncRef, argtypes::TypeRef, width::Int)::Bool
+    return hasmethod(forward_rule,
+        Tuple{_FwdLanes{width,typeof(_DEFAULT_FWD_OPTS)},Core.Typeof(f.f),
+            argtypes.type,Tuple})
+end

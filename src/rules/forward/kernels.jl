@@ -67,11 +67,13 @@ end
 Kernel computing `f` and its derivative on the elements of `args`/`dargs`: products with the partial derivatives of `f` when all the
 elements are numbers, the forward plan of `f` otherwise.
 """
-@inline function elementwise_kernel(f::F, df::DF, args::Tuple, dargs::Tuple) where {F,DF}
+@inline function elementwise_kernel(
+        f::F, df::DF, args::Tuple, dargs::Tuple,
+        opts::_FwdOpts = _DEFAULT_FWD_OPTS) where {F,DF}
     k = _as_fused(f, Val(length(args)))
     mask = _tangent_mask(dargs)
     return df === nothing && _all_derived(k) && _all_numbers(k, args) ?
-           _tangent_kernel(mask, k) : _plan_kernel(f, df, mask, args, dargs)
+           _tangent_kernel(mask, k) : _plan_kernel(f, df, mask, args, dargs, opts)
 end
 @inline _tangent_kernel(::Val{Mask}, f::F) where {Mask,F} = _Tangent{Mask}(f)
 @inline _as_fused(f::_Fused, ::Val) = f
@@ -99,10 +101,11 @@ function _static_plan_closure(plan::AbstractForwardADPlan)
     end
 end
 Base.@constprop :aggressive @noinline function _plan_kernel(
-        f::F, df::DF, ::Val{Mask}, args::Tuple, dargs::Tuple) where {F,DF,Mask}
+        f::F, df::DF, ::Val{Mask}, args::Tuple, dargs::Tuple,
+        opts::_FwdOpts = _DEFAULT_FWD_OPTS) where {F,DF,Mask}
     tt = Tuple{Core.Typeof(f),map(_bc_eltype, args)...}
     plan = _forward_plan(
-        tt, (df !== nothing, Mask...), SIRGradConfig(forward = true))
+        tt, (df !== nothing, Mask...), _fwd_opts_config(Val(1), opts))
     c = any(is_device_array, args) ? _static_plan_closure(plan) : plan.closure
     return _PlanKernel{Mask,F,DF,typeof(c)}(f, df, c)
 end

@@ -286,6 +286,17 @@ end
           (6 .* x_init_cpu) .* v_init_cpu
     @test Array(only(DI.hvp(f_rev3_init, b2_no_cr, x_initA, (v_initA,)))) ≈
           (6 .* x_init_cpu) .* v_init_cpu
+    # Regression for P1 (Review 4): Forward-over-Forward (`FF`) through `Base.Broadcast.materialize`
+    # must preserve `chainrules_fallback = false` and `chainrules_warn = false` with zero warnings.
+    fwd_no_cr_silent = AutoSIRGradForward(
+        chainrules_fallback = false, chainrules_warn = false, chunksize = 2)
+    h_ff_ref = [6*x_init_cpu[1] 0.0 0.0; 0.0 6*x_init_cpu[2] 0.0; 0.0 0.0 6*x_init_cpu[3]]
+    h_ff = @test_logs DI.hessian(
+        f_rev3, DI.SecondOrder(fwd_no_cr_silent, fwd_no_cr_silent), x_initA)
+    @test Array(h_ff) ≈ h_ff_ref
+    h_ff_init = @test_logs DI.hessian(
+        f_rev3_init, DI.SecondOrder(fwd_no_cr_silent, fwd_no_cr_silent), x_initA)
+    @test Array(h_ff_init) ≈ h_ff_ref
 
     x_cpu = [0.5, 1.0, 1.5, 2.0]
     xA = JLArray(x_cpu)

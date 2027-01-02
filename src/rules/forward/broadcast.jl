@@ -94,12 +94,14 @@ end
 
 # A broadcast function that captures differentiated values has a tangent of its own, which a fused
 # kernel has no place for: evaluate the nested broadcasts one by one instead.
-@inline function _unfuse(bc::_BC{S}, d) where {S}
-    vals = map(_unfuse_arg, bc.args, _bc_args_tangent(bc, d))
+@inline function _unfuse(
+        bc::_BC{S}, d, opts::_FwdOpts = _DEFAULT_FWD_OPTS) where {S}
+    vals = map((a, da) -> _unfuse_arg(a, da, opts), bc.args, _bc_args_tangent(bc, d))
     return (_BC{S}(bc.f, map(first, vals), bc.axes), _bc_f_tangent(bc, d), map(last, vals))
 end
-@inline _unfuse_arg(a, d) = (a, d)
-@inline _unfuse_arg(a::_BC, d) = _jvp_materialize(a, d)
+@inline _unfuse_arg(a, d, ::_FwdOpts = _DEFAULT_FWD_OPTS) = (a, d)
+@inline _unfuse_arg(
+a::_BC, d, opts::_FwdOpts = _DEFAULT_FWD_OPTS) = _jvp_materialize(a, d, opts)
 
 # Julia does not infer the elements of a broadcast with more than 32 arguments: each element is then computed by a call
 # at run time, hundreds of times slower. A fused kernel takes the arrays and their tangents, so it reaches the limit with
@@ -126,29 +128,39 @@ end
 
 # The same broadcast and its tangent, with few enough arguments. The caller must not write in an array that repeats an
 # element: a nested broadcast would then read the values from before the first write.
-@inline function _limit_args(bc::_BC, d)
+@inline function _limit_args(
+        bc::_BC, d, opts::_FwdOpts = _DEFAULT_FWD_OPTS)
     d === nothing && return (bc, d)
     _any_f_tangent(bc, d) && return (bc, d)                # already evaluated one by one
     _fits_kernel(bc.args, _bc_args_tangent(bc, d)) && return (bc, d)
     _store_numbers(bc.args) || return (bc, d)
-    node, _, dargs = _unfuse(bc, d)
+    node, _, dargs = _unfuse(bc, d, opts)
     return (node, StructTangent{_BC}((nothing, nothing, dargs, nothing)))
 end
 
-@inline function _kernel_broadcast(bc::_BC{S}, d) where {S}
+@inline function _kernel_broadcast(
+        bc::_BC{S}, d, opts::_FwdOpts = _DEFAULT_FWD_OPTS) where {S}
     if _any_f_tangent(bc, d)
-        node, df, dargs = _unfuse(bc, d)
-        return _kernel_broadcasted(node, df, dargs)
+        node, df, dargs = _unfuse(bc, d, opts)
+        return _kernel_broadcasted(node, df, dargs, opts)
     end
     return _kernel_broadcasted(_flatten(bc), nothing,
         _flat_tangents(
-            bc.args, _bc_args_tangent(bc, d)))
+            bc.args, _bc_args_tangent(bc, d)), opts)
 end
-@inline function _kernel_broadcasted(bc::_BC{S}, df, dargs::Tuple) where {S}
-    k = elementwise_kernel(bc.f, df, bc.args, dargs)
+@inline function _kernel_broadcasted(
+        bc::_BC{S}, df, dargs::Tuple,
+        opts::_FwdOpts = _DEFAULT_FWD_OPTS) where {S}
+    k = elementwise_kernel(bc.f, df, bc.args, dargs, opts)
     return _BC{S}(k, (bc.args..., _drop_nothing(dargs)...), bc.axes)
 end
 
+@inline forward_rule(l::_FwdLanes{1}, ::typeof(Base.Broadcast.materialize),
+xs::Tuple{_BC}, dxs::Tuple) = _jvp_materialize(xs[1], dxs[1], _opts(l))
+@inline forward_rule(::_FwdLanes{1}, ::typeof(Base.Broadcast.materialize),
+xs::Tuple{Any}, dxs::Tuple) = (xs[1], dxs[1])
+@inline forward_rule(l::_FwdLanes{1}, ::typeof(copy),
+xs::Tuple{_BC}, dxs::Tuple) = _jvp_materialize(xs[1], dxs[1], _opts(l))
 @inline forward_rule(::typeof(Base.Broadcast.materialize), xs::Tuple{_BC}, dxs::Tuple) = _jvp_materialize(
     xs[1], dxs[1])
 @inline forward_rule(::typeof(Base.Broadcast.materialize), xs::Tuple{Any}, dxs::Tuple) = (
@@ -157,10 +169,11 @@ end
     xs[1], dxs[1])
 
 @inline function forward_rule(
-        ::typeof(_buffered_broadcast), xs::Tuple{Stack,_BC}, dxs::Tuple)
+        l::_FwdLanes{1}, ::typeof(_buffered_broadcast), xs::Tuple{Stack,_BC}, dxs::Tuple)
     s, bc = xs
     ds, d = dxs
-    kbc = Base.Broadcast.instantiate(_kernel_broadcast(_limit_args(bc, d)...))
+    opts = _opts(l)
+    kbc = Base.Broadcast.instantiate(_kernel_broadcast(_limit_args(bc, d, opts)..., opts))
     y = _broadcast_buffer(s, kbc)
     if ds === nothing
         dy = similar(kbc, eltype(y))
@@ -172,6 +185,8 @@ end
     _broadcast_loop!(y, dy, kbc)
     return ((y, nothing), (dy, nothing))
 end
+@inline forward_rule(::typeof(_buffered_broadcast), xs::Tuple{Stack,_BC}, dxs::Tuple) = forward_rule(
+    _FwdLanes{1,typeof(_DEFAULT_FWD_OPTS)}(), _buffered_broadcast, xs, dxs)
 
 # Whether the functions of a broadcast may write derivatives into memory: that which they capture, or that which they
 # receive as an element. Their result alone does not tell that they have none.
@@ -193,17 +208,20 @@ end
 @inline _kernel_values(kbc::_BC{Base.Broadcast.DefaultArrayStyle{0}}, value::V) where {V} = value(
     Base.Broadcast.instantiate(kbc)[CartesianIndex()])
 @inline _kernel_values(kbc::_BC, value::V) where {V} = value.(Base.Broadcast.materialize(kbc))
-@inline _inactive_values(bc::_BC, d) = _may_write_tangents(bc, d) ?
-                                       _kernel_values(_kernel_broadcast(bc, d), _dual_val) :
-                                       Base.Broadcast.materialize(_plain(bc))
+@inline _inactive_values(
+bc::_BC, d, opts::_FwdOpts = _DEFAULT_FWD_OPTS) = _may_write_tangents(bc, d) ?
+                                                  _kernel_values(
+    _kernel_broadcast(bc, d, opts), _dual_val) :
+                                                  Base.Broadcast.materialize(_plain(bc))
 
-@inline function _jvp_materialize(bc::_BC, d)
+@inline function _jvp_materialize(
+        bc::_BC, d, opts::_FwdOpts = _DEFAULT_FWD_OPTS)
     R = Base.Broadcast.combine_eltypes(bc.f, bc.args)
     if isconcretetype(R) && _is_fwd_inactive(R)
-        return (_inactive_values(bc, d), nothing)
+        return (_inactive_values(bc, d, opts), nothing)
     end
-    lbc, ld = _limit_args(bc, d)
-    kbc = _kernel_broadcast(lbc, ld)
+    lbc, ld = _limit_args(bc, d, opts)
+    kbc = _kernel_broadcast(lbc, ld, opts)
     return _run_broadcast(lbc, Base.Broadcast.instantiate(kbc), R)
 end
 
@@ -242,60 +260,80 @@ end
                          bc.axes)[1])))
 end
 
-@inline _tuple_bc_eval(::_BC, d, ::Val{0}) = ()
-@inline _tuple_bc_eval(bc::_BC, d, ::Val{N}) where {N} = (
-    _tuple_bc_eval(bc, d, Val(N - 1))..., _jvp_tuple_bc_at(bc, d, Val(N)))
+@inline _tuple_bc_eval(::_BC, d, ::Val{0}, ::_FwdOpts = _DEFAULT_FWD_OPTS) = ()
+@inline _tuple_bc_eval(
+bc::_BC, d, ::Val{N}, opts::_FwdOpts = _DEFAULT_FWD_OPTS) where {N} = (
+    _tuple_bc_eval(bc, d, Val(N - 1), opts)...,
+    _jvp_tuple_bc_at(bc, d, Val(N), opts))
 
-@inline function _jvp_materialize(bc::_BC{Base.Broadcast.Style{Tuple}}, d)
+@inline function _jvp_materialize(
+        bc::_BC{Base.Broadcast.Style{Tuple}}, d,
+        opts::_FwdOpts = _DEFAULT_FWD_OPTS)
     d === nothing && return (Base.Broadcast.materialize(_plain(bc)), nothing)
-    return _jvp_materialize_tuple(bc, d, _tuple_bc_val_len(bc))
+    return _jvp_materialize_tuple(bc, d, _tuple_bc_val_len(bc), opts)
 end
-@inline _jvp_materialize_tuple(::_BC, d, ::Val{0}) = ((), nothing)
-@inline function _jvp_materialize_tuple(bc::_BC, d, v::Val{N}) where {N}
-    res = _tuple_bc_eval(bc, d, v)
+@inline _jvp_materialize_tuple(
+::_BC, d, ::Val{0}, ::_FwdOpts = _DEFAULT_FWD_OPTS) = ((), nothing)
+@inline function _jvp_materialize_tuple(
+        bc::_BC, d, v::Val{N},
+        opts::_FwdOpts = _DEFAULT_FWD_OPTS) where {N}
+    res = _tuple_bc_eval(bc, d, v, opts)
     y = map(first, res)
     dy = map(last, res)
     return (y, _all_nothing(dy) ? nothing : to_tangent(y, dy))
 end
 
-@inline function _jvp_tuple_bc_at(bc::_BC, d, i::Val)
+@inline function _jvp_tuple_bc_at(
+        bc::_BC, d, i::Val, opts::_FwdOpts = _DEFAULT_FWD_OPTS)
     df = _bc_f_tangent(bc, d)
     dargs = _bc_args_tangent(bc, d)
-    pairs = _jvp_tuple_args_at(bc.args, dargs, i)
+    pairs = _jvp_tuple_args_at(bc.args, dargs, i, opts)
     vals = map(first, pairs)
     dvals = map(last, pairs)
     if df === nothing && _all_nothing(dvals)
         return (bc.f(vals...), nothing)
     end
-    return _jvp_tuple_call(bc.f, df, vals, dvals)
+    return _jvp_tuple_call(bc.f, df, vals, dvals, opts)
 end
 
-@inline _jvp_tuple_args_at(::Tuple{}, ::Tuple{}, ::Val) = ()
-@inline _jvp_tuple_args_at(args::Tuple, dargs::Tuple, i::Val) = (
-    _jvp_tuple_arg_at(args[1], dargs[1], i),
-    _jvp_tuple_args_at(Base.tail(args), Base.tail(dargs), i)...)
+@inline _jvp_tuple_args_at(
+::Tuple{}, ::Tuple{}, ::Val, ::_FwdOpts = _DEFAULT_FWD_OPTS) = ()
+@inline _jvp_tuple_args_at(
+args::Tuple, dargs::Tuple, i::Val,
+opts::_FwdOpts = _DEFAULT_FWD_OPTS) = (
+    _jvp_tuple_arg_at(args[1], dargs[1], i, opts),
+    _jvp_tuple_args_at(Base.tail(args), Base.tail(dargs), i, opts)...)
 
-@inline _jvp_tuple_arg_at(a::_BC, da, i::Val) = _jvp_tuple_bc_at(a, da, i)
-@inline function _jvp_tuple_arg_at(a::Tuple{Any}, da, ::Val)
+@inline _jvp_tuple_arg_at(
+a::_BC, da, i::Val, opts::_FwdOpts = _DEFAULT_FWD_OPTS) = _jvp_tuple_bc_at(
+    a, da, i, opts)
+@inline function _jvp_tuple_arg_at(
+        a::Tuple{Any}, da, ::Val, ::_FwdOpts = _DEFAULT_FWD_OPTS)
     v = a[1]
     return (v, da === nothing ? nothing : _component_tangent(v, da[1]))
 end
-@inline function _jvp_tuple_arg_at(a::Tuple, da, ::Val{I}) where {I}
+@inline function _jvp_tuple_arg_at(
+        a::Tuple, da, ::Val{I}, ::_FwdOpts = _DEFAULT_FWD_OPTS) where {I}
     v = a[I]
     return (v, da === nothing ? nothing : _component_tangent(v, da[I]))
 end
-@inline function _jvp_tuple_arg_at(a::Union{Ref,AbstractArray{<:Any,0}}, da, ::Val)
+@inline function _jvp_tuple_arg_at(
+        a::Union{Ref,AbstractArray{<:Any,0}}, da, ::Val,
+        ::_FwdOpts = _DEFAULT_FWD_OPTS)
     v = a[]
     return (v, da === nothing ? nothing : _component_tangent(v, da[]))
 end
-@inline _jvp_tuple_arg_at(a, da, ::Val) = (
+@inline _jvp_tuple_arg_at(
+a, da, ::Val, ::_FwdOpts = _DEFAULT_FWD_OPTS) = (
     a, da === nothing ? nothing : _component_tangent(a, da))
 
-@inline function _jvp_tuple_call(f::F, df::DF, vals::Tuple, dvals::Tuple) where {F,DF}
+@inline function _jvp_tuple_call(
+        f::F, df::DF, vals::Tuple, dvals::Tuple,
+        opts::_FwdOpts = _DEFAULT_FWD_OPTS) where {F,DF}
     k = _as_fused(f, Val(length(vals)))
     df === nothing && _all_derived(k) && _takes(f, vals) &&
         _all_numbers(k, map(Ref, vals)) ||
-        return _jvp_tuple_plan_call(_plain_function(f), df, vals, dvals)
+        return _jvp_tuple_plan_call(_plain_function(f), df, vals, dvals, opts)
     r = _tangent_kernel(_tangent_mask(dvals), k)(vals..., _drop_nothing(dvals)...)
     return (_dual_val(r), r.deriv)
 end
@@ -312,31 +350,37 @@ end
     return Tuple(fieldtype(D, i) !== Nothing for i in 1:fieldcount(D))
 end
 
-@inline function _jvp_tuple_plan_call(f::F, df, vals::Tuple, dvals::Tuple) where {F}
+@inline function _jvp_tuple_plan_call(
+        f::F, df, vals::Tuple, dvals::Tuple,
+        opts::_FwdOpts = _DEFAULT_FWD_OPTS) where {F}
     dfm = to_tangent_or_nothing(f, df)
     dm = map(to_tangent_or_nothing, vals, dvals)
     plan = _forward_plan(
         _tuple_call_tt(f, vals), _tuple_active_mask((dfm, dm...)),
-        SIRGradConfig(forward = true))
+        _fwd_opts_config(Val(1), opts))
     return plan.closure(f, vals..., dfm, dm...)
 end
-@inline function _jvp_tuple_plan_call(::Type{T}, df, vals::Tuple, dvals::Tuple) where {T}
+@inline function _jvp_tuple_plan_call(
+        ::Type{T}, df, vals::Tuple, dvals::Tuple,
+        opts::_FwdOpts = _DEFAULT_FWD_OPTS) where {T}
     dm = map(to_tangent_or_nothing, vals, dvals)
     plan = _forward_plan(
         _tuple_call_tt(T, vals), _tuple_active_mask((nothing, dm...)),
-        SIRGradConfig(forward = true))
+        _fwd_opts_config(Val(1), opts))
     return plan.closure(T, vals..., nothing, dm...)
 end
 
 # Runs `f` with a setting of the task, restored by a `finally`: used by `@allowscalar`
 @inline function forward_rule(
-        ::typeof(task_local_storage), xs::Tuple{Any,Any,Any}, dxs::Tuple)
+        l::_FwdLanes{1}, ::typeof(task_local_storage), xs::Tuple{Any,Any,Any}, dxs::Tuple)
     # The function would read the value of the setting without its derivative
     dxs[3] === nothing || _throw_unsupported_forward(
         "`task_local_storage(f, key, value)` with a value that depends on the differentiated arguments")
     return task_local_storage(
-        () -> _jvp_tuple_plan_call(xs[1], dxs[1], (), ()), xs[2], xs[3])
+        () -> _jvp_tuple_plan_call(xs[1], dxs[1], (), (), _opts(l)), xs[2], xs[3])
 end
+@inline forward_rule(::typeof(task_local_storage), xs::Tuple{Any,Any,Any}, dxs::Tuple) = forward_rule(
+    _FwdLanes{1,typeof(_DEFAULT_FWD_OPTS)}(), task_local_storage, xs, dxs)
 
 # Generic styles: two fused broadcasts for GPU arrays and structured matrices, one for the arrays stored in line, such as
 # `SVector`
@@ -415,9 +459,11 @@ end
 end
 
 @inline function forward_rule(
-        ::typeof(Base.Broadcast.materialize!), xs::Tuple{AbstractArray,_BC}, dxs::Tuple)
+        l::_FwdLanes{1}, ::typeof(Base.Broadcast.materialize!),
+        xs::Tuple{AbstractArray,_BC}, dxs::Tuple)
     dest, bc = xs
     ddest, d = dxs
+    opts = _opts(l)
     if d === nothing
         Base.Broadcast.materialize!(dest, _plain(bc))
         ddest === nothing || fill!(ddest, zero(eltype(ddest)))
@@ -426,28 +472,35 @@ end
     if ddest === nothing
         _is_fwd_inactive(typeof(dest)) && return (
             Base.Broadcast.materialize!(
-                dest, _may_write_tangents(bc, d) ? _inactive_values(bc, d) : bc), nothing)
+                dest, _may_write_tangents(bc, d) ? _inactive_values(bc, d, opts) : bc),
+            nothing)
         # Commit the broadcast only after validating every output tangent.
         tmp = similar(dest)
         dtmp = zero_component(dest)
-        forward_rule(Base.Broadcast.materialize!, (tmp, bc), (dtmp, d))
+        forward_rule(l, Base.Broadcast.materialize!, (tmp, bc), (dtmp, d))
         _check_const_write(dtmp)
         copyto!(dest, tmp)
         return (dest, nothing)
     end
     if dest isa Array
-        bc, d = _limit_args(bc, d)
+        bc, d = _limit_args(bc, d, opts)
     end
-    kbc = _kernel_broadcast(bc, d)
+    kbc = _kernel_broadcast(bc, d, opts)
     args = map(a -> Base.Broadcast.broadcast_unalias(ddest, a), kbc.args)
     _run_broadcast!(Base.Broadcast.combine_styles(dest, bc), dest, ddest, bc, kbc.f, args)
     return (dest, ddest)
 end
-@inline forward_rule(::typeof(Base.Broadcast.materialize!), xs::Tuple{AbstractArray,Any}, dxs::Tuple) = forward_rule(
-    Base.Broadcast.materialize!, (xs[1], Base.Broadcast.broadcasted(identity, xs[2])),
+@inline forward_rule(::typeof(Base.Broadcast.materialize!),
+xs::Tuple{AbstractArray,_BC}, dxs::Tuple) = forward_rule(
+    _FwdLanes{1,typeof(_DEFAULT_FWD_OPTS)}(), Base.Broadcast.materialize!, xs, dxs)
+@inline forward_rule(l::_FwdLanes{1}, ::typeof(Base.Broadcast.materialize!),
+xs::Tuple{AbstractArray,Any}, dxs::Tuple) = forward_rule(
+    l, Base.Broadcast.materialize!, (xs[1], Base.Broadcast.broadcasted(identity, xs[2])),
     (dxs[1],
         dxs[2] === nothing ? nothing :
         StructTangent{_BC}((nothing, nothing, (dxs[2],), nothing))))
+@inline forward_rule(::typeof(Base.Broadcast.materialize!), xs::Tuple{AbstractArray,Any}, dxs::Tuple) = forward_rule(
+    _FwdLanes{1,typeof(_DEFAULT_FWD_OPTS)}(), Base.Broadcast.materialize!, xs, dxs)
 
 # The derivative is written first: it still reads the old primal when `dest` appears in `bc`
 @inline function _run_broadcast!(style, dest, ddest, bc, k, args)
@@ -463,15 +516,20 @@ end
     return nothing
 end
 
+@inline forward_rule(l::_FwdLanes{1}, ::typeof(map), xs::Tuple{Any,AbstractArray}, dxs::Tuple) = _jvp_map(
+    xs, dxs, _opts(l))
 @inline forward_rule(::typeof(map), xs::Tuple{Any,AbstractArray}, dxs::Tuple) = _jvp_map(
     xs, dxs)
-@inline function _jvp_map(xs::Tuple, dxs::Tuple)
+@inline function _jvp_map(
+        xs::Tuple, dxs::Tuple, opts::_FwdOpts = _DEFAULT_FWD_OPTS)
     bc = Base.Broadcast.broadcasted(xs[1], xs[2])
-    return _jvp_materialize(bc, StructTangent{_BC}((nothing, dxs[1], (dxs[2],), nothing)))
+    return _jvp_materialize(
+        bc, StructTangent{_BC}((nothing, dxs[1], (dxs[2],), nothing)), opts)
 end
 
 @inline function forward_rule(
-        ::typeof(map!), xs::Tuple{Any,AbstractArray,AbstractArray,Vararg{AbstractArray}}, dxs::Tuple)
+        l::_FwdLanes{1}, ::typeof(map!),
+        xs::Tuple{Any,AbstractArray,AbstractArray,Vararg{AbstractArray}}, dxs::Tuple)
     f, dest = xs
     df, ddest = dxs
     srcs, dsrcs = Base.tail(Base.tail(xs)), Base.tail(Base.tail(dxs))
@@ -479,6 +537,9 @@ end
         _throw_unsupported_forward("`map!` over arrays of different axes")
     d = df === nothing && all(isnothing, dsrcs) ? nothing :
         StructTangent{_BC}((nothing, df, dsrcs, nothing))
-    return forward_rule(Base.Broadcast.materialize!,
+    return forward_rule(l, Base.Broadcast.materialize!,
         (dest, Base.Broadcast.broadcasted(f, srcs...)), (ddest, d))
 end
+@inline forward_rule(
+::typeof(map!), xs::Tuple{Any,AbstractArray,AbstractArray,Vararg{AbstractArray}},
+dxs::Tuple) = forward_rule(_FwdLanes{1,typeof(_DEFAULT_FWD_OPTS)}(), map!, xs, dxs)

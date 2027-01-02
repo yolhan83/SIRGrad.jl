@@ -744,11 +744,20 @@ function _forward_by_rule!(c::_FwdCall, argts::TypeRef)
     end
     unit = any(
         d -> !_is_nothing(d) && _is_unit_triangular_tangent(_emitted_type(c.b, d)), c.ds)
+    takes_lanes = _forward_rule_takes_lanes(c.fn, argts, c.b.config.width)
     if unit
-        _emit_rule!(c, _entry_rule, _entry_rule_batch, Operand[], Operand[c.f])
+        if takes_lanes
+            lanes = Operand(_fwd_lanes(c.b.config))
+            _emit_rule!(c, _entry_rule, Operand[lanes, c.f])
+        else
+            _emit_rule!(c, _entry_rule, _entry_rule_batch, Operand[], Operand[c.f])
+        end
     elseif _is_batched(c.b) &&
            _prefers_one_direction(c.fn, argts, c.b.config, c.b.world)
         _emit_rule!(c, forward_rule, _rule_by_lanes, Operand[], Operand[c.f])
+    elseif takes_lanes
+        lanes = Operand(_fwd_lanes(c.b.config))
+        _emit_rule!(c, forward_rule, Operand[lanes, c.f])
     else
         _emit_rule!(c, forward_rule, forward_rule, Operand[], Operand[c.f])
     end

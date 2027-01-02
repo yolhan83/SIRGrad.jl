@@ -1507,16 +1507,16 @@ end
 @inline function _pack_launch_tan_w(w::Val{B}, f, args::Tuple, df, dargs) where {B}
     df_b = df === nothing ? nothing : to_tangent_batch(w, f, df)
     if dargs isa Tuple
-        dargs_b = map(
+        dargs_tup = map(
             (x, d) -> d === nothing ? nothing : to_tangent_batch(w, x, d), args, dargs)
         return TangentBatch(ntuple(Val(B)) do b
             (df_b === nothing ? nothing : df_b.vals[b],
-                map(d -> d === nothing ? nothing : d.vals[b], dargs_b))
+                map(d -> d === nothing ? nothing : d.vals[b], dargs_tup))
         end)
     end
-    dargs_b = to_tangent_batch(w, args, dargs)
+    dargs_batch = to_tangent_batch(w, args, dargs)
     return TangentBatch(ntuple(Val(B)) do b
-        (df_b === nothing ? nothing : df_b.vals[b], dargs_b.vals[b])
+        (df_b === nothing ? nothing : df_b.vals[b], dargs_batch.vals[b])
     end)
 end
 
@@ -1595,25 +1595,27 @@ function _record_kernel_tree(call_tree, call0::KernelCall, config::ReverseConfig
             backup_tree = _map_dual_tree(call_tree) do c, _
                 _save_written(c, config, passes.writes, context, user_range, true)
             end
-            stacks0, token = _acquire_tape(passes, call0.allocate, items, hint, true)
-            stacks_tree = _map_dual_tree(call_tree) do _, is_p
-                is_p ? stacks0 : _zero_stacks(stacks0)
+            spec_stacks0, spec_token = _acquire_tape(
+                passes, call0.allocate, items, hint, true)
+            spec_stacks_tree = _map_dual_tree(call_tree) do _, is_p
+                is_p ? spec_stacks0 : _zero_stacks(spec_stacks0)
             end
-            pass_tree = _zip_dual_tree(call_tree, stacks_tree) do c, st
+            spec_pass_tree = _zip_dual_tree(call_tree, spec_stacks_tree) do c, st
                 (_wrap_pass(call0.launch, KernelForwardPass(passes.forward, c.f)),
                     (st, c.xs, c.df, c.dxs))
             end
-            _gpu_fwd_launch(call0.launch, _dual_to_launch_tree(pass_tree))
-            if !_overflowed(token)
-                written_tree = _zip_dual_tree(backup_tree, call_tree) do b, c
+            _gpu_fwd_launch(call0.launch, _dual_to_launch_tree(spec_pass_tree))
+            if !_overflowed(spec_token)
+                spec_written_tree = _zip_dual_tree(backup_tree, call_tree) do b, c
                     _filter_restore(b, c, config, passes.writes, context, user_range)
                 end
-                is_p_tree = _map_dual_tree((_, is_p) -> is_p, call_tree)
+                spec_is_p_tree = _map_dual_tree((_, is_p) -> is_p, call_tree)
                 return _zip_dual_tree(
-                    _zip_dual_tree(tuple, call_tree, stacks_tree),
-                    _zip_dual_tree(tuple, written_tree, is_p_tree)) do (c, st), (w, is_p)
+                    _zip_dual_tree(tuple, call_tree, spec_stacks_tree),
+                    _zip_dual_tree(tuple, spec_written_tree, spec_is_p_tree)) do (c, st),
+                (w, is_p)
                     KernelRecord(c, passes, st, w,
-                        is_p ? token : _PoolToken(nothing, nothing))
+                        is_p ? spec_token : _PoolToken(nothing, nothing))
                 end
             end
             _foreach_dual_tree(_copy_back!, backup_tree)
