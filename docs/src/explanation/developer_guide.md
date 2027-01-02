@@ -121,7 +121,7 @@ oc(f, x1, ..., xn, df, dx1, ..., dxn, true) -> (y, dy)
 | `SIRGradDifferentiationInterfaceExt` | `DifferentiationInterface` | `AutoSIRGrad` / `AutoSIRGradForward` DI preparations, contexts, batch sizing, object forward gradients, second-order hooks, `static_prep` over `DI.Prep`, precompile workload. |
 | `SIRGradKernelInterfaceExt` | `KernelInterface`, `Atomix` | `@kernel_table DEVICE` overlays, device intrinsics/shuffles/reductions/atomics, forward & reverse `KI.Kernel` launch rules. |
 | `SIRGradKernelAbstractionsExt` | `KernelAbstractions` (≥ 0.10.9), `KernelInterface`, `Atomix` | `KA.@kernel` launch differentiation, `@private` `Scratchpad` overlay, `DynamicCheck` normalization, fixed workgroup sizing. |
-| `SIRGradAcceleratedKernelsExt` | `AcceleratedKernels`, `KernelAbstractions`, `KernelInterface`, `Atomix` | Reverse-mode `Recording <: KA.Backend` adapter intercepting AK kernel launches and `copyto_on!` for GPU vector primitives, and the rule of its packed reads (`vload`). |
+| `SIRGradAcceleratedKernelsExt` | `AcceleratedKernels`, `KernelAbstractions`, `KernelInterface`, `Atomix` | `_PlanBackend <: KA.Backend` adapter given to AK in the place of the back end: AK chooses its kernels, and each launch and `copyto_on!` runs with its derivatives when AK asks for it. Also the rule of its packed reads (`vload`). |
 | `SIRGradOhMyThreadsExt` | `OhMyThreads` | Forward, reverse, and forward-over-reverse rules for `tmap`/`tmap!`/`tmapreduce`/`tforeach` with chunk-overlap detection and deterministic reduction order. |
 | `SIRGradComponentArraysExt` | `ComponentArrays` | `@ignore_rules` declarations so SIRGrad differentiates `ComponentArray` operations directly instead of Zygote-oriented ChainRules. |
 

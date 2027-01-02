@@ -287,6 +287,22 @@ function _with_width(c::SIRGradConfig, width::Int)
     return c.width === width ? c : _derived_config(c; width)
 end
 
+# User forward-mode options encoded in a zero-size singleton type so `_forward_plan` inside
+# broadcast rules still constant-folds `SIRGradConfig` for `SIRGradInterpreter`'s `_known_call`.
+struct _FwdOpts{CR,VI,ER,CW,BW} end
+const _DEFAULT_FWD_OPTS = _FwdOpts{true,true,true,true,true}()
+function _fwd_opts(c::SIRGradConfig)
+    _FwdOpts{
+        c.chainrules_fallback,c.verify_ir,c.enzyme_rules,c.chainrules_warn,c.boxes_warn}()
+end
+@inline _fwd_opts_config(
+::Val{W}, ::_FwdOpts{CR,VI,ER,CW,BW}) where {W,CR,VI,ER,CW,BW} = SIRGradConfig(
+    nothing, CR, VI, true, TypeRef(Union{}), false, false, W, ER, CW, BW, false,
+    TypeRef(Union{}), TypeRef(Union{}), false, false, nothing)
+struct _FwdLanes{W,O<:_FwdOpts} end
+_fwd_lanes(c::SIRGradConfig) = _FwdLanes{c.width,typeof(_fwd_opts(c))}()
+@inline _opts(::_FwdLanes{W,O}) where {W,O} = O()
+
 function SIRGradConfig(;
         checkpointing::Union{Nothing,Revolve} = nothing,
         chainrules_fallback::Bool = true,

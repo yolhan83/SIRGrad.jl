@@ -4,6 +4,10 @@
 
 @inline _entry_rule(f::F, xs::Tuple, dxs::Tuple) where {F} = forward_rule(
     f, xs, _entry_tangents(f, dxs))
+@inline _entry_rule(l::_FwdLanes{1}, f::F, xs::Tuple, dxs::Tuple) where {F} = forward_rule(
+    l, f, xs, _entry_tangents(f, dxs))
+@inline _entry_rule(l::_FwdLanes{B}, f::F, xs::Tuple, dxs::Tuple) where {B,F} = forward_rule(
+    l, f, xs, _entry_tangents_batch(f, dxs))
 
 const _FWD_RULE_CACHE = Dict{Tuple{Type,SIRGradConfig},Tuple{Symbol,UInt}}()
 _clear_forward_rules!() = (empty!(_FWD_RULE_CACHE); nothing)
@@ -16,6 +20,11 @@ function _forward_call_rule(config::SIRGradConfig, f, xs::Tuple, d::Tuple)
     argtypes = TypeRef(Tuple{map(Core.Typeof, xs)...})
     _forward_rule_takes_config(FuncRef(f), argtypes) &&
         return forward_rule(config, f, xs, d)
+    if (config.width == 1 ||
+        !_prefers_one_direction(FuncRef(f), argtypes, config, get_world_counter())) &&
+       _forward_rule_takes_lanes(FuncRef(f), argtypes, config.width)
+        return _entry_rule(_fwd_lanes(config), f, xs, d)
+    end
     config.width == 1 && return forward_rule(f, xs, _entry_tangents(f, d))
     _prefers_one_direction(FuncRef(f), argtypes, config, get_world_counter()) ?
     _rule_by_lanes(Val(config.width), f, xs, d) :
@@ -195,7 +204,13 @@ end
     # in `_call_opaque`
     Mask, W, O = _params(fieldtype(args, 2))[1], _params(fieldtype(args, 3))[1],
     fieldtype(args, 4)
-    types = TypeList(Tuple(fieldtype(args, 4 + i) for i in 1:((total - 5) ÷ 2)))
+    sig_params = _params(_params(O)[1])
+    types = TypeList(Tuple(begin
+                               F = fieldtype(args, 4 + i)
+                               S = i <= length(sig_params) ? sig_params[i] : Any
+                               Base.isType(S) && S <: F ? S : F
+                           end
+    for i in 1:((total - 5) ÷ 2)))
     argtypes = Tuple{_raw_types(types)...}
     inner = :(_plan_of_opaque(getfield(args, 4), $Mask, config, TypeRef($argtypes)))
     R = _params(O)[2]
@@ -292,7 +307,11 @@ _constant_value_of(c) = c
 _constant_value_of(c::_SharedObject) = _shared_value(c)
 # Two arrays may share their elements, as `x` and `vec(reshape(x, 2, 2))`
 _memory_of(@nospecialize(x)) = x isa Array ? getfield(x, :ref).mem : x
-_has_parts(@nospecialize(x)) = !(_is_value_type(typeof(x)) || x isa Function && isbits(x))
+function _has_parts(@nospecialize(x))
+    !(_is_value_type(typeof(x)) ||
+      x isa Union{Module,Type,Core.MethodInstance,Method} ||
+      x isa Function && isbits(x))
+end
 function _collect_memory!(memory::Base.IdSet{Any}, @nospecialize(x))
     _has_parts(x) && !(_memory_of(x) in memory) || return nothing
     ismutable(x) && push!(memory, _memory_of(x))

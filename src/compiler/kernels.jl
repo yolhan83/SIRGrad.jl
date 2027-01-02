@@ -223,6 +223,17 @@ or its own random numbers. The extension of GPUCompiler gives them.
 """
 device_tables(backend) = Core.MethodTable[]
 
+# GPU compiler entry boundary: looking up or compiling device code, memory sites, or device method
+# tables depends only on types and code, never on differentiable values.
+for f in (kernel_derivative, kernel_memory, calls_any, device_derivative, device_passes,
+    device_tables)
+    @eval EnzymeRules.inactive(::typeof($f), args...) = nothing
+    @eval EnzymeRules.inactive_kwarg(::typeof($f), args...; kwargs...) = nothing
+    @eval is_opaque(::typeof($f), ::Type{<:Tuple}) = true
+    @eval is_opaque(
+    ::typeof(Core.kwcall), ::Type{<:Tuple{NamedTuple,typeof($f),Vararg}}) = true
+end
+
 # The kernel launched in the place of that of `f`. The arrays are wrapped on the device: before, the back end converts them.
 struct ForwardKernel{D,F,DF}
     derivative::D

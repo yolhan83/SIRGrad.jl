@@ -54,6 +54,8 @@ const _EXTENSION_INTERFACE = (
     :kernel_call, Symbol("@kernel_rules"), :record_kernel,
     :atomic_add!, :device_atomic_add!, :device_overflow!, :_linear_index, :device_array,
     :_may_alias,
+    :_gpu_fwd_launch, :_launch_device_kernel, :_prepare_forward_step, :_LaunchNode,
+    :_pack_launch_tan, :_ForwardStepPlan, :_wrap_pass,
     :_is_ignored_rule,           # a function whose rules of other packages are not used
     :modifies, :reads_back, :is_opaque,
     # Forward mode

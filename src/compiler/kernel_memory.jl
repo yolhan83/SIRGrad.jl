@@ -74,6 +74,8 @@ struct _MemorySite
     size::Vector{Int}
     of_item::Bool
 end
+EnzymeCore.EnzymeRules.inactive_type(::Type{_MemorySite}) = true
+EnzymeCore.EnzymeRules.inactive_type(::Type{KernelMethods}) = true
 function _memory_site(call::CallParts)::_MemorySite
     T, S = _unwrap_quote(_raw(call.args[1])), _unwrap_quote(_raw(call.args[2]))
     T isa Type && S isa Val || throw(ArgumentError(
@@ -183,6 +185,31 @@ new_shadows(arrays::Tuple) = map(a -> fill!(similar(a), _zero_bits(eltype(a))), 
 function new_tangents(config::SIRGradConfig, arrays::Tuple)
     return from_directions(config, ntuple(_ -> new_shadows(arrays), config.width))
 end
+is_opaque(::typeof(new_memory), ::Type{<:Tuple}) = true
+is_opaque(::typeof(new_shadows), ::Type{<:Tuple}) = true
+is_opaque(::typeof(new_tangents), ::Type{<:Tuple}) = true
+function forward_rule(::typeof(new_memory), xs::Tuple, ::Tuple)
+    a = new_memory(xs...)
+    return a, new_shadows(a)
+end
+function forward_rule(::Val{B}, ::typeof(new_memory), xs::Tuple, ::Tuple) where {B}
+    a = new_memory(xs...)
+    return a, TangentBatch(ntuple(_ -> new_shadows(a), Val(B)))
+end
+function forward_rule(::typeof(new_shadows), xs::Tuple{Tuple}, ::Tuple)
+    return new_shadows(xs[1]), new_shadows(xs[1])
+end
+function forward_rule(::Val{B}, ::typeof(new_shadows), xs::Tuple{Tuple}, ::Tuple) where {B}
+    return new_shadows(xs[1]), TangentBatch(ntuple(_ -> new_shadows(xs[1]), Val(B)))
+end
+function forward_rule(::typeof(new_tangents), xs::Tuple{SIRGradConfig,Tuple}, ::Tuple)
+    return new_tangents(xs[1], xs[2]), new_tangents(xs[1], xs[2])
+end
+function forward_rule(
+        ::Val{B}, ::typeof(new_tangents), xs::Tuple{SIRGradConfig,Tuple}, ::Tuple) where {B}
+    return new_tangents(xs[1], xs[2]),
+    TangentBatch(ntuple(_ -> new_tangents(xs[1], xs[2]), Val(B)))
+end
 """
     hold_types(f, df, xs[, config]) -> (f, df, xs)
 
@@ -207,11 +234,14 @@ end
 struct _DeviceTarget
     arrays::TypeList
 end
+EnzymeCore.EnzymeRules.inactive_type(::Type{_DeviceTarget}) = true
 const _DEVICE_MEMOS = Dict{TypeList,IdDict{Any,Any}}()
 # The closures already turned into ordinary functions for this target
 _device_memo(target::_DeviceTarget) = get!(IdDict{Any,Any}, _DEVICE_MEMOS, target.arrays)
 function _clear_device_code!()
-    (@lock _STATIC_LOCK empty!(_DEVICE_MEMOS); empty!(_KERNEL_MEMORY); nothing)
+    (@lock _STATIC_LOCK (empty!(_DEVICE_MEMOS); empty!(_STATIC_PLAN_CLOSURES));
+    empty!(_KERNEL_MEMORY);
+    nothing)
 end
 
 # `signature` with `_NewArray` as the type of the memory, and what replaces it on the device

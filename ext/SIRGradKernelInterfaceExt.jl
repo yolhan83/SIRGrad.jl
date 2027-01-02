@@ -303,26 +303,16 @@ function _launch(config::SIRGradConfig, kw::NamedTuple, kernel::KI.Kernel, args:
     df = dkernel === nothing ? nothing :
          from_directions(config,
         map(d -> d === nothing ? nothing : _callable(d),
-            directions(config, dkernel)))
+            directions(config, full_tangent(config, kernel, dkernel))))
     return _start_derivative(
         config, kernel, kw, _options(config, kernel, args), _callable(kernel), df, args, dargs)
 end
 function _start_derivative(
         config::SIRGradConfig, kernel::KI.Kernel, kw::NamedTuple, options::NamedTuple, f, df,
         args::Tuple, dargs)
-    ds = argument_tangents(config, args, dargs)
-    f, df, args = hold_types(f, df, args, config)
-    backend = kernel.backend
-    sites, _ = _memory(config, backend, (f, args...))
-    if !isempty(sites)
-        groups, items = map(prod, _geometry(kernel, kernel, kw))
-        arrays = new_memory(
-            (E, n) -> SIRGrad.device_array(backend, E, n), sites, groups * items, groups)
-        args, ds = (args..., arrays), (ds..., new_tangents(config, arrays))
-        f, df = KernelWithMemory(f), wrapped_tangent(KernelWithMemory, config, df)
-    end
-    derivative = _derivative(config, backend, (f, args...), (df, ds...))
-    _start(kernel, kw, options, ForwardKernel(derivative, f, df), (args, ds))
+    launcher = _KILauncher(kernel, kw, options)
+    tan = SIRGrad._pack_launch_tan(config, f, args, df, dargs)
+    SIRGrad._gpu_fwd_launch(launcher, SIRGrad._LaunchNode(config, (f, args), tan))
     return nothing, nothing
 end
 # KernelInterface 0.4 has no choice of width
@@ -402,7 +392,7 @@ SIRGrad.is_opaque(::typeof(Core.kwcall), ::Type{<:_KwLaunch}) = true
 
 # The functions of a launch that have no derivative. Their code asks the back end, and is not read.
 for f in (KI.argument_types, KI.get_backend, KI.synchronize,
-    _derivative, _memory, _geometry, _options)
+    _derivative, _memory, _geometry, _options, _signature)
     @eval SIRGrad.forward_rule(::typeof($f), xs::Tuple, dxs::Tuple) = ($f(xs...), nothing)
     @eval SIRGrad.is_opaque(::typeof($f), ::Type{<:Tuple}) = true
     @eval function SIRGrad.reverse_rule(
@@ -511,26 +501,52 @@ Base.nameof(k::ItemPass) = nameof(k.pass)
 end
 
 const _KwCall = Tuple{NamedTuple,KI.Kernel,Vararg}
-# `outer...`: the forward mode, and the tangents of the arguments and of the shadows, for a second derivative
-function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple, outer...)
+struct _KILauncher{K,KW,O}
+    kernel::K
+    kw::KW
+    options::O
+end
+SIRGrad.EnzymeCore.EnzymeRules.inactive_type(::Type{<:_KILauncher}) = true
+@inline function (l::_KILauncher)(pass, xs::Tuple)
+    return _start(l.kernel, l.kw, l.options, ItemPass(pass), xs)
+end
+SIRGrad._wrap_pass(::_KILauncher, pass) = ItemPass(pass)
+function SIRGrad._launch_device_kernel(l::_KILauncher, f, args::Tuple)
+    return _start(l.kernel, l.kw, l.options, f, args)
+end
+function SIRGrad._prepare_forward_step(l::_KILauncher, config::SIRGradConfig, f0, df0,
+        args0::Tuple, dargs0::Tuple)
+    ds = argument_tangents(config, args0, dargs0)
+    has_types = any(x -> x isa Type, args0)::Bool
+    f, df, args = hold_types(f0, df0, args0, config)
+    backend = l.kernel.backend
+    sites, _ = _memory(config, backend, (f, args...))
+    primal_arrays, primal_darrays = nothing, nothing
+    if !isempty(sites)
+        groups, items = map(prod, _geometry(l.kernel, l.kernel, l.kw))
+        primal_arrays = new_memory(
+            (E, n) -> SIRGrad.device_array(backend, E, n), sites, groups * items, groups)
+        primal_darrays = new_tangents(config, primal_arrays)
+        args, ds = (args..., primal_arrays), (ds..., primal_darrays)
+        f, df = KernelWithMemory(f), wrapped_tangent(KernelWithMemory, config, df)
+    end
+    deriv = _derivative(config, backend, (f, args...), (df, ds...))
+    plan = SIRGrad._ForwardStepPlan(
+        deriv, f0, args0, df, ds, has_types, primal_arrays, primal_darrays, identity)
+    return l, plan, (ForwardKernel(deriv, f, df), (args, ds))
+end
+function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple)
     kernel = args[2]
     return SIRGrad.kernel_call(
-        _launcher(kernel, args[1], (;)), kernel.backend, _callable, config, args, shadows, outer...)
+        _KILauncher(kernel, args[1], (;)), kernel.backend, _callable, config, args, shadows)
 end
-function _launcher(kernel::KI.Kernel, kw::NamedTuple, options::NamedTuple)
-    launch(pass, xs) = _start(kernel, kw, options, ItemPass(pass), xs)
-    function launch(pass, xs, config, dxs)
-        _start_derivative(config, kernel, kw, options, ItemPass(pass), nothing, xs, dxs)
-    end
-    return launch
-end
-function _record(config::ReverseConfig, args::Tuple, call)
+function _record_setup(config::ReverseConfig, args::Tuple, call)
     kw, kernel = args[1], args[2]
     groups, items = _geometry(kernel, kernel, kw)
     any(iszero, groups) && return nothing
     sites, _ = _memory(config.ad, kernel.backend, (call.f, call.xs...))
     options = _options(config.ad, kernel, args[3:end])
-    call = SIRGrad.with_launch(call, _launcher(kernel, kw, options))
+    call = SIRGrad.with_launch(call, _KILauncher(kernel, kw, options))
     call = call_with_memory(call, sites, prod(groups) * prod(items), prod(groups))
     xs = (call.f, call.xs...)
     passes = SIRGrad.device_passes(
@@ -538,13 +554,13 @@ function _record(config::ReverseConfig, args::Tuple, call)
         (
             call.df === nothing ? ACT_CONST : ACT_DUPLICATED, call.activities...);
         aliased = SIRGrad._may_alias(xs))
-    return record_kernel(call, config, passes, prod(groups) * prod(items))
+    return call, passes, prod(groups) * prod(items), 0
 end
 function SIRGrad.device_array(backend::KI.Backend, E::Type, n::Int)
     KI.allocate(
         backend, E, (max(n, 1),))
 end
-@kernel_rules _KwCall _reverse_call _record
+@kernel_rules _KwCall _reverse_call _record_setup _callable
 function SIRGrad.modifies(::typeof(Core.kwcall), T::Type{<:_KwCall})
     ntuple(
         k -> k + 1, fieldcount(T) - 1)

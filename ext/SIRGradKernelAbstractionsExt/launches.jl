@@ -70,16 +70,10 @@ function _launch(
     df = dkernel === nothing ? nothing :
          from_directions(
         config, map(d -> d === nothing ? nothing : d.f,
-            directions(config, dkernel)))
-    ds = argument_tangents(config, args, dargs)
-    f, df, args = hold_types(f, df, args, config)
-    kernel = similar(kernel, f)
-    f, args, df, ds, kw = _with_memory(config, kw, kernel, args, df, ds)
-    kernel = similar(kernel, f)
-    derivative = _derivative(config, kw, kernel, args, (df, nothing, ds...))
-    # Nothing to run, nor to compile
-    derivative === nothing && return nothing, nothing
-    similar(kernel, ContextKernel(ForwardKernel(derivative, f, df)))(args, ds; kw...)
+            directions(config, SIRGrad.full_tangent(config, kernel, dkernel))))
+    launcher = _KALauncher(kernel, kw)
+    tan = SIRGrad._pack_launch_tan(config, f, args, df, dargs)
+    SIRGrad._gpu_fwd_launch(launcher, SIRGrad._LaunchNode(config, (f, args), tan))
     return nothing, nothing
 end
 # The arguments of a launch, followed by the memory that the kernel makes
@@ -118,7 +112,7 @@ function _signature(kernel::KA.Kernel, context, args::Tuple)
     return Tuple{on_device(kernel.f),on_device(context),map(on_device, args)...}
 end
 # Without derivative
-for f in (_derivative, _context, _memory, _with_groups, _counts)
+for f in (_derivative, _context, _memory, _with_groups, _counts, _signature)
     @eval SIRGrad.forward_rule(::typeof($f), xs::Tuple, dxs::Tuple) = ($f(xs...), nothing)
     @eval SIRGrad.is_opaque(::typeof($f), ::Type{<:Tuple}) = true
 end
@@ -155,22 +149,62 @@ Base.nameof(k::ContextPass) = nameof(k.pass)
 end
 
 const _KwCall = Tuple{NamedTuple,KA.Kernel,Vararg}
-function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple, outer...)
+struct _KALauncher{K,KW}
+    kernel::K
+    kw::KW
+end
+SIRGrad.EnzymeCore.EnzymeRules.inactive_type(::Type{<:_KALauncher}) = true
+@inline function (l::_KALauncher)(pass, xs::Tuple)
+    KA.launch_tuple(similar(l.kernel, ContextPass(pass)), xs; l.kw...)
+    return nothing
+end
+SIRGrad._wrap_pass(::_KALauncher, pass) = ContextPass(pass)
+function SIRGrad._launch_device_kernel(l::_KALauncher, f, args::Tuple)
+    KA.launch_tuple(similar(l.kernel, f), args; l.kw...)
+    return nothing
+end
+function SIRGrad._prepare_forward_step(l::_KALauncher, config::SIRGradConfig, f0, df0,
+        args0::Tuple, dargs0::Tuple)
+    ds = argument_tangents(config, args0, dargs0)
+    has_types = any(x -> x isa Type, args0)::Bool
+    f, df, args = hold_types(f0, df0, args0, config)
+    kernel = similar(l.kernel, f)
+    kw = l.kw
+    context = _context(kernel, kw)
+    context === nothing && return nothing
+    sites, uses_groups = _memory(config, kernel, context, args)
+    primal_arrays, primal_darrays = nothing, nothing
+    if uses_groups
+        kw = _with_groups(kernel, kw, context, args)
+        if !isempty(sites)
+            backend = KA.backend(kernel)
+            primal_arrays = new_memory(
+                (E, n) -> SIRGrad.device_array(backend, E, n), sites,
+                _counts(_context(kernel, kw)::KA.CompilerMetadata)...)
+            primal_darrays = new_tangents(config, primal_arrays)
+            f = KernelWithMemory(f)
+            args = (args..., primal_arrays)
+            df = wrapped_tangent(KernelWithMemory, config, df)
+            ds = (ds..., primal_darrays)
+        end
+    end
+    kernel = similar(kernel, f)
+    deriv = _derivative(config, kw, kernel, args, (df, nothing, ds...))
+    deriv === nothing && return nothing
+    plan = SIRGrad._ForwardStepPlan(
+        deriv, f0, args0, df, ds, has_types, primal_arrays, primal_darrays, ContextKernel)
+    return _KALauncher(kernel, kw), plan,
+    (ContextKernel(ForwardKernel(deriv, f, df)), (args, ds))
+end
+_ka_callable(k) = k.f
+function _reverse_call(config::ReverseConfig, args::Tuple, shadows::Tuple)
     shadows[2] isa Union{Nothing,KA.Kernel} && !by_value(config, 2) || throw(ArgumentError(
         "SIRGrad reverse mode cannot differentiate a kernel whose function captures a number that depends on the differentiated arguments. Pass this number as an argument of the kernel."))
     kernel = args[2]
     return SIRGrad.kernel_call(
-        _launcher(kernel, args[1]), KA.backend(kernel), k -> k.f, config, args, shadows, outer...)
+        _KALauncher(kernel, args[1]), KA.backend(kernel), _ka_callable, config, args, shadows)
 end
-function _launcher(kernel::KA.Kernel, kw::NamedTuple)
-    launch(pass, xs) = (similar(kernel, ContextPass(pass))(xs...; kw...); nothing)
-    function launch(pass, xs, config, dxs)
-        _launch(config, kw, similar(kernel, ContextPass(pass)), xs, nothing, dxs)
-        return nothing
-    end
-    return launch
-end
-function _record(config::ReverseConfig, args::Tuple, call)
+function _record_setup(config::ReverseConfig, args::Tuple, call)
     kw, kernel = args[1], args[2]
     context = _context(kernel, kw)
     context === nothing && return nothing
@@ -184,14 +218,14 @@ function _record(config::ReverseConfig, args::Tuple, call)
     end
     items, groups = _counts(context)
     call = call_with_memory(
-        with_launch(call, _launcher(kernel, kw)), sites, items, groups)
+        with_launch(call, _KALauncher(kernel, kw)), sites, items, groups)
     passes = SIRGrad.device_passes(
         config, KA.backend(kernel), _signature(similar(kernel, call.f), context, call.xs),
         (call.df === nothing ? ACT_CONST : ACT_DUPLICATED, ACT_CONST, call.activities...);
         aliased = SIRGrad._may_alias((call.f, call.xs...)))
-    return record_kernel(call, config, passes, items, 1)
+    return call, passes, items, 1
 end
-@kernel_rules _KwCall _reverse_call _record
+@kernel_rules _KwCall _reverse_call _record_setup _ka_callable
 function SIRGrad.modifies(::typeof(Core.kwcall), T::Type{<:_KwCall})
     ntuple(
         k -> k + 1, fieldcount(T) - 1)

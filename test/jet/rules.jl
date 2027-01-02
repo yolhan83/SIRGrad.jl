@@ -4,7 +4,7 @@
 #
 # These calls come from the code generated for the programs below, at the first orders.
 module RuleChecks
-using SIRGrad, LinearAlgebra
+using SIRGrad, LinearAlgebra, Test
 import DifferentiationInterface as DI
 const S = SIRGrad
 
@@ -134,5 +134,58 @@ function call_name(f, tt)
     T = tt.parameters[k]
     g = isdefined(T, :instance) ? nameof(T.instance) : T
     return string(nameof(f), "(", g, ")")
+end
+
+# In the code generated for a derivative, the calls of a method chosen at run time from an argument of unknown type
+function untyped_calls(oc, sig)
+    typed = applicable(Base.code_typed_opaque_closure, oc, sig) ?
+            Base.code_typed_opaque_closure(oc, sig) : Base.code_typed_opaque_closure(oc)
+    src = first(only(typed))
+    found = String[]
+    function type(a)
+        a isa Core.SSAValue ? S.widen_type(src.ssavaluetypes[a.id]) :
+        a isa Core.Argument && a.n > 1 ? fieldtype(sig, a.n - 1) : Union{}
+    end
+    for stmt in src.code
+        Meta.isexpr(stmt, :(=)) && (stmt = stmt.args[2])
+        Meta.isexpr(stmt, :call) || continue
+        f = S._resolve_gr_val(stmt.args[1])
+        f isa Union{Core.Builtin,Core.IntrinsicFunction} && f !== invoke && continue
+        any(a -> type(a) === Any, stmt.args[2:end]) && push!(found, string(f))
+    end
+    return found
+end
+function untyped_calls_of_plans()
+    ocs = [S._opaque_closure(e.plan)
+           for cache in (S._FWD_PLAN_CACHE, S._OPAQUE_PLAN_CACHE)
+           for e in values(cache) if e.plan isa S.ForwardADPlan]
+    @test length(ocs) > 1
+    return reduce(
+        vcat, [untyped_calls(oc, typeof(oc).parameters[1]) for oc in ocs]; init = String[])
+end
+
+# Shared CPU & GPU rule-closure verification across orders 2..5 (`F^k R`, `chunksize = 2`):
+# checks numerical accuracy, zero open-typed emitted calls, zero untyped calls in generated
+# forward plans, and strict rule fixed point (`setdiff(names, known) == ∅`) by order 5.
+function check_rule_closure(f, x, expected; to_host = identity,
+        order4_allowed = ["_plan_of_opaque"])
+    F = AutoSIRGradForward(chunksize = 2)
+    known = Set{String}()
+    for (k, g) in enumerate(nested_derivatives(f, x, 5))
+        order = k + 1
+        S.clear_plan_cache!()
+        empty!(S._CLOSURE_SOURCES)
+        val = to_host(DI.gradient(g, F, x))
+        @test val ≈ expected(order)
+        calls, open = emitted_calls()
+        names = Set(call_name(c...) for c in calls)
+        @test open == String[]
+        @test untyped_calls_of_plans() == String[]
+        # The rule of a call of a closure, met at order 3, looks its plan up: its own derivative holds this call
+        order == 4 && @test issubset(setdiff(names, known), order4_allowed)
+        order == 5 && @test setdiff(names, known) == Set{String}()
+        union!(known, names)
+    end
+    return known
 end
 end # module

@@ -130,6 +130,14 @@ function _known_call(interp::SIRGradInterpreter, @nospecialize(f), arginfo::CC.A
             return _known_plan(plan, cis, sv, interp.world)
         end
     end
+    if f === _static_plan_closure && length(arginfo.argtypes) == 2
+        p = _constant_value(arginfo.argtypes[2])
+        if p !== nothing && something(p) isa ForwardADPlan
+            sc = _static_plan_closure(something(p)::ForwardADPlan)
+            return CC.Future(
+                CC.CallMeta(CC.Const(sc), Union{}, CC.EFFECTS_TOTAL, CC.NoCallInfo()))
+        end
+    end
     # Julia first infers a function without the values of its arguments. Reading the body of a lookup would then infer
     # the whole compiler of SIRGrad, for a type that is known (see `compiler_entries.jl`).
     P = _looked_up_plan(f)
